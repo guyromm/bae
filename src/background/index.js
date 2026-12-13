@@ -1622,8 +1622,13 @@ async function recoverDeadWorkerTabs() {
       const tbl = `${a.tablePrefix || ''}collector_diag`;
       let lastMs = null;
       try {
+        // THE NEWEST MARK BY PRIMARY KEY, NOT MAX(at) (12-13, #65). No *_collector_diag table has an index on at, so
+        // MAX(at) read every row of every self-drive app's diag (fb ~565k, ig ~860k) each 3-min throttle-refresh tick:
+        // 5.3 s and 6.8 s in slow_op_log (12-12 15:04Z, 12-13 03:01Z) and just under the threshold the rest of the
+        // time, all on the single DB connection. Marks are inserted with datetime('now'), so the row with MAX(id) is
+        // the newest; reading its at is one PK seek.
         const res = await workerRequest({ type: 'db:query', sql:
-          `SELECT (julianday('now') - julianday(MAX(at))) * 86400000 AS age_ms FROM ${tbl}` }, 8000);
+          `SELECT (julianday('now') - julianday(d.at)) * 86400000 AS age_ms FROM ${tbl} d WHERE d.id = (SELECT MAX(z.id) FROM ${tbl} z)` }, 8000);
         const v = res?.rows?.[0]?.age_ms;
         if (v != null) lastMs = Number(v);
       } catch { continue; }        // no diag table for this app: nothing to judge it by
