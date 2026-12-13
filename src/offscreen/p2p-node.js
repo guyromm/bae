@@ -393,7 +393,13 @@ async function deriveGate(entry) {
   return { key: await h('yad2-rooms-key-v2:'), tag: (await h('yad2-rooms-name-v2:')).slice(0, 12), label: entry.label, entry };
 }
 async function computeRoomGate() {
-  const { primary, side } = splitGates(await loadTrustSecrets());
+  let secrets;
+  try { secrets = await loadTrustSecrets(); }
+  catch (e) {   // unknown is not empty: keep the gate we have (at boot there is none yet; the 5-min regate retries)
+    persistP2p('warn', `trust secrets unreadable (${String(e?.message || e).slice(0, 80)}): room gate kept as ${_roomGate ? `'${_roomGate.label}'` : 'none'}`);
+    return _roomGate;
+  }
+  const { primary, side } = splitGates(secrets);
   _roomGate = primary ? await deriveGate(primary) : null;
   _sideGates = [];
   for (const e of side) _sideGates.push(await deriveGate(e));
@@ -4861,13 +4867,16 @@ async function trustRoomName(secret) {
   return 'trust-v1-' + [...new Uint8Array(h)].slice(0, 12).map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
+// A READ THAT FAILS IS NOT "NO SECRETS" (2026-12-13, #393/2). This returned [] on any error, so a busy DB (the weekly
+// quick_check held it at 00:37Z 12-13) looked exactly like "no trust group": the 5-min regateRooms left every gated
+// discovery/data room and no data came from the trusted peer until the next Chrome restart (04:44Z), and syncTrustRooms / the UI's
+// add-remove handlers would have left trust rooms or saved a list missing the unread entries. Now a failed read throws
+// (a stored value that is not valid JSON too): callers keep what they have; only a real empty value means "none".
 async function loadTrustSecrets() {
-  try {
-    const r = await _queryWorker(`SELECT value FROM _meta WHERE key='p2p_trust_secrets'`, []);
-    const v = JSON.parse(r?.rows?.[0]?.value || '[]');
-    // Zip entries keep their extra fields (kind, zipId, role, apps, tables, parentName); see src/shared/zip-groups.js.
-    return (Array.isArray(v) ? v : []).map(normalizeTrustEntry).filter(Boolean);
-  } catch { return []; }
+  const r = await _queryWorker(`SELECT value FROM _meta WHERE key='p2p_trust_secrets'`, []);
+  const v = JSON.parse(r?.rows?.[0]?.value || '[]');
+  // Zip entries keep their extra fields (kind, zipId, role, apps, tables, parentName); see src/shared/zip-groups.js.
+  return (Array.isArray(v) ? v : []).map(normalizeTrustEntry).filter(Boolean);
 }
 
 async function saveTrustSecrets(list) {
