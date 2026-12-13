@@ -29,7 +29,7 @@ import { generateMasterSecret, encryptJson, decryptJson, generateReaderKeyPair, 
 import { openSqliteDb, exportDb, importDb, DB_PATH, reduceUnusedCapacity, releaseSqlitePool } from '../db/sqlite-db.js';
 import { SCHEMA_VERSION, runMigrations, engineMigrationStatus, engineMigrationConsent, engineMigrateDown } from '../db/migrations.js';
 import { appMigrationStatusFor, appMigrationConsent, appMigrateDownFor } from '../db/scraper-git.js';
-import { updateCandidate, listUpdateCandidates, keepCandidate, purgeCandidate, isIgnoredUpdate } from '../db/update-candidates.js';
+import { updateCandidate, listUpdateCandidates, keepCandidate, purgeCandidate, isIgnoredUpdate, signatureReport, pinnedSignerKeys } from '../db/update-candidates.js';
 import { checkoutScraper, checkoutScraperWithGit, instantiateScraper, exportBundle, importBundle, repoSummary, objectIndex, exportBundlePlan, exportObjects, importObjectsPart, exportGraph, analyzeGenealogy, cloneScraper, mergeScraper, finalizeMerge, fetchPeerAsBranch, recordCodeEvent, missingCommits, headContains } from '../db/scraper-git.js';
 import { enabledScraperRuntimes } from './scraper-runtime.js';
 import { describeMeta, findDecl, checkValue } from './meta-keys.js';
@@ -1545,6 +1545,8 @@ self.onmessage = async (e) => {
         break;
       }
       case 'scraper:update-card': { result = await updateCandidate(db, payload.slug, payload.ref); break; }
+      case 'scraper:signature-report': { result = await signatureReport(db, payload.slug, payload.base, payload.head); break; }   // #884/1
+      case 'scraper:pinned-signers': { result = { signers: pinnedSignerKeys() }; break; }
       case 'scraper:update-keep': { result = await keepCandidate(db, payload.slug, payload.sha); break; }
       case 'scraper:update-purge': { result = await purgeCandidate(db, payload.slug, payload.ref); break; }
       case 'scraper:update-ignored': { result = { ignored: await isIgnoredUpdate(db, payload.slug, payload.sha) }; break; }

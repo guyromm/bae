@@ -1174,6 +1174,36 @@ async function reconcileP2P() {
   } catch (e) { logMsg(`reconcile failed: ${e.message}`); }
   finally { _reconciling = false; }
 }
+// RELEASE SIGNERS ON GITHUB (#884/1, 2026-12-13). The pinned signers (signers/allowed_signers, shipped in the engine)
+// stay the trust anchor. If _meta release_signers_github_user names a GitHub account, its public SSH signing keys
+// (GET https://api.github.com/users/<user>/ssh_signing_keys: public, no token, CORS-enabled) are fetched once a day and
+// compared with the pinned ones, so a user can see that "our" keys are the ones that account publishes, and a key
+// listed there but not pinned is reported (it is never trusted from GitHub alone: only a signed engine release adds a
+// pinned key). Result in _meta release_signers_github; a pinned key missing from the account is logged once a day.
+let _ghSignersAt = 0;
+async function checkGithubSigners() {
+  if (Date.now() - _ghSignersAt < 24 * 3600_000) return;
+  _ghSignersAt = Date.now();
+  let user = null;
+  try { user = (await _queryWorker(`SELECT value FROM _meta WHERE key = 'release_signers_github_user'`, []))?.rows?.[0]?.value || null; } catch { _ghSignersAt = 0; return; }
+  if (!user || !/^[A-Za-z0-9-]{1,39}$/.test(user)) return;
+  let out;
+  try {
+    const pinned = (await _execWorker('scraper:pinned-signers', {}))?.signers || [];
+    const res = await fetch(`https://api.github.com/users/${encodeURIComponent(user)}/ssh_signing_keys`, { headers: { Accept: 'application/vnd.github+json' } });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const keys = (await res.json()).map((k) => String(k.key || '').trim().split(/\s+/)[1]).filter(Boolean);
+    const listed = pinned.filter((p) => keys.includes(p.keyB64)).map((p) => p.principal);
+    const missing = pinned.filter((p) => !keys.includes(p.keyB64)).map((p) => p.principal);
+    const notPinned = keys.filter((k) => !pinned.some((p) => p.keyB64 === k)).length;
+    out = { user, at: new Date().toISOString(), pinned: pinned.length, listed, missing, notPinned };
+    if (missing.length) persistP2p('warn', `release signers: ${missing.join(', ')} not in ${user}'s GitHub signing keys (pinned in the engine but not published there)`);
+    if (notPinned) persistP2p('info', `release signers: ${user}'s GitHub lists ${notPinned} signing key(s) that are not pinned in this engine (not trusted until a signed release pins them)`);
+  } catch (e) {
+    out = { user, at: new Date().toISOString(), error: String(e?.message || e).slice(0, 120) };
+  }
+  try { await _queryWorker(`INSERT INTO _meta (key, value) VALUES ('release_signers_github', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, [JSON.stringify(out)]); } catch {}
+}
 function startReconcile() {
   stopReconcile();
   // Fire an EARLY reconcile ~20s after start so the boot case (DB was offline during startP2P → no rooms
@@ -1186,6 +1216,7 @@ function startReconcile() {
     regateRooms('periodic check (secrets written outside this module)').catch(() => {});
     syncPublicCodeRoom().catch(() => {});
     sweepIdleSeedFiles().catch(() => {});
+    checkGithubSigners().catch(() => {});
   }, RECONCILE_MS);
 }
 function stopReconcile() {
@@ -5332,6 +5363,20 @@ async function maybeAutoPullMerge(peerId, catalog) {
         logMsg(`auto-pull '${localSlug}' from ${peerLabel(peerId)}: refused (${r.reason})`);
       } else {
         logMsg(`auto-pull '${localSlug}' from ${peerLabel(peerId)}: ${r.status}${r.relation?' ('+r.relation+')':''}${r.head?' → '+String(r.head).slice(0,8):''}${r.status!=='noop'?' (re-instantiated if enabled)':''}`);
+        // SIGNATURE CHECK ON THE TRUSTED PATH, REPORT-ONLY (#884/1, 2026-12-13). Trusted auto-merges never checked who
+        // signed what they brought in (only untrusted updates did). Every commit the merge added (from our master before
+        // it to the peer's master) is verified against the pinned signers; anything not signed by a pinned key is
+        // persisted as a warning. Enforcing (sending such a head to the candidate branch instead) follows once every app
+        // repo signs its commits.
+        if (r.status !== 'noop') {
+          _execWorker('scraper:signature-report', { slug: localSlug, base: localHead, head: theirMaster }).then((rep) => {
+            if (!rep || rep.allTrusted) return;
+            const c = rep.counts || {};
+            persistP2p('warn', `signature check (report-only, #884/1): '${localSlug}' from ${peerLabel(peerId)} brought ${rep.commits} commit(s): ` +
+              `${c.trusted || 0} signed by a pinned key, ${c.unsigned || 0} unsigned, ${c['unknown-key'] || 0} unknown key, ${c.bad || 0} bad` +
+              `${rep.truncated ? ' (truncated)' : ''}; e.g. ${(rep.offenders || []).map((o) => `${o.sha} ${o.status}`).join(', ')}`);
+          }).catch((e) => logMsg(`signature check '${localSlug}' failed: ${e?.message || e}`));
+        }
         // SELF-HEAL the whitelist across peer_id rotation: a row may have matched by
         // peer_label (its stored peer_id is a now-dead incarnation of this peer). Rewrite
         // peer_id to the LIVE id (and refresh peer_label) so future exact-id matches work
