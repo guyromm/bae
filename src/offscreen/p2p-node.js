@@ -2794,7 +2794,8 @@ async function activateSeedInner(seedId, prefetchedMeta, opts = {}) {
 
   activeTorrents.set(seedId, { torrent, file: file || null, seedMeta, recipeOk: !!onDemand, activatedAt: Date.now() });
 
-  torrent.on('upload', () => {
+  torrent.on('upload', (bytes) => {
+    upCount('bytes', Number(bytes) || 0);
     broadcastState();
   });
 
@@ -2817,6 +2818,10 @@ async function activateSeedInner(seedId, prefetchedMeta, opts = {}) {
     // 02:59Z. The next consumer got it served on demand from the DB, ~20 min instead of ~20 s (#37/2 (b)).
     _seedLastWireAt.set(seedId, Date.now());
     wire.on('close', () => _seedLastWireAt.set(seedId, Date.now()));
+    upCount('wires'); if (!file) upCount('wiresOnDemand');
+    wire.on('close', () => upCount('wiresClosed'));
+    wire.once('interested', () => upCount('interested'));
+    wire.on('request', () => upCount('requests'));
     const stats = getSeedStat(seedId);
     stats.wires++;
     if (wire.peerId) stats.peerIds.add(wire.peerId);
@@ -2833,6 +2838,7 @@ async function activateSeedInner(seedId, prefetchedMeta, opts = {}) {
       if (torrent.length && wire.uploaded >= torrent.length && !wire._servedCounted) {
         wire._servedCounted = true;
         stats.completed++;
+        upCount('completed');
       }
       (onDemandWire ? (m) => persistP2p('info', m) : logMsg)(`${seedLabel}: peer ${peerTag} disconnected after ${Math.round((Date.now() - wireT0) / 1000)} s (sent ${(wire.uploaded / 1024).toFixed(0)}KB to this peer${everInterested ? '' : ', peer never sent interested'})`);
       flushSeedStats(seedId).catch(() => {});
@@ -2995,6 +3001,22 @@ function requestWarmRanges() {
 // Downloads are fire-and-forget: startDownload() returns immediately after
 // adding the torrent. Completion/failure is broadcast via chrome.runtime so
 // the dashboard can react regardless of service-worker lifecycle.
+
+// SERVE-SIDE HOURLY COUNTERS (2026-12-13, #65), the counterpart of the receive side below. On 12-12 13-23Z the trusted
+// peer's downloads of our seeds got no pieces and this side had nothing to show: per-wire lines are persisted only for
+// on-demand seeds, and nothing counted piece requests. Over all seeding torrents (a seeding wire has a WebTorrent id,
+// not the P2P peer id; there is one trusted peer), per hour: wires opened (of them on demand) / closed, peers that sent
+// interested, piece requests received, whole seeds served, bytes sent. One persisted p2p log line per hour with activity.
+const _upHourly = { wires: 0, wiresOnDemand: 0, wiresClosed: 0, interested: 0, requests: 0, completed: 0, bytes: 0 };
+function upCount(key, n = 1) { _upHourly[key] = (_upHourly[key] || 0) + n; }
+setInterval(() => {
+  const c = _upHourly;
+  if (c.wires || c.wiresClosed || c.requests || c.bytes) {
+    persistP2p('info', `up-hourly: wires=${c.wires} onDemand=${c.wiresOnDemand} wiresClosed=${c.wiresClosed} interested=${c.interested} ` +
+      `requests=${c.requests} completed=${c.completed} MB=${(c.bytes / 1e6).toFixed(1)}`);
+  }
+  for (const k of Object.keys(c)) c[k] = 0;
+}, 3600_000);
 
 // RECEIVE-SIDE HOURLY COUNTERS (2026-12-13, #393/2). On 12-12 13-23Z downloads from the trusted peer opened wires and
 // got no pieces (~90 "no progress for 90 s" an hour), and neither end could tell which side stopped: the receive side
