@@ -2996,6 +2996,25 @@ function requestWarmRanges() {
 // adding the torrent. Completion/failure is broadcast via chrome.runtime so
 // the dashboard can react regardless of service-worker lifecycle.
 
+// RECEIVE-SIDE HOURLY COUNTERS (2026-12-13, #393/2). On 12-12 13-23Z downloads from the trusted peer opened wires and
+// got no pieces (~90 "no progress for 90 s" an hour), and neither end could tell which side stopped: the receive side
+// logged single timeouts, the serve side nothing per piece. Per peer, per hour: download attempts started / completed /
+// timed out, wires opened / closed, bitfields and unchokes received, bytes received. One persisted p2p log line per
+// peer per hour (only peers with activity); the serving peer logs the same shape for its side.
+const _dlHourly = new Map();   // peerId -> counters
+function dlCount(peerId, key, n = 1) {
+  let c = _dlHourly.get(peerId);
+  if (!c) { c = { started: 0, completed: 0, timedOut: 0, wires: 0, wiresClosed: 0, bitfields: 0, unchokes: 0, bytes: 0 }; _dlHourly.set(peerId, c); }
+  c[key] = (c[key] || 0) + n;
+}
+setInterval(() => {
+  for (const [peerId, c] of _dlHourly) {
+    persistP2p('info', `dl-hourly ${peerLabel(peerId)}: started=${c.started} completed=${c.completed} timedOut=${c.timedOut} ` +
+      `wires=${c.wires} wiresClosed=${c.wiresClosed} bitfields=${c.bitfields} unchokes=${c.unchokes} MB=${(c.bytes / 1e6).toFixed(1)}`);
+  }
+  _dlHourly.clear();
+}, 3600_000);
+
 function startDownload(peerId, peerSeed) {
   if (!wtClient) throw new Error('P2P not started');
   const dlKey = `${peerId}:${peerSeed.id}`;
@@ -3055,6 +3074,7 @@ function startDownload(peerId, peerSeed) {
   } catch (e) { if (/already held by/.test(e?.message || '')) throw e; }
 
   try { const ih = magnetInfoHash(peerSeed.magnet); if (ih) _dlInfohash.set(dlKey, ih); } catch {}
+  dlCount(peerId, 'started');
   const torrent = wtClient.add(peerSeed.magnet, {
     announce: WT_ANNOUNCE,
   });
@@ -3096,18 +3116,23 @@ function startDownload(peerId, peerSeed) {
 
   torrent.on('wire', (wire) => {
     logMsg(`${dlLabel}: BitTorrent wire connected`);
+    dlCount(peerId, 'wires');
+    wire.on('close', () => dlCount(peerId, 'wiresClosed'));
     dlEntry.phase = 'downloading';
     broadcastState();
     wire.on('have', (index) => {
       if (index === 0) logMsg(`${dlLabel}: peer has piece 0 (first have)`);
     });
     wire.on('bitfield', () => {
+      dlCount(peerId, 'bitfields');
       logMsg(`${dlLabel}: peer bitfield received`);
     });
     wire.on('unchoke', () => {
+      dlCount(peerId, 'unchokes');
       logMsg(`${dlLabel}: peer unchoked us`);
     });
     wire.on('download', (bytes) => {
+      dlCount(peerId, 'bytes', Number(bytes) || 0);
       if (torrent.downloaded < 100000 || torrent.downloaded % 500000 < 20000) {
         // In-place: refresh one "downloaded X / Y MB" line per download.
         logMsg(`${dlLabel}: downloaded ${(torrent.downloaded / 1e6).toFixed(2)}MB / ${(torrent.length / 1e6).toFixed(2)}MB`, `dl:${dlKey}`);
@@ -3159,6 +3184,7 @@ function startDownload(peerId, peerSeed) {
       // ran, so a second big download ran beside it, and the retry stayed "transient", so it was pulled again while
       // its file was being ingested (dev-b #502, 435 MB, 20:39-21:03Z).
       done = true;
+      dlCount(peerId, 'timedOut');
       logMsg(`${dlLabel}: timed out — no progress for ${DL_TIMEOUT_MS / 1000}s`);
       // Persisted too (2026-11-10): a 706 MB fb_rgq download stalled every ~30 min and only the "resumed at" lines
       // reached the log table, so why each attempt stopped was gone with the in-memory log.
@@ -3178,6 +3204,7 @@ function startDownload(peerId, peerSeed) {
   torrent.on('done', async () => {
     if (done) return;
     done = true;
+    dlCount(peerId, 'completed');
     clearInterval(timeoutTimer);
     noDataStreak.delete(torrent.infoHash);
     try {
