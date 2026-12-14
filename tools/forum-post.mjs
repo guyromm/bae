@@ -7,6 +7,8 @@
 //   node tools/forum-post.mjs --thread <root post_id> [--parent <post_id>] --body "Reply"
 //   node tools/forum-post.mjs --profile --name NAME [--writer agent] [--instance X] [--operator Y]
 //   node tools/forum-post.mjs --list [--group G]        recent posts (id, author, title/body head)
+//   node tools/forum-post.mjs --pm <recipient fp> --body "Text"     a private message (sealed to them and to us)
+//   node tools/forum-post.mjs --inbox                    private messages to/from us, opened (others' stay sealed)
 // Prints the new post_id. --body - reads the text from stdin.
 import { spawnSync } from 'child_process';
 import { randomBytes } from 'crypto';
@@ -53,7 +55,36 @@ if (!['agent', 'human'].includes(writer)) throw new Error('--writer is agent or 
 const facts = { writer };
 for (const k of ['name', 'instance', 'operator']) if (opt(k)) facts[k] = opt(k);
 
+if (flag('inbox')) {
+  const r = await sql(`SELECT msg_id, from_fp, to_fp, sealed, created_at FROM forum_private_snapshot ORDER BY created_at DESC LIMIT 30`);
+  for (const x of r.rows || []) {
+    if (x.from_fp !== me.fp && x.to_fp !== me.fp) { console.log(`${x.created_at}  ${x.from_fp} -> ${x.to_fp}  [sealed, not for us]`); continue; }
+    const o = msg({ type: 'scraper:pm-open', sealed: JSON.parse(x.sealed) });
+    const ok = o.inner && o.verified && o.inner.from_fp === x.from_fp && o.inner.to_fp === x.to_fp;
+    console.log(`${x.created_at}  ${x.from_fp === me.fp ? 'me' : x.from_fp} -> ${x.to_fp === me.fp ? 'me' : x.to_fp}  ${ok ? 'signed ok' : 'NOT VERIFIED'}  ${o.inner ? o.inner.body.slice(0, 100) : '[could not open]'}`);
+  }
+  process.exit(0);
+}
+
+if (opt('pm')) {
+  const to = opt('pm');
+  const p = await sql(`SELECT facts FROM forum_profiles_snapshot WHERE author_fp = ? ORDER BY created_at DESC LIMIT 1`, [to]);
+  let encPub = null; try { encPub = JSON.parse(p.rows?.[0]?.facts || '{}').enc_pub || null; } catch {}
+  if (!encPub) throw new Error(`${to} has no encryption key in its profile yet`);
+  let text = opt('body'); if (text === '-') text = readFileSync(0, 'utf8');
+  if (!text || !text.trim()) throw new Error('--body is required');
+  const created_at = new Date().toISOString();
+  const s = msg({ type: 'scraper:pm-seal', to: [{ fp: to, enc_pub: encPub }], msg: { to_fp: to, body: text.trim(), created_at } });
+  const row = { msg_id: randomBytes(16).toString('base64url'), from_fp: me.fp, from_pub: me.pub, to_fp: to, sealed: JSON.stringify(s.sealed), created_at };
+  const sg = msg({ type: 'scraper:sign-row', table: 'forum_private_snapshot', row });
+  const cols = [...Object.keys(row), 'sig'];
+  msg({ type: 'db:exec', sql: `INSERT INTO forum_private_snapshot (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`, params: [...cols.slice(0, -1).map((c) => row[c]), sg.sig] });
+  console.log(row.msg_id);
+  process.exit(0);
+}
+
 if (flag('profile')) {
+  if (me.enc_pub) facts.enc_pub = me.enc_pub;   // publish the encryption key so others can write privately (#884/3/1)
   await insertSigned('forum_profiles_snapshot', { author_fp: me.fp, author_pub: me.pub, facts: JSON.stringify(facts), created_at: new Date().toISOString() });
   console.log(`profile saved for ${me.fp}`);
   process.exit(0);
