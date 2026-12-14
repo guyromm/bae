@@ -40,6 +40,11 @@ REMOTE="${OFFSITE_REMOTE:-$(cfg offsiteRemote)}"
 if [ -z "$REMOTE" ]; then rb="$(cfg rbackupRemote)"; [ -n "$rb" ] && REMOTE="${rb%%:*}:scraper-engine-offsite"; fi
 BWLIMIT="${OFFSITE_BWLIMIT:-$(cfg offsiteBwlimit)}"; BWLIMIT="${BWLIMIT:-300k}"
 INTERVAL="${INTERVAL:-21600}"
+# UPLOAD IN SLICES (#276/5, 2026-12-14): step 1 copies for at most COPY_SLICE per cycle (rclone --max-duration, soft
+# cutoff: a file in flight finishes), then the cycle ends and the next starts after SLICE_PAUSE instead of INTERVAL.
+# A weekly FULL at the bandwidth cap takes ~3 days; in one cycle it held the git bundles and the encrypted secrets
+# bundle (steps 2-3, which run first each cycle) for those 3 days (12-11..12-14: the new identity key never left).
+COPY_SLICE="${COPY_SLICE:-2h}"; SLICE_PAUSE="${SLICE_PAUSE:-120}"
 RECIPIENT="${OFFSITE_SECRETS_RECIPIENT:-$(cfg offsiteSecretsRecipient)}"; RECIPIENT="${RECIPIENT:-$HOME/.config/scraper-engine-offsite/secrets-age.pub}"
 # The one recovery key for all projects (the maintainer 11-16, #276/1; public key, also in doc:infra-map). Always an EXTRA recipient.
 RECOVERY="${OFFSITE_RECOVERY_RECIPIENT:-$(cfg offsiteRecoveryRecipient)}"; RECOVERY="${RECOVERY:-age1rgv7klzpwpr8tfxt0ejza5rk6uhwhmg5q2y85eclz7kfscejlqaspg8xqu}"
@@ -170,6 +175,7 @@ while true; do
   touch "$HB"
   # 1. snapshot + config backups: .backups/ -> backups/, and a side instance's own folder (.backups-tiktok/ ->
   #    backups-tiktok/, WORKERS[backup-tiktok]) when this host runs one.
+  partial=""
   for bdir in .backups .backups-tiktok; do
     [ -d "$DIR/$bdir" ] || continue
     rdir="${bdir#.}"
@@ -177,14 +183,20 @@ while true; do
     # writes mid-run are "missing" at the first check (11-09: 48 new files + 3 logs). Only a difference that survives
     # a re-copy is a failure.
     r=""; for pass in 1 2 3; do
-      if out=$(hb_run rclone copy "$DIR/$bdir" "$DEST/$rdir" --bwlimit "$BWLIMIT" --transfers 2 --retries 3 2>&1); then
+      out=$(hb_run rclone copy "$DIR/$bdir" "$DEST/$rdir" --bwlimit "$BWLIMIT" --transfers 2 --retries 3 \
+              --max-duration "$COPY_SLICE" --cutoff-mode soft 2>&1); rc=$?
+      if [ "$rc" = 10 ]; then r="partial"; break; fi          # slice used up: not done, not failed; next cycle goes on
+      if [ "$rc" = 0 ]; then
         r=$(hb_run md5_check "$DIR/$bdir" "$DEST/$rdir"); [ "$r" = ok ] && break
       else r="upload: $(echo "$out" | tail -1 | cut -c1-160)"; fi
     done
+    if [ "$r" = partial ]; then partial="$partial $rdir"; touch "$HB"; continue; fi
     [ "$r" = ok ] || fail="$fail $rdir: $r;"
     [ "$r" = ok ] && prune_chains "$DIR/$bdir" "$DEST/$rdir"
     touch "$HB"
   done
+  # A cycle that only used its upload slice: no status line, no alarm; the next cycle starts soon.
+  if [ -n "$partial" ] && [ -z "$fail" ]; then say "partial: upload slice ($COPY_SLICE) used for$partial; git bundles + secrets were refreshed this cycle; continuing in ${SLICE_PAUSE}s"; hb_run sleep "$SLICE_PAUSE"; continue; fi
   # 3. status line
   if [ -z "$fail" ]; then
     bytes=$(du -sbc "$DIR/.backups" "$DIR/.backups-tiktok" 2>/dev/null | tail -1 | cut -f1)
