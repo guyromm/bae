@@ -52,5 +52,19 @@ for (const [table, rows] of Object.entries(cfg.tables || {})) {
 const metaStmts = Object.entries(cfg.metaConfig || {}).map(([k, v]) =>
   `INSERT INTO _meta (key,value) VALUES (${sqlLit(k)},${sqlLit(v)}) ON CONFLICT(key) DO UPDATE SET value=excluded.value`);
 if (metaStmts.length) { execBatch(metaStmts); console.log(`  _meta: set ${metaStmts.length} config keys`); }
+// THE INSTANCE IDENTITY KEY (#884/2): kept outside config-backup.json (see backup-config.mjs), in .instance-key.json,
+// which the offsite backup holds only age-encrypted. Restored over any key a wiped instance generated at boot, so the
+// instance keeps its identity; the worker caches the key, so restart Chrome afterwards. Never printed.
+{
+  const ikPath = join(HERE, '..', '.instance-key.json');
+  if (existsSync(ikPath)) {
+    let ok = false;
+    try { const k = JSON.parse(readFileSync(ikPath, 'utf8')); ok = k?.v === 1 && !!k.pub && !!k.priv && !!k.fp; } catch {}
+    if (ok) {
+      execBatch([`INSERT INTO _meta (key,value) VALUES ('instance_key',${sqlLit(readFileSync(ikPath, 'utf8'))}) ON CONFLICT(key) DO UPDATE SET value=excluded.value`]);
+      console.log('  instance_key: restored from .instance-key.json (restart Chrome so the worker loads it)');
+    } else console.log('  instance_key: .instance-key.json is not a valid key, NOT restored');
+  }
+}
 
 console.log(`[restore-config] done — ${total} config rows + ${metaStmts.length} meta keys from ${FILE}`);

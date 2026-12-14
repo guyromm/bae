@@ -13,7 +13,7 @@
 //     back up (or later restore) stale runtime watermarks or secrets.
 //
 // Usage: node tools/backup-config.mjs <outDir>   (writes <outDir>/config-backup.json)
-import { writeFileSync, readFileSync, readdirSync } from 'node:fs';
+import { writeFileSync, readFileSync, readdirSync, chmodSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
@@ -66,7 +66,7 @@ const META_ALLOW_PREFIX = ['fb_collect', 'ig_collect', 'wa_collect', 'fb_queue_p
 // fb_reaction_cursor_replay: MISSING until 2026-10-09 — the ONLY proven breach of the ~33-reactor wall;
 // it defaults OFF when absent, so every restore silently disabled it (found absent with 0 new reactors/hour).
 const META_ALLOW_EXACT = ['fb_autocollect', 'ig_autocollect', 'wa_autocollect', 'fb_marketplace_enabled',
-  'fb_reaction_cursor_replay', 'fb_timeline_pages_per_hour', 'fb_mp_pagination_doc_id', 'p2p_trust_secrets', 'instance_key', 'fb_queue_starve_min:marketplace', 'ig_topics_enabled'];
+  'fb_reaction_cursor_replay', 'fb_timeline_pages_per_hour', 'fb_mp_pagination_doc_id', 'p2p_trust_secrets', 'fb_queue_starve_min:marketplace', 'ig_topics_enabled'];
 // EVERY KEY AN APP DECLARES AS CONFIG (manifest *.metaKeys) — 2026-10-28. The hand-kept lists above missed
 // ig_follow_enabled / ig_follow_account_pk / ig_follow_daily_max / ig_worker_tabs, so the 10-28 OPFS wipe
 // silently switched the IG follow job OFF. Read them from the app manifests on disk (deny list still applies).
@@ -87,13 +87,23 @@ for (const { key } of q(`SELECT key FROM _meta`)) {
   // p2p_trust_secrets IS a secret, deliberately backed up: a restored (wiped) instance must rejoin its trust
   // groups, or it stops trusting / being trusted by its own fleet (user, 2026-10-09). The backup lives in the
   // dev env's .backups, never in a repo.
-  if (key !== 'p2p_trust_secrets' && key !== 'instance_key' && META_DENY_SUBSTR.some(s => low.includes(s))) continue;
+  if (key !== 'p2p_trust_secrets' && META_DENY_SUBSTR.some(s => low.includes(s))) continue;
   const allowed = META_ALLOW_EXACT.includes(key) || MANIFEST_META.has(key) || META_ALLOW_PREFIX.some(p => key.startsWith(p));
   if (allowed) wanted.push(key);
 }
 const metaConfig = {};
 const sqlStr = (s) => `'${String(s).replace(/'/g, "''")}'`;
 if (wanted.length) for (const { key, value } of q(`SELECT key, value FROM _meta WHERE key IN (${wanted.map(sqlStr).join(',')})`)) metaConfig[key] = value;
+// THE INSTANCE IDENTITY KEY (#884/2) IS NOT IN config-backup.json: .backups/ goes to the offsite box as plain files.
+// It is written to its own file, mode 600, gitignored, which tools/offsite-backup.sh uploads only inside the
+// age-encrypted secrets bundle; tools/restore-config.mjs puts it back. Never printed.
+{
+  const ik = q(`SELECT value FROM _meta WHERE key = 'instance_key'`)[0]?.value;
+  if (ik) {
+    const ikPath = join(HERE, '..', '.instance-key.json');
+    writeFileSync(ikPath, ik, { mode: 0o600 }); chmodSync(ikPath, 0o600);
+  }
+}
 
 const out = { backedUpAt: new Date().toISOString(), tables: {}, metaConfig };
 for (const t of [...configTables].sort()) {

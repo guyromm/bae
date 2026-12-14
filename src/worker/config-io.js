@@ -23,7 +23,6 @@ const ENGINE_META_CONFIG_KEYS = new Set([
   'p2p_auto_pull_enabled',
   'p2p_shared_password',    // shared-seed encryption password (if set)
   'p2p_trust_secrets',      // trust groups [{label, secret}] — a restored/new instance rejoins its fleet
-  'instance_key',           // the install's Ed25519 identity (#884/2) — a restore keeps who this instance is
   'autocollect',            // global autocollect master (if present)
 ]);
 

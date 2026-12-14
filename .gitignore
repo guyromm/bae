@@ -76,3 +76,4 @@ dist-ff/
 
 # tools/public-export.mjs: instance-identity terms (account/peer/host names) to scan for. Untracked: listing them publishes them.
 .public-export-terms.json
+.instance-key.json
