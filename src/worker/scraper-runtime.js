@@ -21,7 +21,11 @@ export function normalizeManifest(m) {
   const hosts = match.hosts || m.collector?.matches || [];
   // capture: scraper-engine uses match.capture[].urlRegex (the URL→__NEXT_DATA__ extraction).
   const captureRules = match.capture || [];
-  const hostPattern = hosts.length
+  // AN APP WITH NO COLLECTOR (#884/3, manifest "noCollector": true, e.g. the forum): it captures nothing, so no host
+  // pattern at all. The yad2 fallback below exists for legacy yad2 manifests only; applied here it would tag yad2
+  // traffic with this app.
+  const noCollector = m.noCollector === true;
+  const hostPattern = noCollector ? null : hosts.length
     // derive a host-substring regex from the match globs (strip scheme/path wildcards)
     ? hosts.map(h => h.replace(/^\*:\/\/\*?\.?/, '').replace(/\/.*$/, '').replace(/\./g, '\\.')).filter(Boolean).join('|')
     : 'yad2\\.co\\.il';
@@ -31,7 +35,7 @@ export function normalizeManifest(m) {
     tablePrefix: m.tablePrefix || '',
     schemaDir: (m.schema?.dir || 'schema').replace(/\/$/, ''),
     configDir: (m.config?.dir || 'config').replace(/\/$/, ''),
-    collector: {
+    collector: noCollector ? null : {
       id: m.collector?.id || `${m.scraperId || m.id}-collector`,
       file: m.collector?.file || m.collector?.codeUrl || 'content/index.js',
       matches: hosts,
@@ -238,9 +242,11 @@ export async function enabledScraperRuntimes(db) {
     // EXTENSION manifest (manifest_version/background/…) — no engineApi, no collector. Skip
     // those: without this guard normalizeManifest fabricates a bogus 'engine-collector' with
     // the yad2 hostPattern fallback, and the engine wrongly appears as a capture runtime.
-    if (!raw.engineApi || !raw.collector) continue;
+    // An app with "noCollector": true (#884/3: its own page writes its rows) is a runtime too, so its tables are
+    // registered for P2P sync, ingest and backup; it simply has no collector code and no capture host.
+    if (!raw.engineApi || !(raw.collector || raw.noCollector === true)) continue;
     const norm = normalizeManifest(raw);
-    const code = await resolveCollectorCode(db, row.id, norm);
+    const code = norm.collector ? await resolveCollectorCode(db, row.id, norm) : null;
     // manifest = the normalized shape the SW consumes (collector{id,matches,runAt,world}, capture{...}).
     // installedSha = the app's git installed_sha — the CODE VERSION that produces this app's snapshot
     // rows. Carried so the snapshot catalog can advertise, per table, which app version made the data

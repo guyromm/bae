@@ -1713,7 +1713,7 @@ export async function snapshotIngest(db, filenames, opts, log, onProgress, prove
 // SIGNED ROWS (#884/2, forum stage 0). A snapshotMap entry may declare
 //   "signedRows": { "pub": <column: author's raw Ed25519 public key, b64url>, "sig": <column: signature, b64url>,
 //                   "fp": <optional column: author fingerprint, must match pub>, "fields": [<columns signed>] }
-// The author signs canonical({field: stored value} for every listed field) with its instance key
+// The author signs canonical({_ctx: 'row:'+table, field: stored value} for every listed field) with its instance key
 // (src/shared/instance-key.js). On ingest every row is verified and a row that does not verify is DROPPED (counted,
 // logged): a relayed row's claimed author is then proven by its key instead of believed as sent. Local writes are the
 // app's own business (it signs through the worker's identity:sign).
@@ -1723,13 +1723,24 @@ function validSignedRowsSpec(v) {
   if (!ok(v.pub) || !ok(v.sig) || (v.fp != null && !ok(v.fp)) || !Array.isArray(v.fields) || !v.fields.length || !v.fields.every(ok)) return null;
   return { pub: v.pub, sig: v.sig, fp: v.fp || null, fields: [...v.fields] };
 }
+// WHAT A SIGNED ROW SIGNS (#884/3): canonical({ _ctx: 'row:' + <table>, field: value, ... }). The _ctx member binds the
+// signature to ONE table, and keeps every row signature apart from the instance's other signatures (the catalog
+// status object has no _ctx), so an app page that asks the worker to sign a row (scraper:sign-row) can never obtain a
+// signature that passes as anything else. Returns null when the table does not declare signedRows.
+export function signedRowObject(tableName, row) {
+  const spec = SNAPSHOT_TABLES[tableName]?.signedRows;
+  if (!spec) return null;
+  const obj = { _ctx: 'row:' + tableName };
+  for (const f of spec.fields) obj[f] = row[f] === undefined ? null : row[f];
+  return obj;
+}
+export function signedRowsSpec(tableName) { return SNAPSHOT_TABLES[tableName]?.signedRows || null; }
 async function filterSignedRows(tableName, rows) {
   const spec = SNAPSHOT_TABLES[tableName]?.signedRows;
   if (!spec) return { ok: rows, refused: 0 };
   const ok = []; let refused = 0;
   for (const r of rows) {
-    const obj = {};
-    for (const f of spec.fields) obj[f] = r[f] === undefined ? null : r[f];
+    const obj = signedRowObject(tableName, r);
     let good = false;
     try {
       good = !!r[spec.pub] && !!r[spec.sig]
