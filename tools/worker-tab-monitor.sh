@@ -94,6 +94,13 @@ collector_alive() {
   [ -n "$n" ] && [ "$n" -gt 0 ] 2>/dev/null
 }
 
+# True if the app asked to sleep until its next round (worker:sleep, #355/18/1) and that time is still ahead; sets SLEEP_UNTIL_MS.
+worker_sleeping() {
+  SLEEP_UNTIL_MS=$(timeout 30 node "$DIR/tools/db.mjs" \
+      "SELECT value FROM _meta WHERE key='worker_sleep_until:$1'" 2>/dev/null | sed -n '3p' | tr -dc '0-9')
+  [ -n "$SLEEP_UNTIL_MS" ] && [ "$SLEEP_UNTIL_MS" -gt "$(( $(date +%s) * 1000 ))" ] 2>/dev/null
+}
+
 # True if the engine has an ACTIVE bot-wall cooldown for this tab marker (e.g. _w); sets WALL_UNTIL_MS.
 wall_cooling() {
   WALL_UNTIL_MS=$(timeout 30 node "$DIR/tools/db.mjs" \
@@ -197,6 +204,10 @@ while true; do
       # missing AFTER the cooldown, the streak resumes from zero and alarms normally.
       MISSING_STREAK[$app]=0
       say "note: ${app} has no ${MARK} tab — engine bot-wall cooldown until $(date -d @$(( WALL_UNTIL_MS / 1000 )) +%H:%M:%S)"
+    elif worker_sleeping "${MARK%=}"; then
+      # The app closed its own tab until its next round (worker:sleep); the engine reopens it then.
+      MISSING_STREAK[$app]=0
+      say "note: ${app} has no ${MARK} tab — asleep until $(date -d @$(( SLEEP_UNTIL_MS / 1000 )) +%H:%M:%S)"
     elif collector_alive "$app"; then
       MISSING_STREAK[$app]=0
       say "note: ${app} has no ${MARK} tab, but its collector IS producing marks (worker tab navigated to a permalink — normal)"

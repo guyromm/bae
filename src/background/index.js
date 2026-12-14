@@ -819,6 +819,28 @@ function botWallCooldownActive(marker) {
   const until = _botWallCooldownUntil.get(marker) || 0;
   return until > Date.now();
 }
+// WORKER SLEEP (#355/18/1, guy 12-14: "why wouldn't each app open and close its own tab as needed?"). A self-drive app
+// whose work is done until a known time (a once-a-day round) says so from its collector: { type: 'worker:sleep', until }.
+// The SW records _meta worker_sleep_until:<marker> (epoch ms), closes that app's worker tabs and opens none for it until
+// then. Every path that would reopen or re-home the tab reads the same key: the offscreen launcher, ensure-worker-tabs
+// and recoverDeadWorkerTabs (silent/dead re-home); tools/worker-tab-monitor.sh too. Once the time passes, the 2-min
+// ensure alarm finds the tab missing and the launcher opens it as for any missing worker. Autocollect off still means
+// no tab at all, asleep or not.
+const WORKER_SLEEP_MAX_MS = 7 * 24 * 60 * 60 * 1000;
+const _workerSleepUntil = new Map();            // marker (e.g. '_wsw') -> epoch-ms
+function workerSleepActive(marker) {
+  return (_workerSleepUntil.get(marker) || 0) > Date.now();
+}
+// Re-read on every ensure/recover pass (a handful of _meta rows): the DB is the one source of truth, so a sleep set by
+// an SW that has since respawned is still honoured. A failed read keeps the last known state.
+async function loadWorkerSleeps() {
+  try {
+    const r = await workerRequest({ type: 'db:query', sql: `SELECT m.key AS k, m.value AS v FROM _meta m WHERE m.key LIKE 'worker_sleep_until:%'` }, 8000);
+    if (!Array.isArray(r?.rows)) return;
+    _workerSleepUntil.clear();
+    for (const row of r.rows) _workerSleepUntil.set(String(row.k).slice('worker_sleep_until:'.length), Number(row.v) || 0);
+  } catch {}
+}
 // Load durable per-marker cooldowns from _meta into the in-memory mirror (on boot / SW respawn), so a
 // restart mid-cooldown still honours the back-off instead of immediately relaunching into the wall.
 let _botWallCooldownsLoaded = false;
@@ -1072,6 +1094,7 @@ async function ensureWorkerTabsPresent() {
   try {
     try { await reloadWorkerTabsOnErrorPages(await chrome.tabs.query({ url: getWorkerTabPatterns() })); } catch {}
     await loadBotWallCooldowns();                  // honour a back-off that survived an SW respawn
+    await loadWorkerSleeps();                      // an app asleep until its next round needs no tab (#355/18/1)
     const pats = getWorkerTabPatterns();
     if (!pats.length) return;                      // no app loaded → nothing to ensure
     // Identify GENUINE worker tabs by their marker HASH (#<workerHash>=...), NOT by the app's host
@@ -1144,6 +1167,7 @@ async function ensureWorkerTabsPresent() {
     // held back; every other missing-worker app relaunches normally.
     const everySelfDriveHasWorker = markers.length > 0 &&
       markers.every(m => (walledMarkers.has(m) && botWallCooldownActive(m))
+                         || workerSleepActive(m)
                          || allTabs.some(t => hashHasMarker(t.url || '', m)));
     // NON-SELF-DRIVE (effort-table) apps, e.g. yad2 — checked PER APP against ITS OWN hosts
     // (2026-09-30). This used to be a pooled "any tab on any app's host" heuristic that only ran when
@@ -1561,6 +1585,9 @@ async function recoverDeadWorkerTabs() {
       if (f?.rows?.[0]?.value !== '1') paused.add(a.slug);
     } catch { paused.add(a.slug); }   // unknown → don't open/re-home a tab the user may have paused
   }
+  // An app ASLEEP until its next round (worker:sleep, #355/18/1) is silent and tab-less by design: no re-home either.
+  await loadWorkerSleeps();
+  for (const a of apps) if (a.workerHash && workerSleepActive(a.workerHash)) paused.add(a.slug);
   apps = apps.filter(a => !paused.has(a.slug));
   if (!apps.length) return;
 
@@ -2256,6 +2283,31 @@ function handleRuntimeMessage(msg, sender, sendResponse) {
   // { urls, download? } -> { results: [{url, mime, b64, via} | {url, miss:true}] }: pictures this tab has already shown,
   // read from the browser; with download:true a picture the page never loaded is fetched once (via 'download'). See
   // cachedImages() in capture-chrome.js (#729).
+  // { until } -> { ok, until } | { error }: the sender's app is done until `until` (epoch ms, at most 7 days ahead).
+  // Only a tab the SW assigned as a self-drive worker may ask, and only for its own app (see WORKER SLEEP above).
+  if (msg.type === 'worker:sleep') {
+    (async () => {
+      const tabId = sender?.tab?.id;
+      const key = [...workerTabIds.entries()].find(([k, id]) => id === tabId && String(k).startsWith('self:'))?.[0];
+      if (tabId == null || !key) return { error: 'worker:sleep: not a self-drive worker tab' };
+      const slug = String(key).split(':')[1];
+      const rt = _scraperRuntimes.find((r) => (r.slug || r.manifest?.scraperId) === slug);
+      const marker = rt?.manifest?.collection?.workerHash;
+      if (!marker) return { error: `worker:sleep: ${slug} has no worker marker` };
+      const until = Math.round(Number(msg.until));
+      if (!(until > Date.now()) || until > Date.now() + WORKER_SLEEP_MAX_MS) return { error: 'worker:sleep: until must be within the next 7 days' };
+      await workerRequest({ type: 'db:exec', sql: `INSERT INTO _meta (key, value) VALUES (?, ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value`, params: ['worker_sleep_until:' + marker, String(until)] }, 8000);
+      _workerSleepUntil.set(marker, until);
+      // Close this app's worker tabs (every slot), after the reply is on its way.
+      const ids = new Set([tabId]);
+      for (const [k, id] of workerTabIds.entries()) if (String(k).startsWith(`self:${slug}:`)) { ids.add(id); workerTabIds.delete(k); }
+      console.log(`[background] ${slug} asleep until ${new Date(until).toISOString()} — closing ${ids.size} worker tab(s)`);
+      setTimeout(() => { for (const id of ids) chrome.tabs.remove(id).catch(() => {}); }, 500);
+      return { ok: true, until };
+    })().then(sendResponse, (e) => sendResponse({ error: String(e?.message || e) }));
+    return true;
+  }
   if (msg.type === 'img:cached') {
     const fn = globalThis.cachedImages;
     if (!fn) { sendResponse({ error: 'img:cached: no CDP capture backend in this browser' }); return false; }
