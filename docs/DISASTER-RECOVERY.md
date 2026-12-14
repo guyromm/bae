@@ -86,7 +86,15 @@ For each item: is it backed up today, and where does it come from on restore?
    live table exactly (rows, distinct ids, seen_at range). The same incremental export is in the dashboard:
    Snapshots → Dump → "Incremental" (rows after a rowid, prefilled from the last export).
 5. Restore `r` (once we back it up): `rImportRun`.
-6. Restore config/target tables + `_meta` config keys (from their new daily backup).
+6. Restore config/target tables + `_meta` config keys (from their new daily backup):
+   `node tools/restore-config.mjs .backups/<date>/`. **SECRETS ARE NOT IN `config-backup.json` (since 2026-12-14,
+   #884/2):** the remote tables' login fields (`sync_remote`, `import_remote`, `queue_remote` email/password) and
+   `_meta p2p_trust_secrets` are NULL there; they live in `.config-secrets.json`, and the instance identity key
+   (`_meta instance_key`) in `.instance-key.json`. Both sit in the repo root (mode 600, gitignored) and leave the host
+   only inside the age-encrypted secrets bundle (`tools/offsite-backup.sh`). Decrypt the bundle into the repo root FIRST;
+   `restore-config.mjs` then merges the logins back by row id and writes the key, and says plainly when a file is
+   missing (re-enter the logins; the instance gets a new identity). Restart Chrome afterwards so the worker loads the
+   key. A `config-backup.json` older than 2026-12-14 05:01Z still carries the logins itself.
 7. Re-enable apps (set enabled=1), verify worker tabs launch + capture lands.
 
 ## The daily-backup gaps to CLOSE (the actual work)
