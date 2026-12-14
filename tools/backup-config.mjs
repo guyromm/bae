@@ -115,6 +115,26 @@ for (const t of [...configTables].sort()) {
 // mid-boot or freshly reset. Writing it would overwrite nothing useful and certify nothing.
 if (!out.tables.scraper?.length) { console.error('[backup-config] FATAL: scraper registry is EMPTY — refusing to certify this config backup'); process.exit(1); }
 
+// SECRETS NEVER SIT IN THE PLAIN BACKUP (#884/2, house rule; board #10792). .backups/ goes to the offsite box as plain
+// files, so the login columns of the remote tables and the trust-group secrets move to .config-secrets.json
+// (mode 600, gitignored), which tools/offsite-backup.sh uploads only inside its age-encrypted secrets bundle.
+// config-backup.json keeps the rows with those fields NULL; tools/restore-config.mjs merges them back by row id.
+const SECRET_COLS = { sync_remote: ['email', 'password'], import_remote: ['email', 'password'], queue_remote: ['email', 'password'] };
+const secrets = { v: 1, tables: {}, meta: {} };
+for (const [t, cols] of Object.entries(SECRET_COLS)) {
+  for (const row of out.tables[t] || []) {
+    if (row.id == null) continue;
+    const kept = {};
+    for (const c of cols) if (row[c] != null) { kept[c] = row[c]; row[c] = null; }
+    if (Object.keys(kept).length) (secrets.tables[t] ||= {})[String(row.id)] = kept;
+  }
+}
+if (metaConfig.p2p_trust_secrets != null) { secrets.meta.p2p_trust_secrets = metaConfig.p2p_trust_secrets; delete metaConfig.p2p_trust_secrets; }
+{
+  const sp = join(HERE, '..', '.config-secrets.json');
+  writeFileSync(sp, JSON.stringify(secrets), { mode: 0o600 }); chmodSync(sp, 0o600);
+}
+
 writeFileSync(join(OUT, 'config-backup.json'), JSON.stringify(out, null, 1));
 const counts = Object.entries(out.tables).map(([t, r]) => `${t}=${r.length}`).join(' ');
 console.log(`[backup-config] wrote config-backup.json — ${counts} | metaConfig keys=${Object.keys(metaConfig).length}`);

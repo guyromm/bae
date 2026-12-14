@@ -35,8 +35,20 @@ let total = 0;
 // Skip the scraper registry (apps are enabled via scraper:enable, which sets installed_sha/enabled
 // correctly). Restoring it here could stamp a stale enabled/sha. All the rest are pure config data.
 const SKIP = new Set(['scraper']);
+// SECRETS COME FROM .config-secrets.json (#884/2): config-backup.json holds the remote tables' login fields and the
+// trust secrets as NULL; the values are in the secrets file (offsite: only age-encrypted). Merged back by row id here.
+// Never printed. Without the file, those rows restore with empty logins (re-enter them) and no trust groups.
+let secrets = null;
+{
+  const sp = join(HERE, '..', '.config-secrets.json');
+  if (existsSync(sp)) { try { secrets = JSON.parse(readFileSync(sp, 'utf8')); } catch { console.log('  .config-secrets.json unreadable: logins and trust secrets NOT restored'); } }
+  else console.log('  no .config-secrets.json: remote logins and trust secrets are not restored (re-enter them)');
+}
+if (secrets?.meta?.p2p_trust_secrets != null) cfg.metaConfig = { ...(cfg.metaConfig || {}), p2p_trust_secrets: secrets.meta.p2p_trust_secrets };
 for (const [table, rows] of Object.entries(cfg.tables || {})) {
   if (SKIP.has(table) || !rows.length) continue;
+  const sec = secrets?.tables?.[table];
+  if (sec) for (const row of rows) Object.assign(row, sec[String(row.id)] || {});
   const cols = Object.keys(rows[0]);
   const stmts = rows.map((row) => {
     const vals = cols.map((c) => sqlLit(row[c])).join(',');
