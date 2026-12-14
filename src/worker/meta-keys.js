@@ -17,6 +17,7 @@
 
 export const ENGINE_META_KEYS = [
   // ---- credentials (write-only) ----
+  { key: 'instance_key', type: 'json', secret: true, description: 'This install\'s Ed25519 identity key (#884/2): its fingerprint is the instance id on the P2P network. Never edit by hand; a restore brings it back.' },
   { key: 'p2p_trust_secrets', type: 'json', secret: true, description: 'Trust-group secrets: peers holding one are trusted peer-wide. Also set from .dev-instance.json and the Apps page.' },
   { key: 'log_reader_key', type: 'string', secret: true, description: 'Key that lets a log reader fetch this install\'s operational logs.' },
   { key: 'remote_ui_token', type: 'string', secret: true, description: 'Token for the remote dashboard relay.' },

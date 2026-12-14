@@ -29,6 +29,7 @@ import { generateMasterSecret, encryptJson, decryptJson, generateReaderKeyPair, 
 import { openSqliteDb, exportDb, importDb, DB_PATH, reduceUnusedCapacity, releaseSqlitePool } from '../db/sqlite-db.js';
 import { SCHEMA_VERSION, runMigrations, engineMigrationStatus, engineMigrationConsent, engineMigrateDown } from '../db/migrations.js';
 import { appMigrationStatusFor, appMigrationConsent, appMigrateDownFor } from '../db/scraper-git.js';
+import { generateInstanceKey, validInstanceKey, signObject } from '../shared/instance-key.js';
 import { updateCandidate, listUpdateCandidates, keepCandidate, purgeCandidate, isIgnoredUpdate, signatureReport, pinnedSignerKeys } from '../db/update-candidates.js';
 import { checkoutScraper, checkoutScraperWithGit, instantiateScraper, exportBundle, importBundle, repoSummary, objectIndex, exportBundlePlan, exportObjects, importObjectsPart, exportGraph, analyzeGenealogy, cloneScraper, mergeScraper, finalizeMerge, fetchPeerAsBranch, recordCodeEvent, missingCommits, headContains } from '../db/scraper-git.js';
 import { enabledScraperRuntimes } from './scraper-runtime.js';
@@ -325,6 +326,32 @@ async function getConsumerSigningKey() {
   await setMetaJson('log_consumer_key', k);
   log('log-share', `generated this install's log signing key (fingerprint ${(await keyFingerprint(k.publicJwk)).slice(0, 16)})`);
   return k;
+}
+
+// ---- INSTANCE IDENTITY KEY (#884/2, forum stage 0): src/shared/instance-key.js ----
+// One Ed25519 key per install in _meta.instance_key. The private key never leaves this worker: identity:get returns
+// the public half, identity:sign signs an object. GENERATED ONLY WHEN THE ROW IS ABSENT: a row that exists but does not
+// read back as a valid key is an error, never a reason to mint a new identity over it (a busy DB or a corrupt value
+// must not silently change who this instance is: the same "unknown is not empty" rule as the P2P trust gate).
+let _instanceKey = null;
+async function getInstanceKey() {
+  if (_instanceKey) return _instanceKey;
+  const r = await db.query(`SELECT value FROM _meta WHERE key = 'instance_key'`);
+  const row = r.rows?.[0];
+  if (row) {
+    let k = null;
+    try { k = JSON.parse(row.value); } catch {}
+    if (!(await validInstanceKey(k))) throw new Error('_meta.instance_key exists but is not a valid key (not replaced; fix or remove it by hand)');
+    _instanceKey = k;
+    return k;
+  }
+  const k = await generateInstanceKey();
+  await db.query(`INSERT INTO _meta (key, value) VALUES ('instance_key', ?) ON CONFLICT(key) DO NOTHING`, [JSON.stringify(k)]);
+  const back = await metaJson('instance_key');   // re-read: if another caller won the race, use theirs
+  if (!(await validInstanceKey(back))) throw new Error('instance key not stored');
+  _instanceKey = back;
+  log('identity', `generated this install's instance key ${back.fp}`);
+  return back;
 }
 
 // ---- Slow-op log (>=5s ops that held the single SQLite mutex) ----
@@ -1547,6 +1574,8 @@ self.onmessage = async (e) => {
       case 'scraper:update-card': { result = await updateCandidate(db, payload.slug, payload.ref); break; }
       case 'scraper:signature-report': { result = await signatureReport(db, payload.slug, payload.base, payload.head); break; }   // #884/1
       case 'scraper:pinned-signers': { result = { signers: pinnedSignerKeys() }; break; }
+      case 'identity:get': { const k = await getInstanceKey(); result = { fp: k.fp, pub: k.pub, created: k.created }; break; }   // #884/2
+      case 'identity:sign': { const k = await getInstanceKey(); result = { fp: k.fp, pub: k.pub, sig: await signObject(k, payload.obj) }; break; }
       case 'scraper:update-keep': { result = await keepCandidate(db, payload.slug, payload.sha); break; }
       case 'scraper:update-purge': { result = await purgeCandidate(db, payload.slug, payload.ref); break; }
       case 'scraper:update-ignored': { result = { ignored: await isIgnoredUpdate(db, payload.slug, payload.sha) }; break; }

@@ -4,6 +4,7 @@
 // Analyze: OPFS → zstd (frame-by-frame) → JSONL → compare against local DB
 // Ingest:  OPFS → zstd (frame-by-frame) → JSONL → batch INSERT
 
+import { fingerprint as ikFingerprint, verifyObject as ikVerify } from '../shared/instance-key.js';
 import { conflictKeepsOneRowPerKey, conflictKeepsRowPerSighting, parseRule2Tables } from '../shared/range-download.js';
 import { zDecompress } from '../shared/zstd-codec.js';
 import { iterFrames, StreamDecoder, ZSTD_FRAME_RAW } from '../shared/zstd-frames.js';
@@ -205,7 +206,7 @@ export async function refreshSnapshotTables(db) {
       // P2P-seeded. It stays in this registry so dumps and backups still cover it; only the P2P view (snap:tables)
       // leaves it out. NOT the old `localOnly` key: it sits on most FB/yad2/IG tables, which ARE shared, and was never
       // read by the engine; honouring it would have switched P2P off for nearly every table.
-      SNAPSHOT_TABLES[name] = { conflict, keyCols, observedAt, noP2p: s.p2p === false };
+      SNAPSHOT_TABLES[name] = { conflict, keyCols, observedAt, noP2p: s.p2p === false, signedRows: validSignedRowsSpec(s.signedRows) };
       // producedBySha = the app's installed_sha (CODE VERSION producing this table's rows), so the
       // snapshot catalog can advertise it to peers. null when unknown (older registry row).
       SNAPSHOT_TABLE_APP[name] = { app: rt.slug, prefix: pfx, producedBySha: rt.installedSha || null };
@@ -1550,6 +1551,8 @@ export async function snapshotIngest(db, filenames, opts, log, onProgress, prove
       log('snap-ingest', `${tableName}: refused ${nk.refused} rows with a NULL in the key (${[...keyCols, observedAt].join(',')}) — undedupable, would re-insert on every delivery`, 'warn');
       allRows = nk.ok;
     }
+    { const sr = await filterSignedRows(tableName, allRows);   // #884/2: signedRows tables drop rows that don't verify
+      if (sr.refused) { totalSkipped += sr.refused; log('snap-ingest', `${tableName}: dropped ${sr.refused} row(s) whose signature does not verify (signedRows)`, 'warn'); allRows = sr.ok; } }
     if (allRows.length === 0) { tableStats[tableName] = { total: nk.refused, inserted: 0, skippedOlder: 0, skippedSame: 0, alreadyExist: 0, skippedNullKey: nk.refused, failed: 0 }; continue; }
     // Discover columns from first row (fitRowsToTable above already limited them to the local table)
     const columns = Object.keys(allRows[0]);
@@ -1707,6 +1710,37 @@ export async function snapshotIngest(db, filenames, opts, log, onProgress, prove
 // ig_post_likers_snapshot rows with shortcode NULL (Oct-4 unattributed likers) re-inserted on every
 // peer seed and re-served back out, a peer-to-peer amplification loop that grew dev-a's DB ~3 GB/h.
 // Such rows are refused at ingest, counted (skippedNullKey) and logged — never silently inserted.
+// SIGNED ROWS (#884/2, forum stage 0). A snapshotMap entry may declare
+//   "signedRows": { "pub": <column: author's raw Ed25519 public key, b64url>, "sig": <column: signature, b64url>,
+//                   "fp": <optional column: author fingerprint, must match pub>, "fields": [<columns signed>] }
+// The author signs canonical({field: stored value} for every listed field) with its instance key
+// (src/shared/instance-key.js). On ingest every row is verified and a row that does not verify is DROPPED (counted,
+// logged): a relayed row's claimed author is then proven by its key instead of believed as sent. Local writes are the
+// app's own business (it signs through the worker's identity:sign).
+function validSignedRowsSpec(v) {
+  if (!v || typeof v !== 'object') return null;
+  const ok = (c) => typeof c === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(c);
+  if (!ok(v.pub) || !ok(v.sig) || (v.fp != null && !ok(v.fp)) || !Array.isArray(v.fields) || !v.fields.length || !v.fields.every(ok)) return null;
+  return { pub: v.pub, sig: v.sig, fp: v.fp || null, fields: [...v.fields] };
+}
+async function filterSignedRows(tableName, rows) {
+  const spec = SNAPSHOT_TABLES[tableName]?.signedRows;
+  if (!spec) return { ok: rows, refused: 0 };
+  const ok = []; let refused = 0;
+  for (const r of rows) {
+    const obj = {};
+    for (const f of spec.fields) obj[f] = r[f] === undefined ? null : r[f];
+    let good = false;
+    try {
+      good = !!r[spec.pub] && !!r[spec.sig]
+        && (!spec.fp || r[spec.fp] === await ikFingerprint(r[spec.pub]))
+        && await ikVerify(r[spec.pub], obj, r[spec.sig]);
+    } catch { good = false; }
+    if (good) ok.push(r); else refused++;
+  }
+  return { ok, refused };
+}
+
 function splitNullKeyRows(rows, keyCols, observedAt) {
   const ok = []; let refused = 0;
   for (const r of rows) {
@@ -1794,6 +1828,13 @@ export async function ingestBatch(db, sessionId, rows, log, onProgress, yieldLoc
       allRows = nk.ok;
       if (allRows.length === 0) { acc.touched.add(tableName); continue; }
     }
+    { const sr = await filterSignedRows(tableName, allRows);   // #884/2: signedRows tables drop rows that don't verify
+      if (sr.refused) {
+        acc.skipped += sr.refused; ts.badSig = (ts.badSig || 0) + sr.refused;
+        log('snap-ingest', `${tableName}: dropped ${sr.refused} row(s) whose signature does not verify (signedRows)`, 'warn');
+        allRows = sr.ok;
+        if (allRows.length === 0) { acc.touched.add(tableName); continue; }
+      } }
     // Column-aware chunk, as in the non-stream path: rows x columns bound variables must stay under
     // SQLite's 32766 cap, or a wide table (e.g. ~107-col fb_comments) fails EVERY 500-row chunk.
     const nCols = Math.max(1, Object.keys(allRows[0] || {}).length);
