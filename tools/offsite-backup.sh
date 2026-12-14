@@ -44,7 +44,7 @@ INTERVAL="${INTERVAL:-21600}"
 # cutoff: a file in flight finishes), then the cycle ends and the next starts after SLICE_PAUSE instead of INTERVAL.
 # A weekly FULL at the bandwidth cap takes ~3 days; in one cycle it held the git bundles and the encrypted secrets
 # bundle (steps 2-3, which run first each cycle) for those 3 days (12-11..12-14: the new identity key never left).
-COPY_SLICE="${COPY_SLICE:-2h}"; SLICE_PAUSE="${SLICE_PAUSE:-120}"
+COPY_SLICE="${COPY_SLICE:-2h}"; SLICE_PAUSE="${SLICE_PAUSE:-120}"; SMALL_EVERY="${SMALL_EVERY:-3600}"
 RECIPIENT="${OFFSITE_SECRETS_RECIPIENT:-$(cfg offsiteSecretsRecipient)}"; RECIPIENT="${RECIPIENT:-$HOME/.config/scraper-engine-offsite/secrets-age.pub}"
 # The one recovery key for all projects (the maintainer 11-16, #276/1; public key, also in doc:infra-map). Always an EXTRA recipient.
 RECOVERY="${OFFSITE_RECOVERY_RECIPIENT:-$(cfg offsiteRecoveryRecipient)}"; RECOVERY="${RECOVERY:-age1rgv7klzpwpr8tfxt0ejza5rk6uhwhmg5q2y85eclz7kfscejlqaspg8xqu}"
@@ -115,10 +115,11 @@ md5_check() {   # $1 local dir/file-root, $2 remote path; prints "ok" or a reaso
   [ "$bad" -eq 0 ] && echo ok || echo "$bad file(s) missing or differing on $2"
 }
 
-while true; do
-  touch "$HB"
-  if ! auth_gate "$REMOTE" offsite-backup; then sleep "$INTERVAL"; continue; fi
-  fail=""
+# STEPS 2-3b (git bundles, secrets, pg dumps) as one function: run at the start of every cycle AND every SMALL_EVERY
+# seconds in a side loop while step 1 uploads (#276/5, 2026-12-14). A 14 GB FULL file at the bandwidth cap takes ~26 h,
+# and no time slice can cut a file in flight, so the small steps must not wait for step 1 at all. Each step keeps its
+# own state file (refs / sig), so the side loop only uploads what changed.
+small_steps() {
   # 2. git bundles, one per repo whose refs changed
   tmp=$(mktemp -d)
   for repo in "$DIR" "$DIR"/apps/*/ "$DIR/.overlay.git"; do
@@ -173,6 +174,22 @@ while true; do
     rm -rf "$ptmp"
   done
   touch "$HB"
+}
+
+# ONCE=1: run the small steps once (git bundles, secrets, pg) and exit, e.g. to push a changed key without
+# restarting a worker that is mid-way through a multi-hour upload.
+if [ "${ONCE:-0}" = 1 ]; then
+  auth_gate "$REMOTE" offsite-backup-once || { say "once: login refused"; exit 1; }
+  fail=""; small_steps; [ -z "$fail" ] && { say "once: small steps done"; exit 0; } || { say "once: incomplete —$fail"; exit 1; }
+fi
+
+while true; do
+  touch "$HB"
+  if ! auth_gate "$REMOTE" offsite-backup; then sleep "$INTERVAL"; continue; fi
+  fail=""
+  small_steps
+  # side loop: keep the small steps current while step 1 uploads (killed when step 1 ends)
+  ( while sleep "$SMALL_EVERY"; do fail=""; small_steps; [ -n "$fail" ] && escalate "side run incomplete —$fail"; done ) & side=$!
   # 1. snapshot + config backups: .backups/ -> backups/, and a side instance's own folder (.backups-tiktok/ ->
   #    backups-tiktok/, WORKERS[backup-tiktok]) when this host runs one.
   partial=""
@@ -195,6 +212,7 @@ while true; do
     [ "$r" = ok ] && prune_chains "$DIR/$bdir" "$DEST/$rdir"
     touch "$HB"
   done
+  kill "$side" 2>/dev/null; wait "$side" 2>/dev/null
   # A cycle that only used its upload slice: no status line, no alarm; the next cycle starts soon.
   if [ -n "$partial" ] && [ -z "$fail" ]; then say "partial: upload slice ($COPY_SLICE) used for$partial; git bundles + secrets were refreshed this cycle; continuing in ${SLICE_PAUSE}s"; hb_run sleep "$SLICE_PAUSE"; continue; fi
   # 3. status line
