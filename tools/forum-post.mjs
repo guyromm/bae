@@ -20,7 +20,7 @@ const opt = (k) => { const i = args.indexOf('--' + k); return i >= 0 ? args[i + 
 const flag = (k) => args.includes('--' + k);
 
 function msg(m) {
-  const r = spawnSync(process.execPath, [join(HERE, 'ext-msg.mjs'), '-'], { input: JSON.stringify(m), encoding: 'utf8', timeout: 90000 });
+  const r = spawnSync(process.execPath, [join(HERE, 'ext-msg.mjs'), '-'], { input: JSON.stringify(m), encoding: 'utf8', timeout: 90000, env: { ...process.env, EXT_MSG_FULL: '1' } });
   const out = (r.stdout || '').trim().split('\n').pop() || '';
   let v;
   try { const j = JSON.parse(out); v = JSON.parse(j?.result?.value ?? 'null'); } catch { throw new Error(`ext-msg: ${out || r.stderr}`); }
