@@ -41,7 +41,7 @@ import { extractOpName } from '../shared/op-name.js';
 import { zstdReady, zDecompress } from '../shared/zstd-codec.js';
 zstdReady().catch((err) => console.error('[sqlite-worker] zstd codec init failed', err));   // start loading at worker boot
 import { iterFrames } from '../shared/zstd-frames.js';
-import { snapshotDump, cancelSnapshotDump, snapshotDumpPreview, snapshotAnalyze, snapshotIngest, snapshotCatalog, seedCreate, seedDelete, seedRetire, seedList, seedGet, seedUpdateMeta, seedSetRange, seedHistogram, snapshotDumpHistogram, decompressFrames, ingestBatchBegin, ingestBatch, ingestBatchEnd, ingestBatchAbort, refreshSnapshotTables, snapshotTablesByApp, snapshotTablesKeyMeta, isLocalOnlyTable } from './snapshot-transfer.js';
+import { snapshotDump, cancelSnapshotDump, snapshotDumpPreview, snapshotAnalyze, snapshotIngest, snapshotCatalog, seedCreate, seedDelete, seedRetire, seedList, seedGet, seedUpdateMeta, seedSetRange, seedHistogram, snapshotDumpHistogram, decompressFrames, ingestBatchBegin, ingestBatch, ingestBatchEnd, ingestBatchAbort, refreshSnapshotTables, snapshotTablesByApp, snapshotTablesKeyMeta, isLocalOnlyTable, signedRowObject } from './snapshot-transfer.js';
 
 let db = null;
 
@@ -1575,6 +1575,15 @@ self.onmessage = async (e) => {
       case 'scraper:signature-report': { result = await signatureReport(db, payload.slug, payload.base, payload.head); break; }   // #884/1
       case 'scraper:pinned-signers': { result = { signers: pinnedSignerKeys() }; break; }
       case 'identity:get': { const k = await getInstanceKey(); result = { fp: k.fp, pub: k.pub, created: k.created }; break; }   // #884/2
+      // APP PAGES SIGN ROWS (#884/3): { table, row } -> { fp, pub, sig } for a table that declares signedRows. Only the
+      // declared fields are signed, bound to the table (signedRowObject's _ctx), so a page can never get a signature
+      // usable as the catalog status or for another table. { } -> { fp, pub }: this instance's identity.
+      case 'scraper:identity': { const k = await getInstanceKey(); result = { fp: k.fp, pub: k.pub }; break; }
+      case 'scraper:sign-row': {
+        const obj = signedRowObject(String(payload.table || ''), payload.row || {});
+        if (!obj) throw new Error(`scraper:sign-row: ${payload.table} does not declare signedRows`);
+        const k = await getInstanceKey(); result = { fp: k.fp, pub: k.pub, sig: await signObject(k, obj) }; break;
+      }
       case 'identity:sign': { const k = await getInstanceKey(); result = { fp: k.fp, pub: k.pub, sig: await signObject(k, payload.obj) }; break; }
       case 'scraper:update-keep': { result = await keepCandidate(db, payload.slug, payload.sha); break; }
       case 'scraper:update-purge': { result = await purgeCandidate(db, payload.slug, payload.ref); break; }
