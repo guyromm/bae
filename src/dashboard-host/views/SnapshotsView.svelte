@@ -1439,6 +1439,9 @@
                 title="Click to edit display name"
               >{p2pState.displayName || p2pState.selfId?.slice(0, 8) || '?'}</button>
             {/if}
+            {#if p2pState.localCatalog?.identity?.status?.fp}
+              <span class="peer-id ok" title="This instance's identity key (#884/2): {p2pState.localCatalog.identity.status.fp}">{p2pState.localCatalog.identity.status.fp.slice(4, 12)}</span>
+            {/if}
             — {peerEntries.length} peer{peerEntries.length !== 1 ? 's' : ''}
           {:else}
             Not connected
@@ -1467,6 +1470,11 @@
                 title="Click to label this peer — ID: {peerId}"
               >{label || displayName}</button>
               {#if label}<span class="peer-display-hint">({displayName})</span>{/if}
+              {#if catalog.identity}
+                <span class="peer-id {catalog.identity.verified ? 'ok' : 'bad'}"
+                  title="{catalog.identity.verified ? 'Signed status verified' : 'Signed status NOT verified'} — key {catalog.identity.fp}{catalog.identity.build ? ', says it runs build ' + catalog.identity.build.slice(0, 8) : ''} (a claim, not proof of what runs)"
+                >{catalog.identity.verified ? '✓' : '✗'} {String(catalog.identity.fp || '').slice(4, 12)}</span>
+              {/if}
               <span class="peer-seeds-count">{catalog.seeds?.length || 0} seeds</span>
               <span class="peer-ts" title="last seen">{fmtAgo(catalog.lastSeenAt)}</span>
             {/if}
@@ -2264,4 +2272,7 @@
   .peer-display-hint { font-size: 11px; color: #888; }
   .peer-seeds-count { font-size: 11px; color: #666; }
   .peer-ts { font-size: 10px; color: #999; }
+  .peer-id { font-family: monospace; font-size: 0.75em; padding: 0 4px; border-radius: 3px; margin-left: 4px; }
+  .peer-id.ok { color: #1a7f37; background: #dafbe1; }
+  .peer-id.bad { color: #b42318; background: #fee4e2; }
 </style>

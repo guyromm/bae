@@ -12,6 +12,7 @@
 
 // Node global shims — must run before WebTorrent loads
 import '../shims/node-globals.js';
+import { fingerprint as ikFingerprint, verifyObject as ikVerify } from '../shared/instance-key.js';
 
 import { joinRoom, selfId, getRelaySockets } from 'trystero/nostr';
 import WebTorrent from 'webtorrent';
@@ -850,6 +851,7 @@ function getState() {
     const p = ensurePeer(peerId);
     p.displayName = entry.displayName || p.displayName;
     p.scrapers = entry.scrapers || [];
+    p.identity = entry.identity || null;   // #884/2: { fp, verified, build, at } from the peer's signed status
     bumpSeen(p, entry);
   }
   for (const [, peerMap] of dataPeers) {
@@ -1017,7 +1019,52 @@ async function refreshEngineCatalog() {
     _lastCatalogSig = sig;
     logMsg(`engine catalog now advertises ${scrapers.length}: ${sig || '(none)'}${shareDisabled ? ' [incl. disabled]' : ''}`);
   }
-  localEngineCatalog = { displayName, scrapers };
+  localEngineCatalog = { displayName, scrapers, identity: await signedIdentity(displayName, scrapers) };
+}
+
+// SIGNED STATUS (#884/2, forum stage 0). The catalog carries this instance's public key and a status record signed by
+// it ({fp, name, heads, build, at}), so a peer can tie "the instance with key K says it runs heads H and build B" to a
+// key instead of a spoofable display name. It proves who CLAIMS what, not what really runs (no remote attestation).
+// Re-signed only when the content changes or every 10 min (the catalog refreshes every 30 s). Null if the worker
+// cannot sign (the catalog still goes out, unsigned, exactly as before).
+let _idCache = null;   // { key: content string, at: ms, value }
+let _runningBuild = null;
+async function signedIdentity(displayName, scrapers) {
+  try {
+    if (_runningBuild === null) {
+      const r = await _queryWorker(`SELECT value FROM _meta WHERE key = 'running_build_sha'`, []);
+      _runningBuild = r?.rows?.[0]?.value || '';
+    }
+    const heads = {};
+    for (const x of scrapers) if (x?.slug && x?.head) heads[x.slug] = x.head;
+    const content = JSON.stringify([displayName, heads, _runningBuild]);
+    if (_idCache && _idCache.key === content && Date.now() - _idCache.at < 600_000) return _idCache.value;
+    const status = { name: displayName || null, heads, build: _runningBuild || null, at: new Date().toISOString() };
+    const pre = await _execWorker('identity:get', {});
+    status.fp = pre.fp;
+    const r = await _execWorker('identity:sign', { obj: status });
+    const value = { pub: r.pub, status, sig: r.sig };
+    _idCache = { key: content, at: Date.now(), value };
+    return value;
+  } catch (e) {
+    logMsg(`signed identity unavailable: ${e?.message || e}`);
+    return null;
+  }
+}
+
+// Verify a peer's signed status: its key matches the fingerprint the status names, and the signature holds.
+// Returns { fp, verified, build, at } or null when the peer sent none (an older engine).
+const _peerFp = new Map();   // peerId -> fp last seen (log a new or changed identity once)
+async function verifyPeerIdentity(peerId, identity) {
+  if (!identity || !identity.pub || !identity.status || !identity.sig) return null;
+  const fp = await ikFingerprint(identity.pub).catch(() => null);
+  const verified = !!fp && identity.status.fp === fp && await ikVerify(identity.pub, identity.status, identity.sig);
+  const out = { fp: fp || identity.status.fp || null, verified, build: identity.status.build || null, at: identity.status.at || null };
+  if (_peerFp.get(peerId) !== out.fp) {
+    _peerFp.set(peerId, out.fp);
+    persistP2p(verified ? 'info' : 'warn', `identity of ${identity.status.name || peerLabel(peerId)} (${peerId.slice(0, 8)}): ${out.fp} ${verified ? 'verified' : 'NOT verified (bad signature or key/fingerprint mismatch)'}`);
+  }
+  return out;
 }
 
 // snap:catalog (all-tables stats: min/max/count) is EXPENSIVE — it must NOT run per-app per heartbeat.
@@ -1806,8 +1853,14 @@ function wireCodeRoom(room, kind) {
       firstSeenAt: existing?.firstSeenAt || now,
       lastSeenAt: now,
       public: kind === 'pub',
+      identity: existing?.identity || null,
     });
     broadcastState();
+    // #884/2: check the peer's signed status (async; the entry gets { fp, verified, build, at } when done).
+    verifyPeerIdentity(peerId, engineCatalog.identity).then((id) => {
+      const e = discPeers.get(peerId);
+      if (e) { e.identity = id; broadcastState(); }
+    }).catch(() => {});
     // Engine-code concerns (never touch data/seeds): a catalog carries `.scrapers` shaped as the old
     // path expected, so these helpers work unchanged.
     recordPeerScrapers(peerId, engineCatalog);
@@ -6113,7 +6166,7 @@ async function handleMessage(msg) {
       const st = getState();
       const peers = {};
       for (const [pid, p] of Object.entries(st.peers || {})) {
-        peers[pid] = { displayName: p.displayName || null, lastSeenAt: p.lastSeenAt || null,
+        peers[pid] = { displayName: p.displayName || null, lastSeenAt: p.lastSeenAt || null, identity: p.identity || null,
           seeds: (p.seeds || []).map((x) => ({ id: x.id, table: x.table, flavor: x.flavor, rows: x.rows, size: x.size || 0 })) };
       }
       return { active: !!st.active, displayName: st.displayName, peers,
