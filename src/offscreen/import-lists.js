@@ -81,14 +81,14 @@ async function loginToken(remote) {
 export function sameOrigin(a, b) {
   try { return new URL(a).origin === new URL(b).origin; } catch { return false; }
 }
-async function borrowedToken(remote) {
+async function borrowedToken(remote, force = false) {
   const push = (await q(`SELECT * FROM sync_remote WHERE id = ?`, [remote.auth_remote_id]))[0];
   if (!push) throw new Error(`auth_remote_id ${remote.auth_remote_id}: no such sync_remote`);
   if (!sameOrigin(remote.get_url, push.post_url)) {
     throw new Error(`auth_remote_id ${remote.auth_remote_id}: get_url is not on that remote's origin; its token is not sent elsewhere`);
   }
   const state = (await q(`SELECT jwt, jwt_email, jwt_exp FROM sync_remote_state WHERE remote_id = ?`, [push.id]))[0] || {};
-  return (await ensureToken(push, state)).token;
+  return (await ensureToken(push, state, force)).token;
 }
 
 // The target must be a table of an installed app (by its table_prefix) and never a snapshot: snapshots are
@@ -133,7 +133,14 @@ async function runOne(remote) {
     else if (remote.login_url) headers.Authorization = 'Bearer ' + await loginToken(remote);
     const post = String(remote.method || 'GET').toUpperCase() === 'POST';
     if (post) headers['Content-Type'] = 'application/json';
-    const resp = await timedFetch(remote.get_url, post ? { method: 'POST', headers, body: '{}' } : { headers });
+    let resp = await timedFetch(remote.get_url, post ? { method: 'POST', headers, body: '{}' } : { headers });
+    // A REJECTED TOKEN (12-14, a consumer service rotated its signing secret): a borrowed or login token that the service no longer
+    // accepts gets exactly one fresh login and one retry, like a push remote. The borrowed one is re-minted through the
+    // push remote's own login, so the push remote gets the new token too.
+    if (resp.status === 401 && (remote.auth_remote_id != null || remote.login_url)) {
+      headers.Authorization = 'Bearer ' + (remote.auth_remote_id != null ? await borrowedToken(remote, true) : await loginToken(remote));
+      resp = await timedFetch(remote.get_url, post ? { method: 'POST', headers, body: '{}' } : { headers });
+    }
     if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${(await resp.text()).slice(0, 160)}`);
     let json;
     try { json = await resp.json(); } catch { throw new Error('response is not JSON'); }
