@@ -924,9 +924,17 @@ async function autoLaunchWorkerTabsOnce() {
         for (const row of (cr.rows || [])) if (Number(row.value) > Date.now()) coolingMarkers.add(String(row.key).slice('bot_wall_cooldown:'.length));
       } catch {}
 
+      // An app asleep until its next round (worker:sleep, #355/18/1: worker_sleep_until:<marker>) opens no tab until then.
+      const sleepingMarkers = new Set();
+      try {
+        const sr = await queryWorker(`SELECT key, value FROM _meta WHERE key LIKE 'worker_sleep_until:%'`);
+        for (const row of (sr.rows || [])) if (Number(row.value) > Date.now()) sleepingMarkers.add(String(row.key).slice('worker_sleep_until:'.length));
+      } catch {}
+
       for (const app of apps) {
         const appMarker = app.selfDrive ? (app.workerHash || '_w') : '_w';
         if (coolingMarkers.has(appMarker)) { console.warn(`[offscreen] ${app.slug}: bot-wall cooldown active on ${appMarker} — not launching its tabs yet`); continue; }
+        if (app.selfDrive && sleepingMarkers.has(appMarker)) { console.log(`[offscreen] ${app.slug}: asleep until its next round — no worker tab`); continue; }
         // ---- SELF-DRIVE apps (facebook): open N worker tabs; each collector navigates ITSELF
         // through the work queue. Only when this app's autocollection flag is on. ----
         if (app.selfDrive) {
