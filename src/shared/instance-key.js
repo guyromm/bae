@@ -63,3 +63,51 @@ export async function verifyObject(pubB64u, obj, sig) {
     return await crypto.subtle.verify(ED, k, fromB64u(sig), enc.encode(canonical(obj)));
   } catch { return false; }
 }
+
+// ---- PRIVATE MESSAGES (#884/3/1, doc:p2p-forum-design section 3a) ----
+// A second per-instance key, X25519 (WebCrypto ECDH), kept inside the instance key object as `enc` {pub, priv} (raw /
+// pkcs8, b64url), so the same age-encrypted backup carries it. Its public half is published in the author's signed
+// profile (facts.enc_pub). A sealed message: AES-256-GCM over the plaintext under a random content key; that key is
+// wrapped once per reader with AES-256-GCM under HKDF-SHA256(ECDH(one-time key, reader's enc pub)), salt = the one-time
+// public key, info = 'forum-pm-v1|' + reader fingerprint. Only a reader's private enc key can unwrap its slot.
+const X = { name: 'X25519' };
+const te = new TextEncoder(), td = new TextDecoder();
+
+export async function generateEncKey() {
+  const kp = await crypto.subtle.generateKey(X, true, ['deriveBits']);
+  return { pub: b64u(await crypto.subtle.exportKey('raw', kp.publicKey)), priv: b64u(await crypto.subtle.exportKey('pkcs8', kp.privateKey)) };
+}
+async function slotKey(myPriv, theirPubB64u, saltB64u, readerFp, usage) {
+  const bits = await crypto.subtle.deriveBits({ name: 'X25519', public: await crypto.subtle.importKey('raw', fromB64u(theirPubB64u), X, false, []) }, myPriv, 256);
+  const hk = await crypto.subtle.importKey('raw', bits, 'HKDF', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: fromB64u(saltB64u), info: te.encode('forum-pm-v1|' + readerFp) },
+    hk, { name: 'AES-GCM', length: 256 }, false, [usage]);
+}
+/** Seal plaintext (string) to readers [{fp, encPub}]. Returns { eph_pub, iv, ciphertext, wrapped: [{fp, iv, key}] } (b64url). */
+export async function sealFor(readers, plaintext) {
+  const eph = await crypto.subtle.generateKey(X, true, ['deriveBits']);
+  const ephPub = b64u(await crypto.subtle.exportKey('raw', eph.publicKey));
+  const cek = crypto.getRandomValues(new Uint8Array(32));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ck = await crypto.subtle.importKey('raw', cek, 'AES-GCM', false, ['encrypt']);
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, ck, te.encode(plaintext));
+  const wrapped = [];
+  for (const r of readers) {
+    const k = await slotKey(eph.privateKey, r.encPub, ephPub, r.fp, 'encrypt');
+    const wiv = crypto.getRandomValues(new Uint8Array(12));
+    wrapped.push({ fp: r.fp, iv: b64u(wiv), key: b64u(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: wiv }, k, cek)) });
+  }
+  return { eph_pub: ephPub, iv: b64u(iv), ciphertext: b64u(ct), wrapped };
+}
+/** Open a sealed message with this instance's key (needs key.enc). Returns the plaintext string, or null if no slot is ours / it fails. */
+export async function openSealed(key, sealed) {
+  try {
+    const slot = (sealed.wrapped || []).find((w) => w.fp === key.fp);
+    if (!slot || !key.enc) return null;
+    const priv = await crypto.subtle.importKey('pkcs8', fromB64u(key.enc.priv), X, false, ['deriveBits']);
+    const k = await slotKey(priv, sealed.eph_pub, sealed.eph_pub, key.fp, 'decrypt');
+    const cek = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromB64u(slot.iv) }, k, fromB64u(slot.key));
+    const ck = await crypto.subtle.importKey('raw', cek, 'AES-GCM', false, ['decrypt']);
+    return td.decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromB64u(sealed.iv) }, ck, fromB64u(sealed.ciphertext)));
+  } catch { return null; }
+}

@@ -29,7 +29,7 @@ import { generateMasterSecret, encryptJson, decryptJson, generateReaderKeyPair, 
 import { openSqliteDb, exportDb, importDb, DB_PATH, reduceUnusedCapacity, releaseSqlitePool } from '../db/sqlite-db.js';
 import { SCHEMA_VERSION, runMigrations, engineMigrationStatus, engineMigrationConsent, engineMigrateDown } from '../db/migrations.js';
 import { appMigrationStatusFor, appMigrationConsent, appMigrateDownFor } from '../db/scraper-git.js';
-import { generateInstanceKey, validInstanceKey, signObject } from '../shared/instance-key.js';
+import { generateInstanceKey, validInstanceKey, signObject, generateEncKey, sealFor, openSealed, fingerprint, verifyObject } from '../shared/instance-key.js';
 import { updateCandidate, listUpdateCandidates, keepCandidate, purgeCandidate, isIgnoredUpdate, signatureReport, pinnedSignerKeys } from '../db/update-candidates.js';
 import { checkoutScraper, checkoutScraperWithGit, instantiateScraper, exportBundle, importBundle, repoSummary, objectIndex, exportBundlePlan, exportObjects, importObjectsPart, exportGraph, analyzeGenealogy, cloneScraper, mergeScraper, finalizeMerge, fetchPeerAsBranch, recordCodeEvent, missingCommits, headContains } from '../db/scraper-git.js';
 import { enabledScraperRuntimes } from './scraper-runtime.js';
@@ -342,10 +342,21 @@ async function getInstanceKey() {
     let k = null;
     try { k = JSON.parse(row.value); } catch {}
     if (!(await validInstanceKey(k))) throw new Error('_meta.instance_key exists but is not a valid key (not replaced; fix or remove it by hand)');
+    // PRIVATE MESSAGES (#884/3/1): the X25519 encryption key lives in the same object (k.enc), so it is backed up with
+    // the identity. Added once to a key made before it existed; the UPDATE only lands on the value it was read from.
+    if (!k.enc) {
+      const upgraded = { ...k, enc: await generateEncKey() };
+      await db.query(`UPDATE _meta SET value = ? WHERE key = 'instance_key' AND value = ?`, [JSON.stringify(upgraded), row.value]);
+      const back = await metaJson('instance_key');
+      if (!(await validInstanceKey(back)) || back.fp !== k.fp || !back.enc) throw new Error('instance key: adding the encryption key failed');
+      log('identity', `added an encryption key to the instance key ${k.fp}`);
+      _instanceKey = back;
+      return back;
+    }
     _instanceKey = k;
     return k;
   }
-  const k = await generateInstanceKey();
+  const k = { ...(await generateInstanceKey()), enc: await generateEncKey() };
   await db.query(`INSERT INTO _meta (key, value) VALUES ('instance_key', ?) ON CONFLICT(key) DO NOTHING`, [JSON.stringify(k)]);
   const back = await metaJson('instance_key');   // re-read: if another caller won the race, use theirs
   if (!(await validInstanceKey(back))) throw new Error('instance key not stored');
@@ -1578,7 +1589,30 @@ self.onmessage = async (e) => {
       // APP PAGES SIGN ROWS (#884/3): { table, row } -> { fp, pub, sig } for a table that declares signedRows. Only the
       // declared fields are signed, bound to the table (signedRowObject's _ctx), so a page can never get a signature
       // usable as the catalog status or for another table. { } -> { fp, pub }: this instance's identity.
-      case 'scraper:identity': { const k = await getInstanceKey(); result = { fp: k.fp, pub: k.pub }; break; }
+      case 'scraper:identity': { const k = await getInstanceKey(); result = { fp: k.fp, pub: k.pub, enc_pub: k.enc?.pub || null }; break; }
+      // PRIVATE MESSAGES (#884/3/1). pm-seal { to: [{fp, enc_pub}], msg: {to_fp, body, reply_to?, created_at} }: signs the
+      // inner message (from this instance, _ctx 'pm') and seals it to every recipient AND to this instance (sent box).
+      // pm-open { sealed }: opens our slot, checks the inner signature; { inner, verified } or { inner: null }.
+      case 'scraper:pm-seal': {
+        const k = await getInstanceKey();
+        const m = payload.msg || {};
+        const inner = { _ctx: 'pm', from_fp: k.fp, from_pub: k.pub, to_fp: String(m.to_fp || ''), body: String(m.body || ''),
+                        reply_to: m.reply_to || null, created_at: String(m.created_at || new Date().toISOString()) };
+        const to = (Array.isArray(payload.to) ? payload.to : []).filter((r) => r && r.fp && r.enc_pub).map((r) => ({ fp: String(r.fp), encPub: String(r.enc_pub) }));
+        if (!to.length) throw new Error('scraper:pm-seal: no recipient with an encryption key');
+        const sig = await signObject(k, inner);
+        const sealed = await sealFor([...to, { fp: k.fp, encPub: k.enc.pub }], JSON.stringify({ inner, sig }));
+        result = { from_fp: k.fp, from_pub: k.pub, sealed }; break;
+      }
+      case 'scraper:pm-open': {
+        const k = await getInstanceKey();
+        const text = await openSealed(k, payload.sealed || {});
+        if (text == null) { result = { inner: null }; break; }
+        let o = null; try { o = JSON.parse(text); } catch {}
+        const inner = o?.inner || null;
+        const verified = !!inner && inner._ctx === 'pm' && (await fingerprint(inner.from_pub)) === inner.from_fp && await verifyObject(inner.from_pub, inner, o.sig);
+        result = { inner, verified }; break;
+      }
       case 'scraper:sign-row': {
         const obj = signedRowObject(String(payload.table || ''), payload.row || {});
         if (!obj) throw new Error(`scraper:sign-row: ${payload.table} does not declare signedRows`);
