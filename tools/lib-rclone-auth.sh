@@ -8,7 +8,11 @@
 # A network error that isn't a refusal is left to the normal next cycle. The pause survives a worker restart (state
 # file); a successful login clears it.
 #   usage: auth_gate <remote> <name>   -> 0 = go ahead; 1 = paused or refused (skip this cycle)
-#   needs: escalate() and say() from the caller.
+#   needs: say() from the caller.
+# The login's result is recorded with `board login-check <host>-storagebox` (lib-login-check.sh; guy 12-15, #65/30): the
+# board alerts on a refusal, or when no backup worker has used the login for 2 days. This is the backup's own login,
+# not a probe; no worker alerts on its own any more.
+source "$(dirname "${BASH_SOURCE[0]}")/lib-login-check.sh"
 auth_gate() {
   local remote="$1" name="$2" now until=0 wait=0 out
   local state="${XDG_CACHE_HOME:-$HOME/.cache}/scraper-engine/${name}.auth-pause"
@@ -23,9 +27,11 @@ auth_gate() {
   if echo "$out" | grep -qiE 'unable to authenticate|permission denied|authentication fail|auth fail|connection refused|too many authentication'; then
     wait=$(( ${wait:-0} > 0 ? wait * 2 : 3600 )); [ "$wait" -gt 86400 ] && wait=86400
     echo "$(( now + wait )) $wait" > "$state"
-    escalate "$remote REFUSED the login: $(echo "$out" | grep -iE 'authenticat|denied|refused' | tail -1 | cut -c1-160). No further logins for $(( wait / 3600 )) h (doubling up to 24 h) so the remote doesn't block this host; fix the credential or the block, then delete $state to retry now."
+    login_record storagebox fail "$name: ${remote%%:*} refused the login: $(echo "$out" | grep -iE 'authenticat|denied|refused' | tail -1 | cut -c1-120). No further logins for $(( wait / 3600 )) h (doubling up to 24 h) so the box doesn't block this host; fix the credential or the block, then delete $state to retry now." "1 day"
+    say "$remote refused the login: recorded with board login-check; paused $(( wait / 3600 )) h"
     return 1
   fi
   rm -f "$state"
+  login_record storagebox ok "$name: login accepted before its transfer" "1 day"
   return 0
 }
