@@ -120,6 +120,10 @@
     if (zbOpen) await zbLoad();
   }
   const zbAppTables = (slug) => zbByApp.find((g) => g.app === slug)?.tables || [];
+  // ALL / NONE (guy 12-15, #37/7: "i want to create a consumer zip with only facebook enabled ... i have to click through
+  // all this"). Apps: tick or clear every app at once. Tables: per app, tick or clear all of its tables.
+  function zbSetAllApps(on) { const a = {}; for (const x of apps) a[x.id] = on; zbApps = a; }
+  function zbSetAppTables(slug, on) { const t = { ...zbTables }; for (const tb of zbAppTables(slug)) t[tb] = on; zbTables = t; }
   const zbChosenApps = () => apps.filter((a) => zbApps[a.id]).map((a) => a.id);
   // Only tables of chosen apps, and only the ticked ones; always explicit, so an unticked table is never downloaded.
   const zbChosenTables = () => zbChosenApps().flatMap((slug) => zbAppTables(slug).filter((t) => zbTables[t]));
@@ -466,12 +470,18 @@
       <h3>Build a consumer zip</h3>
       <p class="zb-sub">The recipient installs the extension, pulls the chosen apps from this peer and downloads only the
         chosen tables over P2P. Nothing else of this install travels with it.</p>
+      <div class="zb-bulk">
+        <button type="button" onclick={() => zbSetAllApps(true)}>All apps</button>
+        <button type="button" onclick={() => zbSetAllApps(false)}>No apps</button>
+        <span class="zb-dim">{zbChosenApps().length} of {apps.length} apps chosen</span>
+      </div>
       {#each apps as a (a.id)}
         <div class="zb-app">
           <label><input type="checkbox" bind:checked={zbApps[a.id]} /> <strong>{a.name || a.id}</strong>
             {#if !a.enabled}<span class="zb-dim">(disabled here)</span>{/if}</label>
           {#if zbApps[a.id] && zbAppTables(a.id).length}
             <div class="zb-tables">
+              <span class="zb-bulk-t">tables: <button type="button" class="zb-link" onclick={() => zbSetAppTables(a.id, true)}>all</button> · <button type="button" class="zb-link" onclick={() => zbSetAppTables(a.id, false)}>none</button></span>
               {#each zbAppTables(a.id) as t (t)}
                 <label><input type="checkbox" bind:checked={zbTables[t]} /> <code>{t}</code></label>
               {/each}
@@ -797,6 +807,9 @@
   .zipb h3 { margin: 0 0 4px; font-size: 15px; }
   .zb-sub { margin: 0 0 8px; font-size: 12px; color: #5f6368; }
   .zb-app { margin: 4px 0; }
+  .zb-bulk { display: flex; gap: 6px; align-items: center; margin: 0 0 8px; }
+  .zb-bulk-t { font-size: 12px; color: #5f6368; margin-right: 8px; }
+  .zb-link { background: none; border: none; padding: 0; color: #1a73e8; cursor: pointer; font-size: 12px; text-decoration: underline; }
   .zb-tables { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 2px 0 6px 22px; font-size: 12px; }
   .zb-dim { color: #80868b; font-size: 12px; }
   .zb-opts { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; font-size: 13px; }
