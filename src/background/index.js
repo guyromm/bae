@@ -2308,6 +2308,27 @@ function handleRuntimeMessage(msg, sender, sendResponse) {
     })().then(sendResponse, (e) => sendResponse({ error: String(e?.message || e) }));
     return true;
   }
+  // {} -> { ok, activated } | { error }: a visible-tab app's worker (manifest collection.visibleTab) asks to be the active
+  // tab of its window, because its page only works while drawn (TikTok's grid, #242/21: Chrome's startup New Tab took
+  // the front after every restart). Granted only to the SW-assigned worker tab of such an app, and only over an empty
+  // front tab (New Tab / about:blank), never over a page someone is using.
+  if (msg.type === 'worker:show') {
+    (async () => {
+      const tabId = sender?.tab?.id;
+      const key = [...workerTabIds.entries()].find(([k, id]) => id === tabId && String(k).startsWith('self:'))?.[0];
+      if (tabId == null || !key) return { error: 'worker:show: not a self-drive worker tab' };
+      const slug = String(key).split(':')[1];
+      const rt = _scraperRuntimes.find((r) => (r.slug || r.manifest?.scraperId) === slug);
+      if (!rt?.manifest?.collection?.visibleTab) return { error: `worker:show: ${slug} does not declare collection.visibleTab` };
+      const [front] = await chrome.tabs.query({ active: true, windowId: sender.tab.windowId });
+      if (front?.id === tabId) return { ok: true, activated: false };
+      if (front && !/^(chrome:\/\/newtab|chrome-search:|about:blank|$)/.test(front.url || front.pendingUrl || '')) return { ok: true, activated: false, frontInUse: true };
+      await chrome.tabs.update(tabId, { active: true });
+      console.log(`[background] ${slug}: worker tab brought to the front (visibleTab)`);
+      return { ok: true, activated: true };
+    })().then(sendResponse, (e) => sendResponse({ error: String(e?.message || e) }));
+    return true;
+  }
   if (msg.type === 'img:cached') {
     const fn = globalThis.cachedImages;
     if (!fn) { sendResponse({ error: 'img:cached: no CDP capture backend in this browser' }); return false; }
