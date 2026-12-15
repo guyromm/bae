@@ -65,7 +65,21 @@ done
 
 # The TikTok-only instance (tmux.sh chrome-tiktok, #242/4) runs its OWN COPY of dist/, so the build did not touch
 # it. Restart it now (its stop closes its DB first; its start copies the new dist/) so it runs this build too.
-bash -c "source '$DIR/tmux.sh' >/dev/null 2>&1; [ -n \"\${WORKERS[chrome-tiktok]:-}\" ] && [ -n \"\$(_pane_of chrome-tiktok)\" ] && { stop chrome-tiktok && start chrome-tiktok; } || true"
+if bash -c "source '$DIR/tmux.sh' >/dev/null 2>&1; [ -n \"\${WORKERS[chrome-tiktok]:-}\" ] && [ -n \"\$(_pane_of chrome-tiktok)\" ] && { stop chrome-tiktok && start chrome-tiktok; }"; then
+  # Same check as for the main instance, on its port. Its STALE SERVICE WORKER went unnoticed for 14 days (12-01..12-15,
+  # #242/21): every restart kept the cached old SW, so new SW code (worker:show) never ran there. Kick it the same way.
+  TT_PORT="${CfT_TT_PORT:-9226}"; TT_DIST="${CfT_TT_DIST:-$DIR/.tiktok-ext/dist}"; tt_kicked=0
+  for i in $(seq 1 18); do
+    sleep 5
+    rc_tt=0; out_tt=$(CDP_PORT=$TT_PORT bash "$DIR/tools/build-check.sh" 2>&1) || rc_tt=$?
+    if [ $rc_tt -eq 0 ]; then echo "[build] tiktok instance: $out_tt"; break; fi
+    if [ $rc_tt -eq 2 ] && [ $tt_kicked -eq 0 ] && [ "$i" -ge 6 ]; then
+      echo "[build] tiktok instance: $out_tt — triggering the SW's own safe reload (stamp +1ms)"
+      s=$(cat "$TT_DIST/build-stamp.txt"); echo $((s + 1)) > "$TT_DIST/build-stamp.txt"; tt_kicked=1
+    fi
+    [ "$i" -eq 18 ] && echo "[build] *** TIKTOK INSTANCE NOT ON THE NEW BUILD 90s after start: $out_tt" >&2
+  done
+fi
 
 # Deploy to remotes if --deploy flag is set
 if [ "${1:-}" = "--deploy" ]; then
