@@ -9,11 +9,20 @@
 // (never null) when nothing matches, so "not yet backfilled" (NULL) stays distinguishable from
 // "genuinely unattributable" — the backfill job needs that difference to know when it is done.
 export function appForUrlWith(byApp, url, pageUrl) {
-  const hay = String(pageUrl || url || '');
-  for (const a of byApp) { try { if (a.re.test(hay)) return a.slug; } catch {} }
-  const hay2 = String(url || '');
-  for (const a of byApp) { try { if (a.re.test(hay2)) return a.slug; } catch {} }
-  return 'unknown';
+  // MOST SPECIFIC APP WINS (#355/7, 12-15): when several apps' host patterns match, the one with the fewest alternatives
+  // (a site-specific app over a multi-site one) takes the row, not whichever came first in runtime order.
+  const pick = (hay) => {
+    let best = null, bestN = Infinity;
+    for (const a of byApp) {
+      try {
+        if (!a.re.test(hay)) continue;
+        const n = (a.re.source.match(/\|/g) || []).length;
+        if (n < bestN) { best = a.slug; bestN = n; }
+      } catch {}
+    }
+    return best;
+  };
+  return pick(String(pageUrl || url || '')) || pick(String(url || '')) || 'unknown';
 }
 
 /** Compile [{slug, hostPattern}] capture configs into [{slug, re}] matchers, skipping bad patterns. */
