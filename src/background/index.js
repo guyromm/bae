@@ -3008,6 +3008,18 @@ async function handleLaunchWorkerTabs(msg, sendResponse) {
         // registerCollectors path, which reloads tabs itself.
         reused++;
         tabId = existing.id;
+        // A visible-tab app's worker (manifest collection.visibleTab) must be drawn. Chrome's startup New Tab can open
+        // after it and take the front (TikTok instance 12-15 11:56Z); bring the worker forward, but only over an empty
+        // page (New Tab / about:blank), never over a page someone is using.
+        if (active && !existing.active) {
+          try {
+            const [front] = await chrome.tabs.query({ active: true, windowId: existing.windowId });
+            if (!front || /^(chrome:\/\/newtab|chrome-search:|about:blank|$)/.test(front.url || front.pendingUrl || '')) {
+              await chrome.tabs.update(existing.id, { active: true });
+              console.warn(`[background] ${worker}: brought the visible-tab worker forward over an empty tab`);
+            }
+          } catch (e) { console.warn('[background] could not bring the worker tab forward:', e?.message); }
+        }
         if (adoptedUnmarked.has(existing.id)) {
           try {
             const sameDoc = String(existing.url || '').split('#')[0] === String(url).split('#')[0];
