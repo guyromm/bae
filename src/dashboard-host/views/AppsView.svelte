@@ -97,6 +97,24 @@
   // for a zip that leaves your own machines; the recipient trusts this peer by its display name without it). The
   // zip carries no data itself: the recipient pulls the chosen apps and downloads the chosen tables over P2P.
   // The panel's open state is a URL key (zipb=1), so a refresh lands back on it.
+  // APP GALLERY (#37/10, the maintainer 12-15: "descriptions and logos for all apps ... a gallery-like experience of
+  // selecting which ones to install"). Each app's manifest `gallery` block + its site logo, read from the installed tree
+  // (scraper:gallery). Category filter and the open card are URL keys (gcat, gapp), so a refresh returns to them.
+  let gallery = $state([]);
+  let gCat = $state(getHashParam('gcat') || '');
+  let gOpen = $state(getHashParam('gapp') || '');
+  async function loadGallery() {
+    try { const r = await chrome.runtime.sendMessage({ type: 'scraper:gallery' }); if (Array.isArray(r?.apps)) gallery = r.apps; } catch { /* keep the last */ }
+  }
+  const gName = (g) => g.gallery?.name || g.name || g.slug;
+  const gCategory = (g) => g.gallery?.category || 'Other';
+  const gCategories = $derived([...new Set(gallery.map(gCategory))].sort());
+  const gShown = $derived(gallery.filter((g) => !gCat || gCategory(g) === gCat)
+    .sort((a, b) => (b.enabled - a.enabled) || gName(a).localeCompare(gName(b))));
+  function gSetCat(c) { gCat = gCat === c ? '' : c; setHashParam('gcat', gCat); }
+  function gToggleOpen(slug) { gOpen = gOpen === slug ? '' : slug; setHashParam('gapp', gOpen); }
+  function gTileColor(slug) { let h = 0; for (const ch of slug) h = (h * 31 + ch.charCodeAt(0)) % 360; return `hsl(${h} 55% 45%)`; }
+
   let zbOpen = $state(getHashParam('zipb') === '1');
   let zbByApp = $state([]);       // [{ app, tables[] }] from snap:tables
   let zbApps = $state({});        // slug -> chosen
@@ -197,7 +215,7 @@
 
   onMount(() => {
     mermaid.initialize({ startOnLoad: false, theme: 'default', securityLevel: 'loose', gitGraph: { showCommitLabel: true } });
-    refresh().then(() => { if (zbOpen) zbLoad(); });   // panel restored from the URL (zipb=1) needs the app list first
+    refresh().then(() => { if (zbOpen) zbLoad(); loadGallery(); });   // panel restored from the URL (zipb=1) needs the app list first
   });
 
   const short = (sha) => (sha ? String(sha).slice(0, 10) : '—');
@@ -549,6 +567,34 @@
   {#if error}<div class="err">Error: {error}</div>{/if}
   {#if loading}<p class="hint">Loading…</p>{/if}
 
+  <!-- 0. GALLERY (#37/10) -->
+  {#if gallery.length}
+  <section class="gallery">
+    <h3>Apps on this install <span class="sub">{gallery.filter((g) => g.enabled).length} of {gallery.length} enabled</span></h3>
+    <div class="g-cats">
+      <button class:on={!gCat} onclick={() => gSetCat('')}>All</button>
+      {#each gCategories as c (c)}<button class:on={gCat === c} onclick={() => gSetCat(c)}>{c}</button>{/each}
+    </div>
+    <div class="g-grid">
+      {#each gShown as g (g.slug)}
+        <div class="g-card" class:on={g.enabled} class:open={gOpen === g.slug}>
+          <button class="g-head" onclick={() => gToggleOpen(g.slug)} title="Details">
+            {#if g.icon}<img class="g-icon" src={g.icon} alt="" />
+            {:else}<span class="g-icon g-tile" style="background:{gTileColor(g.slug)}">{gName(g).slice(0, 1)}</span>{/if}
+            <span class="g-text"><span class="g-name">{gName(g)}</span><span class="g-cat">{gCategory(g)}</span></span>
+          </button>
+          <p class="g-tag">{g.gallery?.tagline || g.description}</p>
+          {#if gOpen === g.slug}<p class="g-desc">{g.gallery?.description || g.description}</p>{/if}
+          <div class="g-act">
+            <span class="dot" class:on={g.enabled}></span><span class="g-state">{g.enabled ? 'enabled' : 'off'}</span>
+            <button disabled={busy === g.slug} onclick={async () => { await doEnable(g.slug, !g.enabled); await loadGallery(); }}>{g.enabled ? 'Disable' : 'Enable'}</button>
+          </div>
+        </div>
+      {/each}
+    </div>
+  </section>
+  {/if}
+
   <!-- 1. LOCAL -->
   <section>
     <h3>Local</h3>
@@ -807,6 +853,24 @@
   .zipb h3 { margin: 0 0 4px; font-size: 15px; }
   .zb-sub { margin: 0 0 8px; font-size: 12px; color: #5f6368; }
   .zb-app { margin: 4px 0; }
+  /* #37/10 app gallery */
+  .g-cats { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 10px; }
+  .g-cats button { border: 1px solid #dadce0; background: #fff; border-radius: 14px; padding: 3px 10px; font-size: 12px; cursor: pointer; }
+  .g-cats button.on { background: #e8f0fe; border-color: #1a73e8; color: #1a73e8; }
+  .g-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+  .g-card { border: 1px solid #dadce0; border-radius: 10px; padding: 10px; background: #fff; display: flex; flex-direction: column; gap: 6px; }
+  .g-card.on { border-color: #89b4fa; box-shadow: 0 0 0 1px #89b4fa inset; }
+  .g-card.open { grid-column: span 2; }
+  .g-head { display: flex; align-items: center; gap: 10px; background: none; border: none; padding: 0; text-align: left; cursor: pointer; }
+  .g-icon { width: 44px; height: 44px; border-radius: 10px; object-fit: contain; flex: none; }
+  .g-tile { display: inline-flex; align-items: center; justify-content: center; color: #fff; font-weight: 700; font-size: 20px; }
+  .g-text { display: flex; flex-direction: column; }
+  .g-name { font-weight: 600; font-size: 14px; color: #202124; }
+  .g-cat { font-size: 11px; color: #5f6368; }
+  .g-tag { margin: 0; font-size: 12px; color: #3c4043; }
+  .g-desc { margin: 0; font-size: 12px; color: #5f6368; }
+  .g-act { display: flex; align-items: center; gap: 6px; margin-top: auto; }
+  .g-state { font-size: 11px; color: #5f6368; flex: 1; }
   .zb-bulk { display: flex; gap: 6px; align-items: center; margin: 0 0 8px; }
   .zb-bulk-t { font-size: 12px; color: #5f6368; margin-right: 8px; }
   .zb-link { background: none; border: none; padding: 0; color: #1a73e8; cursor: pointer; font-size: 12px; text-decoration: underline; }

@@ -1384,6 +1384,36 @@ self.onmessage = async (e) => {
         break;
       }
 
+      case 'scraper:gallery': {
+        // APP GALLERY (#37/10, the maintainer 12-15): each installed app's manifest `gallery` block (name, tagline,
+        // description, category, icon path) and its icon as a data URL, read from the installed tree. checkoutScraper is
+        // cached per sha, so a repeat call costs one scraper read. Apps without a gallery block still come back (name
+        // and description from the scraper row) so the page can show every app.
+        const rows = (await db.query(`SELECT id, name, description, enabled, COALESCE(user_disabled, 0) AS user_disabled, installed_sha FROM scraper WHERE id <> 'engine' ORDER BY id`)).rows;
+        const out = [];
+        for (const r of rows) {
+          const item = { slug: r.id, enabled: !!r.enabled, userDisabled: !!r.user_disabled, name: r.name || r.id, description: r.description || '', gallery: null, icon: null };
+          try {
+            if (r.installed_sha) {
+              const co = await checkoutScraper(db, r.id);
+              const g = co.manifest?.gallery;
+              if (g && typeof g === 'object') {
+                item.gallery = { name: String(g.name || ''), tagline: String(g.tagline || ''), description: String(g.description || ''), category: String(g.category || '') };
+                const f = g.icon ? co.files.get(String(g.icon)) : null;
+                if (f && f.length && f.length < 256 * 1024) {
+                  let s = ''; for (let i = 0; i < f.length; i += 0x8000) s += String.fromCharCode.apply(null, f.subarray(i, i + 0x8000));
+                  const ext = String(g.icon).split('.').pop().toLowerCase();
+                  item.icon = `data:${ext === 'svg' ? 'image/svg+xml' : ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : 'image/png'};base64,${btoa(s)}`;
+                }
+              }
+            }
+          } catch (e) { item.error = String(e?.message || e).slice(0, 120); }
+          out.push(item);
+        }
+        result = { apps: out };
+        break;
+      }
+
       case 'scraper:list-summaries': {
         // Repo summaries for all registered repos. 'engine' is the RUNTIME's own repo (for
         // autoupdate/genealogy), NOT an installable app — flag it isEngine:true so the UI
