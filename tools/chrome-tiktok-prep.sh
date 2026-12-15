@@ -6,6 +6,10 @@
 #   2. First launch only: point the profile's downloads at its own dir, so this DB's r-backup downloads never land
 #      in ~/Downloads/scraper-engine-r-backups next to the main instance's segments (a restore would mix two DBs).
 #   3. Developer mode on (tools/fix-devmode.sh), as for the main profile.
+#   4. No restored tabs, as for the main profile (its worker deletes the same files): the TikTok grid only loads in a
+#      VISIBLE tab, and a restore made a leftover Facebook tab the active one, hiding the worker tab (12-10..12-15, no
+#      TikTok collection for 5 days, #242/21). The engine then opens the worker tab as the window's only tab. Logins
+#      are cookies and stay.
 # Usage: chrome-tiktok-prep.sh <profile-dir> <extension-copy-dir>
 set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -20,4 +24,6 @@ if [ ! -f "$PROFILE/Default/Preferences" ]; then
     "$DOWNLOADS" > "$PROFILE/Default/Preferences"
 fi
 "$DIR/tools/fix-devmode.sh" "$PROFILE" 2>/dev/null || true
+rm -rf "$PROFILE/Default/Sessions" "$PROFILE/Default/Current Session" "$PROFILE/Default/Current Tabs" \
+       "$PROFILE/Default/Last Session" "$PROFILE/Default/Last Tabs" 2>/dev/null || true
 echo "[chrome-tiktok-prep] extension copy $(cat "$EXT/build-stamp.txt" 2>/dev/null) in $EXT; downloads -> $DOWNLOADS"

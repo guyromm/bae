@@ -113,6 +113,10 @@ export function normalizeManifest(m) {
         workerHash: c.workerHash || null,          // hash marker the collector gates on (e.g. '_fbw')
         autocollectKey: c.autocollectKey || null,  // _meta key that toggles this app's autocollection
         workerCountKey: c.workerCountKey || null,  // _meta key holding the desired worker-tab count (default 1)
+        // The collector's page only works while DRAWN (TikTok's grid asks for its videos when it is painted): its worker
+        // tab is opened as the ACTIVE tab of its window, not in the background (12-15, #242/21: a hidden TikTok tab got
+        // no videos for 5 days). Only for an instance dedicated to that app; it takes the window's focus at creation.
+        visibleTab: !!c.visibleTab,
         // Longest silence (no diag mark) that is NORMAL for this collector. Apps that visit once an hour and sleep in
         // between (hulyo, lastminute) declare it so the SW's stale-collector check does not call them wedged.
         maxSilentMinutes: Number(c.maxSilentMinutes) > 0 ? Number(c.maxSilentMinutes) : null,

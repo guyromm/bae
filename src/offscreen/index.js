@@ -959,7 +959,7 @@ async function autoLaunchWorkerTabsOnce() {
           for (let i = 0; i < count; i++) {
             // Distinct hash marker + worker identity per tab so dedup reuses (not duplicates) each.
             const hash = `#${marker}=1&_wi=${i}`;
-            workers.push({ url: app.baseUrl + '/' + hash, worker: `self:${app.slug}:${i}` });
+            workers.push({ url: app.baseUrl + '/' + hash, worker: `self:${app.slug}:${i}`, ...(app.visibleTab ? { active: true } : {}) });
           }
           continue;
         }

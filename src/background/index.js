@@ -2987,7 +2987,7 @@ async function handleLaunchWorkerTabs(msg, sendResponse) {
     }
     let launched = 0, reused = 0, skippedWalled = 0;
     const keptTabIds = new Set();
-    for (const { url, worker } of workers) {
+    for (const { url, worker, active } of workers) {
       const key = typeof worker === 'string' ? worker : Number(worker);
       const existing = tabByWorker.get(key);
       let tabId;
@@ -3017,7 +3017,9 @@ async function handleLaunchWorkerTabs(msg, sendResponse) {
           } catch (e) { console.warn('[background] could not mark the adopted tab:', e?.message); }
         }
       } else {
-        const t = await chrome.tabs.create({ url, active: false });
+        // Background by default (never steal the user's focus); an app whose page only works drawn asks for the
+        // active tab (manifest collection.visibleTab, TikTok #242/21).
+        const t = await chrome.tabs.create({ url, active: !!active });
         launched++;
         tabId = t?.id;
       }
