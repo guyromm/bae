@@ -83,6 +83,16 @@ const _workerTabIdsLoaded = (async () => {
     for (const [k, v] of (d?.[WTI_KEY] || [])) if (!workerTabIds.has(k)) Map.prototype.set.call(workerTabIds, k, v);
   } catch {}
 })();
+// WHICH APP'S WORKER TAB IS THIS (#355/7, 12-15)? The slug of a self-drive worker tab ('self:<slug>:<n>' in workerTabIds),
+// else null. Capture uses it to attribute a request to the app whose own tab made it: two enabled apps claiming one host
+// (the old websites app and anumuseum) otherwise go by runtime order, and the first one silently took every ANU page.
+export function workerAppForTab(tabId) {
+  if (tabId == null) return null;
+  for (const [k, id] of workerTabIds.entries()) {
+    if (id === tabId && typeof k === 'string' && k.startsWith('self:')) return k.split(':')[1] || null;
+  }
+  return null;
+}
 let _collectorIds = ['yad2-collector']; // ids we manage (for getScripts checks); seeded with the legacy id
 
 // CLICKING THE EXTENSION ICON OPENS THE DASHBOARD DIRECTLY (2026-08-06).

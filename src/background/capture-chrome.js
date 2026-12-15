@@ -3,7 +3,7 @@
 // request/response pairs from yad2.co.il tabs and inserts them into the
 // local SQLite r table via the offscreen document worker.
 
-import { dbExec, dbExecBatch, getCaptureConfigs } from './index.js';
+import { dbExec, dbExecBatch, getCaptureConfigs, workerAppForTab } from './index.js';
 import { extractOpName } from '../shared/op-name.js';
 import { contentKey } from '../shared/content-key.js';
 import { appForUrlWith } from '../shared/app-attribution.js';
@@ -27,7 +27,10 @@ function captureCfg() {
     // page_url, and LIKE '%host%' over a 118 GB table is a forbidden full scan.
     const byApp = cfgs
       .filter(c => c.hostPattern && c.slug)
-      .map(c => ({ slug: c.slug, re: new RegExp(c.hostPattern) }));
+      .map(c => ({ slug: c.slug, re: new RegExp(c.hostPattern),
+                   // the app's own op rules, tried first for a request from its own worker tab (#355/7)
+                   opRules: (c.opRules || []).filter(o => o && o.match && o.op)
+                     .map(o => { try { return { re: new RegExp(o.match), op: o.op }; } catch { return null; } }).filter(Boolean) }));
     _compiled = {
       sig,
       hostRe: hosts.length ? new RegExp(hosts.map(h => `(?:${h})`).join('|')) : /yad2\.co\.il/,
@@ -535,14 +538,19 @@ async function insertCapture(req, body, opts = {}) {
   // Extracted here because this is the one place the request body is already in hand.
   // URL is passed too: some meaningful responses are REST GETs with NO body (e.g. Instagram's
   // /api/v1/media/<id>/likers/), which get a synthetic op so views can match them on the index.
-  const op = extractOpName(req.req_body, req.url, captureCfg().opRules);
+  // A REQUEST FROM AN APP'S OWN WORKER TAB BELONGS TO THAT APP (#355/7, 12-15): when its hosts match, it gets the row and
+  // its op rules are tried first. Without this, two apps claiming one host went by runtime order (the old websites app
+  // filed every ANU page as WebsitesListing, so anumuseum's collector waited for a capture that never came).
+  const wslug = workerAppForTab(req.tab_id);
+  const owner = wslug ? captureCfg().byApp.find(a => a.slug === wslug && a.re.test(String(req.page_url || req.url || ''))) : null;
+  const op = extractOpName(req.req_body, req.url, owner ? [...owner.opRules, ...captureCfg().opRules] : captureCfg().opRules);
 
   // WHICH APP THIS BELONGS TO — stamped here, at the only moment the matching config is in hand.
   // `origin` is 'local' because this row was captured by THIS install; imported rows carry a peer id.
   // `src_id` is left NULL here and set to `id` by the backfill/trigger path — we do not know the
   // autoincrement id until after the insert, and a second UPDATE per capture would double the write
   // cost on the hot path for a value that is trivially derivable.
-  const app = appForUrl(req.url, req.page_url);
+  const app = owner ? owner.slug : appForUrl(req.url, req.page_url);
 
   // Payload size, computed HERE where the strings are already in memory. Sizing a segment later by
   // SUM(LENGTH(v)) reads every body off disk — that IS the 118 GB, and it OOM'd the Retire histogram.
