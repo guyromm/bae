@@ -73,7 +73,7 @@ export async function downloadExtensionZip(onProgress = null, { scope = null, tr
   // Version-stamped filename from the extension manifest.
   let version = '0';
   try { version = (chrome.runtime.getManifest?.().version) || '0'; } catch {}
-  const name = `yad2-intercept-v${version}.zip`;
+  const name = `scraper-engine-v${version}.zip`;
 
   if (trigger) triggerDownload(blob, name);
   return { blob, fileCount: done, bytes: blob.size, name, skipped, bootstrapWarning };
@@ -232,7 +232,7 @@ export async function buildConsumerZipFromStore({ trigger = true, scope = null }
   if (bootstrap) zip.file('bootstrap.json', JSON.stringify(bootstrap, null, 2));
 
   const blob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
-  const name = `yad2-intercept-engine-${String(res.sha).slice(0, 8)}.zip`;
+  const name = `scraper-engine-${String(res.sha).slice(0, 8)}.zip`;
   if (trigger) triggerDownload(blob, name);
   return { blob, sha: res.sha, fileCount: res.files.length, name, bootstrapWarning: warning };
 }
@@ -286,7 +286,7 @@ export async function downloadDevEnv(onProgress = null) {
       '  In each app dir: git checkout -f HEAD   # materialize its working tree\n'
     : 'apps/ are not included — pull them over P2P.\n';
   zip.file('SETUP.txt',
-    'yad2-intercept engine dev env (a git repo).\n\n' +
+    'scraper-engine dev env (a git repo).\n\n' +
     '  1. unzip\n' +
     '  2. git checkout -f HEAD     # materialize the working tree from history\n' +
     '  3. npm install\n' +
@@ -294,7 +294,7 @@ export async function downloadDevEnv(onProgress = null) {
     '  5. load dist/ unpacked at chrome://extensions (Developer Mode on)\n\n' +
     'Full git history is present (git log). ' + appsLine);
   const blob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
-  const name = `yad2-intercept-devenv-${String(res.sha).slice(0, 8)}.zip`;
+  const name = `scraper-engine-devenv-${String(res.sha).slice(0, 8)}.zip`;
   triggerDownload(blob, name);
   return { fileCount: res.files.length, bytes: blob.size, name, sha: res.sha, bundledApps };
 }
