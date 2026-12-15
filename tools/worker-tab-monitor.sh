@@ -31,9 +31,10 @@ shout() {
   bash "$DIR/tools/notify-agent.sh" "WORKER TAB ALARM: $*" >/dev/null 2>&1 || true
 }
 
+source "$DIR/tools/lib-login-check.sh"   # login_record: login health goes to the board (guy 12-15, #65/30)
+
 declare -A MISSING_STREAK
 declare -A CHECKPOINT_STREAK
-CHECKPOINT_REPEAT="${CHECKPOINT_REPEAT:-10}"   # re-escalate a standing account checkpoint every N ticks (~30 min)
 
 # ACCOUNT CHECKPOINT (2026-10-25): FB redirected dev-a's worker tab to facebook.com/checkpoint/<id>/ after a Chrome
 # restart. The tab loses its marker, so this monitor shouted "WORKER TAB MISSING ... Relaunch the worker tab" every
@@ -177,26 +178,29 @@ while true; do
     # So: marker present ⇒ fine. Marker absent ⇒ only a problem if the collector is ALSO not
     # producing diagnostic marks, i.e. it genuinely has nowhere to run.
     CP=$(checkpoint_url "$app")
+    # A tab on the site with no checkpoint and no logout = the session works (recorded whether or not the tab still
+    # carries its marker: the FB collector strips it on every permalink).
+    case "$app" in
+      facebook)  [ -z "$CP" ] && echo "$TABS" | grep -q '^https://www\.facebook\.com/' && login_record facebook ok "worker tab on facebook.com with its session" ;;
+      instagram) [ -z "$CP" ] && echo "$TABS" | grep -q '^https://www\.instagram\.com/' && login_record instagram ok "worker tab on instagram.com with its session" ;;
+    esac
     # A LOGGED-OUT session is a checkpoint even when the worker tab KEEPS its marker (11-11: after a Chrome restart the
     # IG worker tab relaunched with #_igw= into a logged-out session; the collector then idles on its own guard).
     if [[ "$CP" == "LOGGED OUT"* ]]; then
       MISSING_STREAK[$app]=0
       CHECKPOINT_STREAK[$app]=$(( ${CHECKPOINT_STREAK[$app]:-0} + 1 ))
-      if [ $(( (${CHECKPOINT_STREAK[$app]} - 1) % CHECKPOINT_REPEAT )) -eq 0 ]; then
-        shout "*** ${app^^} LOGGED OUT *** ${CP:0:90} (x${CHECKPOINT_STREAK[$app]}, ~$(( ${CHECKPOINT_STREAK[$app]} * INTERVAL / 60 )) min) — ${app} collection is DOWN. A HUMAN must log in in that tab; do NOT relaunch the worker tab. Re-alerts every ~$(( CHECKPOINT_REPEAT * INTERVAL / 60 )) min."
-      else
-        say "note: ${app} logged out (x${CHECKPOINT_STREAK[$app]}) — escalated, waiting on a human"
-      fi
+      # The board alerts on it (login health is central, #65/30); this pane keeps a note. A HUMAN must log in in that
+      # tab; never relaunch the worker tab into a logged-out session.
+      login_record "$app" fail "${CP:0:200} (x${CHECKPOINT_STREAK[$app]}): ${app} collection is down until a human logs in in that tab"
+      say "note: ${app} logged out (x${CHECKPOINT_STREAK[$app]}) — recorded with board login-check, waiting on a human"
     elif echo "$TABS" | grep -q -- "$MARK"; then
       MISSING_STREAK[$app]=0; CHECKPOINT_STREAK[$app]=0
     elif [ -n "$CP" ] && ! collector_alive "$app"; then
       MISSING_STREAK[$app]=0
       CHECKPOINT_STREAK[$app]=$(( ${CHECKPOINT_STREAK[$app]:-0} + 1 ))
-      if [ $(( (${CHECKPOINT_STREAK[$app]} - 1) % CHECKPOINT_REPEAT )) -eq 0 ]; then
-        shout "*** ${app^^} ACCOUNT CHECKPOINT *** the ${app} tab is on ${CP:0:90} (x${CHECKPOINT_STREAK[$app]}, ~$(( ${CHECKPOINT_STREAK[$app]} * INTERVAL / 60 )) min) — ${app} collection is DOWN. A HUMAN must clear it in that tab; do NOT relaunch the worker tab into a checkpointed account. Re-alerts every ~$(( CHECKPOINT_REPEAT * INTERVAL / 60 )) min."
-      else
-        say "note: ${app} account checkpoint still up (x${CHECKPOINT_STREAK[$app]}) — escalated, waiting on a human"
-      fi
+      # Recorded for the board (#65/30). A HUMAN must clear it in that tab; never relaunch into a checkpointed account.
+      login_record "$app" fail "account checkpoint: the ${app} tab is on ${CP:0:150} (x${CHECKPOINT_STREAK[$app]}); collection is down until a human clears it"
+      say "note: ${app} account checkpoint (x${CHECKPOINT_STREAK[$app]}) — recorded with board login-check, waiting on a human"
     elif wall_cooling "${MARK%=}"; then
       # The ENGINE closed this app's tabs on a bot wall and is backing off (bot_wall_cooldown:<marker>);
       # its watchdog relaunches at retry time. Absence during the back-off is designed, not an outage.
@@ -233,13 +237,11 @@ while true; do
     [ "$AC" = "0" ] && { CHECKPOINT_STREAK[$app]=0; continue; }
     if [ "$(node "$DIR/tools/cdp-has-cookie.mjs" "$cdom" "$ccook" 2>/dev/null </dev/null)" = no ]; then
       CHECKPOINT_STREAK[$app]=$(( ${CHECKPOINT_STREAK[$app]:-0} + 1 ))
-      if [ $(( (${CHECKPOINT_STREAK[$app]} - 1) % CHECKPOINT_REPEAT )) -eq 0 ]; then
-        shout "*** ${app^^} LOGGED OUT *** no ${cdom} ${ccook} cookie (x${CHECKPOINT_STREAK[$app]}, ~$(( ${CHECKPOINT_STREAK[$app]} * INTERVAL / 60 )) min) — ${app} collection runs without its account. A HUMAN must log in in the collector's browser; do NOT relaunch the worker tab. Re-alerts every ~$(( CHECKPOINT_REPEAT * INTERVAL / 60 )) min."
-      else
-        say "note: ${app} logged out (x${CHECKPOINT_STREAK[$app]}) — escalated, waiting on a human"
-      fi
+      login_record "$app" fail "no ${cdom} ${ccook} cookie (x${CHECKPOINT_STREAK[$app]}): ${app} collection runs without its account until a human logs in in the collector's browser"
+      say "note: ${app} logged out (x${CHECKPOINT_STREAK[$app]}) — recorded with board login-check, waiting on a human"
     else
       CHECKPOINT_STREAK[$app]=0
+      login_record "$app" ok "session cookie present while collecting"
     fi
   done <<'LOGINS'
 x x.com auth_token x_autocollect
