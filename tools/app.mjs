@@ -160,6 +160,7 @@ function push(slug, dir, { install = false } = {}) {
       continue;
     }
     if (r.problems.length) die(`${slug}: ${bundle} is STALE: ${r.problems.join('; ')}. ${rebuild}`);
+    if (r.unverified.length) console.warn(`[push] ${bundle}: built from ${r.unverified.join(' ')}, not on this host: unchecked (the other repos are checked)`);
     console.log(`[push] ${bundle}: stamp ok (${r.stamp.repos.map((x) => `${x.repo}@${x.sha}`).join(' ')}, built ${r.stamp.at})`);
   }
 
