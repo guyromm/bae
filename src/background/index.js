@@ -2332,10 +2332,17 @@ function handleRuntimeMessage(msg, sender, sendResponse) {
       if (!rt?.manifest?.collection?.visibleTab) return { error: `worker:show: ${slug} does not declare collection.visibleTab` };
       const [front] = await chrome.tabs.query({ active: true, windowId: sender.tab.windowId });
       if (front?.id === tabId) return { ok: true, activated: false };
-      if (front && !/^(chrome:\/\/newtab|chrome-search:|about:blank|$)/.test(front.url || front.pendingUrl || '')) return { ok: true, activated: false, frontInUse: true };
-      await chrome.tabs.update(tabId, { active: true });
-      console.log(`[background] ${slug}: worker tab brought to the front (visibleTab)`);
-      return { ok: true, activated: true };
+      if (!front || /^(chrome:\/\/newtab|chrome-search:|about:blank|$)/.test(front.url || front.pendingUrl || '')) {
+        await chrome.tabs.update(tabId, { active: true });
+        console.log(`[background] ${slug}: worker tab brought to the front (visibleTab)`);
+        return { ok: true, activated: true };
+      }
+      // Another page is in front (12-15 17:07Z: the extension's own dashboard, opened in the TikTok Chrome): never take
+      // that tab's place; move the worker tab into a window of its own, unfocused. A window's active tab is drawn, and
+      // Chrome runs with --disable-backgrounding-occluded-windows, so it renders even behind the other window.
+      await chrome.windows.create({ tabId, focused: false });
+      console.log(`[background] ${slug}: worker tab moved to its own window (visibleTab; the front tab is in use)`);
+      return { ok: true, activated: true, ownWindow: true };
     })().then(sendResponse, (e) => sendResponse({ error: String(e?.message || e) }));
     return true;
   }
