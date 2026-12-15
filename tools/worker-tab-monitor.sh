@@ -247,6 +247,17 @@ linkedin linkedin.com li_at li_autocollect
 youtube youtube.com SAPISID youtube_autocollect
 LOGINS
 
+  # FB AUTOMATIC RE-LOGIN REPORT (#162/4/4/1, the maintainer 12-15): the facebook collector presses the remembered-account
+  # button when logged out and records each step in _meta fb_relogin. Every change of its outcome reaches the agent,
+  # who notes it on the task (time + outcome); 'failed' / 'no-button' mean a human is needed again.
+  RL=$(timeout 30 node "$DIR/tools/db.mjs" -tA "SELECT json_extract(value,'\$.last_try') || ' ' || json_extract(value,'\$.outcome') || ' ' || COALESCE(json_extract(value,'\$.label'),'') || ' ' || COALESCE(json_extract(value,'\$.seen'),'') FROM _meta WHERE key='fb_relogin'" 2>/dev/null </dev/null | head -1)
+  # The first tick only records the current state (an empty one too, so the very first re-login is reported).
+  if [ -z "${RL_INIT:-}" ]; then RL_INIT=1; LAST_RELOGIN="$RL"
+  elif [ -n "$RL" ] && [ "$RL" != "$LAST_RELOGIN" ]; then
+    shout "FB RE-LOGIN: ${RL:0:200} — note it on #162/4/4/1 (time, outcome); failed / no-button = flag the maintainer with --human."
+    LAST_RELOGIN="$RL"
+  fi
+
   if [ -n "$PROBLEMS" ]; then
     shout "*** WORKER TAB MISSING ***$PROBLEMS — that app has NOWHERE to collect. Yield metrics will still look OK for up to an hour, so this is the only signal. Relaunch the worker tab."
   elif [ "$(printf '%s\n' "${CHECKPOINT_STREAK[@]}" | awk '$1>0' | wc -l)" -gt 0 ]; then
