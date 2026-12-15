@@ -121,6 +121,10 @@ while true; do
     IG=$(echo  "$OUT" | awk -F'|' '{gsub(/ /,"",$4);print $4}')
     SNAP=$(echo "$OUT" | awk -F'|' '{gsub(/ /,"",$5);print $5}')
     AGEI=${AGE%.*}; SNAPI=${SNAP%.*}
+    # Reaction-target count ONCE per cycle (#65, 12-15): empty = the DB did not answer (busy), which used to fall through
+    # to LOW-YIELD although every target is posts-only by config. Unknown is treated like 0 for the FB yield alarm (logged,
+    # not escalated); capture/snapshot alarms above it are unaffected.
+    RX=$(rx_targets)
     if [ "${AGEI:-9999}" -gt "$CAP_MAX_MIN" ] 2>/dev/null; then
       escalate "*** CAPTURE DEAD *** nothing captured for ${AGE}min — COLLECTION IS DOWN. NEW reactors/hr=$NEW ig_NEW_likers/hr=$IG | $(proxy_cause)"
     elif [ "${C15:-0}" -eq 0 ] 2>/dev/null; then
@@ -128,7 +132,9 @@ while true; do
       escalate "*** CAPTURE STALLED *** 0 captures in 15m (cap_age=${AGE}min) | $(proxy_cause) | $(cd "$DIR" && timeout 20 node tools/stall-diag.mjs "${CfT_PORT:-9223}" --line 2>&1 | tail -1)"
     elif [ "${SNAPI:-0}" -gt "$SNAP_MAX_MIN" ] 2>/dev/null; then
       escalate "*** SNAPSHOT STALLED *** snap_age=${SNAP}min while capture is fine (cap_age=${AGE}min) — yield numbers are BLIND until the tick runs"
-    elif [ "${NEW:-0}" -lt "$NEW_MIN" ] 2>/dev/null && [ "$(rx_targets)" = "0" ]; then
+    elif [ "${NEW:-0}" -lt "$NEW_MIN" ] 2>/dev/null && [ -z "$RX" ]; then
+      say "FB reaction-target count unknown (DB query failed) — FB yield alarm skipped this cycle; ig_NEW_likers/hr=${IG:-?}"
+    elif [ "${NEW:-0}" -lt "$NEW_MIN" ] 2>/dev/null && [ "$RX" = "0" ]; then
       # FB REACTIONS OFF BY CONFIG (2026-10-20, the maintainer: every FB target posts-only). No target collects reactions, so 0 new
       # reactors is the intended state, not low yield: log it, never escalate. Any target with collect_reactions=1
       # brings the yield alarms back unchanged.
