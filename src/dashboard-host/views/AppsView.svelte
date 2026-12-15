@@ -120,7 +120,7 @@
     if (zbOpen) await zbLoad();
   }
   const zbAppTables = (slug) => zbByApp.find((g) => g.app === slug)?.tables || [];
-  // ALL / NONE (guy 12-15, #37/7: "i want to create a consumer zip with only facebook enabled ... i have to click through
+  // ALL / NONE (the maintainer 12-15, #37/7: "i want to create a consumer zip with only facebook enabled ... i have to click through
   // all this"). Apps: tick or clear every app at once. Tables: per app, tick or clear all of its tables.
   function zbSetAllApps(on) { const a = {}; for (const x of apps) a[x.id] = on; zbApps = a; }
   function zbSetAppTables(slug, on) { const t = { ...zbTables }; for (const tb of zbAppTables(slug)) t[tb] = on; zbTables = t; }
