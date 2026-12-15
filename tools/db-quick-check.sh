@@ -36,6 +36,15 @@
 #                    reported as NOT checked.
 #   QC_TABLE_CAPS="t1=S1,t2=S2"  PER-TABLE OVERRIDE of QC_CAP_S (#188/2, the maintainer's (a) on 12-09: the yad2 recommendations
 #                    table did not finish in 30 min, so it alone gets 60 min in the extra slot). Unlisted tables keep QC_CAP_S.
+#   QC_MIN_FREE_GB=N  DISK FLOOR TO START A TABLE (#188/2, default 40). QC_ABORT_FREE_GB=N  DISK FLOOR WHILE ONE RUNS
+#                    (default 15). Why: the 12-13 weekly run took free space from 62 GB to 42 GB and back (quick_check's
+#                    temporary sort space, most likely inside the DB's own storage), and a full disk wipes the live DB.
+#                    So the check must never be what fills the disk: free space is logged before and after every table;
+#                    a table is not started below QC_MIN_FREE_GB (reported not_run, kept in deferred.txt); a running
+#                    table is stopped like a capped one (Chrome restart, data-safe) when free space falls below
+#                    QC_ABORT_FREE_GB. Both are reported as not run, so the run's verdict is NOT ok and the agent hears it.
+QC_MIN_FREE_GB="${QC_MIN_FREE_GB:-40}"; QC_ABORT_FREE_GB="${QC_ABORT_FREE_GB:-15}"
+[[ "$QC_MIN_FREE_GB$QC_ABORT_FREE_GB" =~ ^[0-9]+$ ]] || { echo "bad QC_MIN_FREE_GB/QC_ABORT_FREE_GB" >&2; exit 2; }
 QC_MODE="${QC_MODE:-tables}"; [[ "$QC_MODE" =~ ^(tables|whole)$ ]] || { echo "bad QC_MODE" >&2; exit 2; }
 QC_IGNORE="${QC_IGNORE:-__corrupt\$}"; QC_NOTIFY="${QC_NOTIFY:-always}"; QC_TASK="${QC_TASK:-#188}"
 QC_CAP_S="${QC_CAP_S:-600}"; [[ "$QC_CAP_S" =~ ^[0-9]+$ ]] || { echo "bad QC_CAP_S" >&2; exit 2; }
@@ -58,6 +67,9 @@ restart_chrome() {
   local i; for i in $(seq 1 30); do sleep 10; q "SELECT 1 AS one" | grep -q '"one": 1' && return 0; done; return 1
 }
 LOG="$OUT/$(date -u +%Y%m%dT%H%M%SZ).log"
+# Free GB on the filesystem that holds the live DB (the Chrome profile).
+free_gb() { df -BG --output=avail "$DIR/.cft-profile" 2>/dev/null | tail -1 | tr -dc '0-9'; }
+low_disk() { local f; f=$(free_gb); [ -n "$f" ] && [ "$f" -lt "$QC_ABORT_FREE_GB" ]; }
 # Optional argument: one table name, to check only that table (and its indexes).
 TBL="${1:-}"; [ -n "$TBL" ] && { [[ "$TBL" =~ ^[A-Za-z0-9_]+$ ]] || { echo "bad table name" >&2; exit 2; }; }
 q() { node tools/db.mjs --json "$1" 2>&1; }
@@ -78,6 +90,13 @@ do_cap() {
   defer_add "$1"
   echo "result: {\"target\":\"$1\",\"state\":\"capped\",\"after_s\":$CAP}"
 }
+# Free space fell below QC_ABORT_FREE_GB during the check: stop it the same way, report it as not run.
+do_disk_abort() {
+  echo "disk $(date -u +%FT%TZ) [$1]: only $(free_gb) GB free (< ${QC_ABORT_FREE_GB}): restarting Chrome to stop the check"
+  if restart_chrome; then echo "disk: DB back $(date -u +%FT%TZ), $(free_gb) GB free"; else echo "disk: DB NOT back 5 min after the restart"; fi
+  defer_add "$1"
+  echo "result: {\"target\":\"$1\",\"state\":\"not_run\",\"why\":\"stopped: free disk below ${QC_ABORT_FREE_GB} GB\"}"
+}
 # check_one TARGET: one quick_check statement for TARGET ('*' = whole DB, else a table name); prints its "result:" line.
 check_one() {
   local tgt="$1" src="pragma_quick_check" reply res="" i m
@@ -91,6 +110,7 @@ check_one() {
   local qpid=$!
   while kill -0 $qpid 2>/dev/null; do
     if over_cap "$ts"; then kill $qpid 2>/dev/null; wait $qpid 2>/dev/null; rm -f "$rf"; do_cap "$tgt"; return; fi
+    if low_disk; then kill $qpid 2>/dev/null; wait $qpid 2>/dev/null; rm -f "$rf"; do_disk_abort "$tgt"; return; fi
     sleep 5
   done
   reply=$(cat "$rf" 2>/dev/null); rm -f "$rf"
@@ -111,6 +131,7 @@ check_one() {
     [ -n "$res" ] && break
     # The relay drops the reply after ~45 s while the worker goes on checking, so the cap is enforced here too.
     if over_cap "$ts"; then do_cap "$tgt"; return; fi
+    if low_disk; then do_disk_abort "$tgt"; return; fi
     m=$(meta)
     if echo "$m" | grep -q "\"run\":\"$RUN\"" && echo "$m" | grep -q "\"target\":\"$tgt\"" && echo "$m" | grep -q '"state":"done"'; then res="$m"; break; fi
     if [ "$i" -le 12 ]; then sleep 5; else sleep 30; fi
@@ -143,7 +164,13 @@ check_one() {
        && [ $(( $(last_dur "$t") * 10 )) -gt $(( QC_CAP_S * 8 )) ]; then
       defer_add "$t"; echo "result: {\"target\":\"$t\",\"state\":\"deferred\",\"last_s\":$(last_dur "$t")}"; continue
     fi
+    f0=$(free_gb)
+    if [ -n "$f0" ] && [ "$f0" -lt "$QC_MIN_FREE_GB" ]; then
+      defer_add "$t"; echo "result: {\"target\":\"$t\",\"state\":\"not_run\",\"why\":\"only ${f0} GB free, under ${QC_MIN_FREE_GB} GB\"}"; continue
+    fi
+    echo "disk [$t]: ${f0:-?} GB free before"
     check_one "$t"
+    echo "disk [$t]: $(free_gb) GB free after"
   done
   t1=$(date -u +%s)
   echo "end   $(date -u +%FT%TZ) duration_s=$((t1-t0)) (to the last result read-back)"
