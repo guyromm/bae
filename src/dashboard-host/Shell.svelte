@@ -330,6 +330,17 @@
     syncAppsCoalesced();
   }
 
+  // THE NAVBAR DRAWS FROM THE LAST KNOWN LIST AT ONCE (#1000, the maintainer 12-15: "any way to make the apps list in the
+  // navbar quicker to load when refreshing the page?"). The real list comes from scraper:list-summaries, which builds a
+  // git-store summary per app on the single DB connection (~0.3-1.2 s idle, longer behind capture), and on a refresh
+  // the worker may not answer for a while. So every real answer is kept in localStorage (this extension page's own
+  // storage, ~7 KB of slugs/heads, no data) and drawn first on the next load; the real answer replaces it moments later.
+  const NAV_APPS_KEY = 'nav_apps_v1';
+  function cachedApps() {
+    try { const a = JSON.parse(localStorage.getItem(NAV_APPS_KEY) || 'null'); return Array.isArray(a) ? a.filter(x => x && typeof x.slug === 'string') : []; } catch { return []; }
+  }
+  function rememberApps(list) { try { localStorage.setItem(NAV_APPS_KEY, JSON.stringify(list)); } catch {} }
+
   // One-shot read of the current enabled-app set. Only OVERWRITES `apps` when it gets a real
   // answer (a scrapers array back from the worker); a failed/empty fetch leaves the list alone so
   // a transient worker hiccup can't blank an already-populated navbar.
@@ -341,6 +352,7 @@
         // Replace only if changed (stable identity avoids needless iframe churn).
         if (next.map(a => a.slug).join(',') !== apps.map(a => a.slug).join(',')) {
           apps = next;
+          rememberApps(next);
           if (!active || (active.kind === 'tool' && active.id === 'apps' && apps.length && !hashParams().has('tool'))) {
             active = getHash() || defaultActive();
           }
@@ -359,8 +371,11 @@
       try {
         const res = await chrome.runtime.sendMessage({ type: 'scraper:list-summaries' });
         if (res && Array.isArray(res.scrapers)) {
-          apps = res.scrapers.filter(s => s.enabled && s.slug !== 'engine');
-          if (apps.length) return;                       // have an enabled app — done
+          const next = res.scrapers.filter(s => s.enabled && s.slug !== 'engine');
+          // Keep the drawn list's identity when the real answer matches it (no iframe churn after the cached draw).
+          if (next.map(a => a.slug).join(',') !== apps.map(a => a.slug).join(',')) apps = next;
+          if (next.length || res.scrapers.length) rememberApps(next);
+          if (next.length) return;                       // have an enabled app — done
           if (res.scrapers.length) { if (++stableEmpty >= 6) return; }  // installed but none enabled yet — keep watching a while
         }
       } catch { /* worker not ready */ }
@@ -373,6 +388,9 @@
     chrome.runtime.onMessage.addListener(onRuntimeMsg);
     window.addEventListener('hashchange', () => { active = getHash() || defaultActive(); dataSub = dataSubFromHash(); targetsSub = hashParams().get('tsub') || ''; });
     window.addEventListener('popstate', onPopState);   // browser Back/Forward through our pushState entries
+    // Draw the last known app list (and the screen in the URL) at once; loadApps() below confirms or corrects it.
+    const cached = cachedApps();
+    if (cached.length) { apps = cached; active = getHash() || defaultActive(); }
     await loadApps();
     loadPrefixes();
     // Check once on mount, then hourly: the engine sha only changes on a push/pull, so polling hard
