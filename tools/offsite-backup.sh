@@ -50,7 +50,7 @@ RECIPIENT="${OFFSITE_SECRETS_RECIPIENT:-$(cfg offsiteSecretsRecipient)}"; RECIPI
 RECOVERY="${OFFSITE_RECOVERY_RECIPIENT:-$(cfg offsiteRecoveryRecipient)}"; RECOVERY="${RECOVERY:-age1rgv7klzpwpr8tfxt0ejza5rk6uhwhmg5q2y85eclz7kfscejlqaspg8xqu}"
 # Recipients: a change re-encrypts (it is part of the signatures below), so adding a key rewrites the bundle once.
 recipients() { cat "$RECIPIENT"; echo "$RECOVERY"; }
-SECRETS=(.env .dev-instance.json .instance-key.json .config-secrets.json .board scraper-web/.env scraper-web/web/.env scraper-web/postgrest.conf scraper-web/jwks.json)
+SECRETS=(.env .dev-instance.json .instance-key.json .config-secrets.json .instance-key-tiktok.json .config-secrets-tiktok.json .board scraper-web/.env scraper-web/web/.env scraper-web/postgrest.conf scraper-web/jwks.json)
 # Instance secrets OUTSIDE the repo (absolute paths, comma-separated): OFFSITE_EXTRA_SECRETS / .dev-instance.json
 # "offsiteExtraSecrets". Default: the instance's own SSH commit-signing key dir (#185 plan 13.6 c, 2026-11-13: each
 # instance signs its agent's commits with its own key, backed up like the age key). Missing paths are skipped.

@@ -14,11 +14,15 @@
 //
 // Usage: node tools/backup-config.mjs <outDir>   (writes <outDir>/config-backup.json)
 import { writeFileSync, readFileSync, readdirSync, chmodSync } from 'node:fs';
-import { join, dirname } from 'node:path';
+import { join, dirname, resolve, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
 const OUT = process.argv[2];
+// ONE SECRETS FILE PER BACKUP ROOT: a side instance (WORKERS[backup-tiktok], BACKUP_DIR=.backups-tiktok) runs this same
+// script, so its secrets go to .config-secrets-tiktok.json / .instance-key-tiktok.json; the main .backups keeps the plain
+// names. A fixed path let the side run overwrite the main instance's logins and identity key (12-15).
+const SUF = (/^\.backups(-[a-z0-9-]+)?$/.exec(basename(dirname(resolve(OUT || '.')))) || [])[1] || '';
 if (!OUT) { console.error('usage: backup-config.mjs <outDir>'); process.exit(1); }
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DB = join(HERE, 'db.mjs');
@@ -100,7 +104,7 @@ if (wanted.length) for (const { key, value } of q(`SELECT key, value FROM _meta 
 {
   const ik = q(`SELECT value FROM _meta WHERE key = 'instance_key'`)[0]?.value;
   if (ik) {
-    const ikPath = join(HERE, '..', '.instance-key.json');
+    const ikPath = join(HERE, '..', `.instance-key${SUF}.json`);
     writeFileSync(ikPath, ik, { mode: 0o600 }); chmodSync(ikPath, 0o600);
   }
 }
@@ -131,7 +135,7 @@ for (const [t, cols] of Object.entries(SECRET_COLS)) {
 }
 if (metaConfig.p2p_trust_secrets != null) { secrets.meta.p2p_trust_secrets = metaConfig.p2p_trust_secrets; delete metaConfig.p2p_trust_secrets; }
 {
-  const sp = join(HERE, '..', '.config-secrets.json');
+  const sp = join(HERE, '..', `.config-secrets${SUF}.json`);
   writeFileSync(sp, JSON.stringify(secrets), { mode: 0o600 }); chmodSync(sp, 0o600);
 }
 
