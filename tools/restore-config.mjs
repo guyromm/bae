@@ -6,7 +6,7 @@
 //
 // Usage: node tools/restore-config.mjs <backupDir-or-config-backup.json>
 import { readFileSync, existsSync, statSync } from 'node:fs';
-import { join, dirname } from 'node:path';
+import { join, dirname, resolve, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
@@ -17,6 +17,9 @@ if (!existsSync(FILE)) { console.error('not found:', FILE); process.exit(1); }
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DB = join(HERE, 'db.mjs');
 const cfg = JSON.parse(readFileSync(FILE, 'utf8'));
+// The secrets file of the backup root this file sits in (see backup-config.mjs): .backups -> .config-secrets.json,
+// .backups-tiktok -> .config-secrets-tiktok.json (and .instance-key-tiktok.json).
+const SUF = (/^\.backups(-[a-z0-9-]+)?$/.exec(basename(dirname(dirname(resolve(FILE))))) || [])[1] || '';
 
 // run a batch of SQL statements through db.mjs exec-batch (one CDP round-trip, one transaction).
 // The worker's execBatch destructures { sql, params } per statement, so wrap bare SQL strings.
@@ -40,7 +43,7 @@ const SKIP = new Set(['scraper']);
 // Never printed. Without the file, those rows restore with empty logins (re-enter them) and no trust groups.
 let secrets = null;
 {
-  const sp = join(HERE, '..', '.config-secrets.json');
+  const sp = join(HERE, '..', `.config-secrets${SUF}.json`);
   if (existsSync(sp)) { try { secrets = JSON.parse(readFileSync(sp, 'utf8')); } catch { console.log('  .config-secrets.json unreadable: logins and trust secrets NOT restored'); } }
   else console.log('  no .config-secrets.json: remote logins and trust secrets are not restored (re-enter them)');
 }
@@ -68,7 +71,7 @@ if (metaStmts.length) { execBatch(metaStmts); console.log(`  _meta: set ${metaSt
 // which the offsite backup holds only age-encrypted. Restored over any key a wiped instance generated at boot, so the
 // instance keeps its identity; the worker caches the key, so restart Chrome afterwards. Never printed.
 {
-  const ikPath = join(HERE, '..', '.instance-key.json');
+  const ikPath = join(HERE, '..', `.instance-key${SUF}.json`);
   if (existsSync(ikPath)) {
     let ok = false;
     try { const k = JSON.parse(readFileSync(ikPath, 'utf8')); ok = k?.v === 1 && !!k.pub && !!k.priv && !!k.fp; } catch {}
