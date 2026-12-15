@@ -78,3 +78,4 @@ dist-ff/
 .public-export-terms.json
 .instance-key*.json
 .config-secrets*.json
+.agent-pane

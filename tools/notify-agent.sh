@@ -8,8 +8,7 @@
 # A monitor whose alarm reaches no one who can ACT is decoration.
 #
 # This types the alert straight into the Claude pane as a prompt, so the agent is interrupted and MUST
-# respond. The pane is discovered by TITLE (Claude Code sets its pane title), with a pinned fallback,
-# because pane INDEXES move whenever windows are added.
+# respond. The pane is found by its `claude` process (see FINDING THE AGENT PANE below), never by index or title.
 #
 # The send-keys pattern needs sleeps between the text and the Enter keypresses or Claude Code does not
 # register the submit (see the user's global CLAUDE.md).
@@ -25,62 +24,55 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # their worker name. Matching on "a bash pane that is not a known worker" BROKE the moment a new worker
 # pane appeared (it grabbed the new reactions-monitor pane instead of Claude). So: prefer an explicit
 # AGENT_PANE, else the pane whose title contains no known worker name AND is alone in its window.
-# Pane id in session $1 whose process tree holds a `claude` process with cwd = this repo (first match).
-claude_pane_by_process() {
-  local sess="$1" procs
-  procs="$(ps -e -o pid=,ppid=,comm= 2>/dev/null)"
-  tmux list-panes -s -t "$sess" -F '#{pane_id} #{pane_pid}' 2>/dev/null | while read -r pid0 ppid0; do
-    # every descendant of the pane's root process
-    local kids="$ppid0" all="$ppid0" k
-    while [ -n "$kids" ]; do
-      kids="$(awk -v set=" $kids " 'index(set, " " $2 " ") {print $1}' <<<"$procs" | tr '\n' ' ')"
-      all="$all $kids"
-    done
-    for k in $all; do
-      [ "$(awk -v p="$k" '$1==p {print $3}' <<<"$procs")" = claude ] || continue
-      [ "$(readlink "/proc/$k/cwd" 2>/dev/null)" = "$DIR" ] && { echo "$pid0"; return; }
-    done
-  done | head -1
+# FINDING THE AGENT PANE — EVERY PATH REQUIRES A LIVE `claude` PROCESS IN THE PANE (2026-12-15, #65).
+# 12-15: the agent had cd'd into apps/facebook, so the exact "cwd == repo" match below failed, and the old title
+# fallback typed the alerts into pane 2.0, a plain shell with no claude in it (the maintainer saw them land there).
+# A guessed pane is worse than none, so no step may pick a pane without a claude process any more:
+#   1) AGENT_PANE (explicit);
+#   2) the pane pinned in .agent-pane (written by the agent or by the last good lookup), while it still runs claude;
+#   3) a claude process whose cwd is this repo OR ANY DIRECTORY UNDER IT;
+#   4) any claude process in this session, if there is exactly one.
+# Every successful lookup re-pins .agent-pane. Nothing found: the alert goes to .monitor-heartbeats/undelivered.log
+# and stderr, never to a guessed pane.
+PIN="$DIR/.agent-pane"
+UNDELIVERED="$DIR/.monitor-heartbeats/undelivered.log"
+PROCS="$(ps -e -o pid=,ppid=,comm= 2>/dev/null)"
+# pane_claude_pids PANE_ROOT_PID: the pids of `claude` processes under that pane's root process
+pane_claude_pids() {
+  local kids="$1" all="$1" k
+  while [ -n "$kids" ]; do
+    kids="$(awk -v set=" $kids " 'index(set, " " $2 " ") {print $1}' <<<"$PROCS" | tr '\n' ' ')"
+    all="$all $kids"
+  done
+  for k in $all; do [ "$(awk -v p="$k" '$1==p {print $3}' <<<"$PROCS")" = claude ] && echo "$k"; done
 }
-
+# claude_panes SESSION MODE: pane ids in the session with a claude process; MODE=repo keeps those whose claude cwd is
+# the repo or under it, MODE=any keeps all.
+claude_panes() {
+  tmux list-panes -s -t "$1" -F '#{pane_id} #{pane_pid}' 2>/dev/null | while read -r pid0 root; do
+    for k in $(pane_claude_pids "$root"); do
+      if [ "$2" = any ]; then echo "$pid0"; break; fi
+      cwd="$(readlink "/proc/$k/cwd" 2>/dev/null)"
+      case "$cwd" in "$DIR"|"$DIR"/*) echo "$pid0"; break ;; esac
+    done
+  done
+}
+pane_has_claude() {   # PANE SESSION
+  local root; root="$(tmux list-panes -s -t "$2" -F '#{pane_id} #{pane_pid}' 2>/dev/null | awk -v p="$1" '$1==p {print $2}')"
+  [ -n "$root" ] && [ -n "$(pane_claude_pids "$root")" ]
+}
 find_claude_pane() {
-  local p
-  # SCOPE EVERY LOOKUP TO **THIS SESSION** (2026-08-02). `tmux list-panes -a` spans EVERY session on
-  # the tmux server — including other projects and other people's work. Step 1 took the FIRST pane
-  # running `claude`, which was a DIFFERENT session entirely ("finance-2", titled "Review July work
-  # hours and currency rates"), so this project's collection alarms were being typed as prompts into
-  # an unrelated agent's conversation. That is worse than a missed alert: it injects text into
-  # someone else's session. Never use `-a` here; always restrict to $SESS.
-  local SESS
+  # SCOPE EVERY LOOKUP TO **THIS SESSION** (2026-08-02): `-a` once typed this project's alarms into an unrelated
+  # session's agent. Never use `-a` here.
+  local SESS p n
   SESS="$(tmux display-message -p '#{session_name}' 2>/dev/null)"
-  [ -z "$SESS" ] && return   # not inside tmux: caller falls back / prints only
-
-  # 0) BY PROCESS TREE (2026-10-28): the pane in THIS SESSION with a `claude` process among its descendants
-  #    whose cwd is this repo. Independent of pane index (panes renumber when an earlier one closes) and of
-  #    pane title (tmux.sh now sets allow-set-title off, so Claude no longer retitles its pane — which broke
-  #    step 2 and left every alert with "NO AGENT PANE").
-  p="$(claude_pane_by_process "$SESS")"
+  [ -z "$SESS" ] && return
+  p="$(cat "$PIN" 2>/dev/null)"
+  if [ -n "$p" ] && pane_has_claude "$p" "$SESS"; then echo "$p"; return; fi
+  p="$(claude_panes "$SESS" repo | head -1)"
   [ -n "$p" ] && { echo "$p"; return; }
-  # 1) A pane in THIS SESSION running the `claude` binary. Usually right, but NOT reliable: while
-  #    Claude Code executes a tool it forks, so pane_current_command reads `bash`/`node`.
-  p="$(tmux list-panes -s -t "$SESS" -F '#{pane_id}|#{pane_current_command}' 2>/dev/null \
-        | awk -F'|' '$2=="claude"{print $1; exit}')"
-  [ -n "$p" ] && { echo "$p"; return; }
-  # 2) THE RELIABLE SIGNAL: Claude Code sets a DESCRIPTIVE pane title (e.g.
-  #    "⠐ Debug reactions collection…"). Every tmux.sh worker pane is titled with its bare worker
-  #    name, and shells are titled with the short hostname. So: the pane whose title is none of those.
-  #    This replaces a `window_panes==1` test that was simply WRONG — the agent's window has 2 panes,
-  #    so that branch never matched and discovery fell through to a HARDCODED `%6`. That constant is
-  #    correct only by luck and breaks the moment panes are recreated, which would silently send every
-  #    collection alarm into the void (or into another worker's pane).
-  tmux list-panes -s -t "$SESS" -F '#{pane_id}|#{pane_title}' 2>/dev/null | awk -F'|' -v host="$(hostname -s)" '
-    {
-      t=$2
-      if (t==host || t=="chrome" || t=="chrome-wa" || t=="vite" || t=="app-dev") next
-      # a bare worker name: lowercase/digits/dashes only, no spaces — skip it
-      if (t ~ /^[a-z0-9][a-z0-9._-]*$/) next
-      print $1; exit
-    }'
+  p="$(claude_panes "$SESS" any | sort -u)"; n=$(echo "$p" | grep -c .)
+  [ "$n" = 1 ] && { echo "$p"; return; }
 }
 
 PANE="${AGENT_PANE:-$(find_claude_pane)}"
@@ -92,6 +84,7 @@ PANE="${AGENT_PANE:-$(find_claude_pane)}"
 # than one delivered to the wrong conversation.
 if [ -z "$PANE" ]; then
   echo "[notify-agent $(date +%H:%M:%S)] NO AGENT PANE in this session — not sending. MSG: $MSG" >&2
+  mkdir -p "$(dirname "$UNDELIVERED")"; echo "$(date -u +%FT%TZ) $MSG" >> "$UNDELIVERED"
   exit 1
 fi
 
@@ -107,4 +100,5 @@ fi
 tmux send-keys -t "$PANE" "$MSG" 2>/dev/null && sleep 0.6 \
   && tmux send-keys -t "$PANE" Enter 2>/dev/null && sleep 0.6 \
   && tmux send-keys -t "$PANE" Enter 2>/dev/null
+echo "$PANE" > "$PIN" 2>/dev/null   # re-pin: the next lookup checks this pane first
 echo "[notify-agent $(date +%H:%M:%S)] -> $SESS:$PANE :: $MSG"
