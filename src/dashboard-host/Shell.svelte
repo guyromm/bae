@@ -435,6 +435,11 @@
     const scope = active?.kind === 'tab' ? active.scope : 'engine';
     pick({ kind: 'tab', scope, tab });
   }
+  // WHOSE SCREENS (#1002, the maintainer 12-15: "what's not obvious, is that those screens are under the chosen app ... state
+  // whose those screens are, of the engine or the chosen app"). The screen tabs always act on the chosen scope (the
+  // engine when a tool is open, as pickTab does), so they sit in a box tinted like the chosen scope's tab, headed with its name.
+  const kindsScope = $derived(active?.kind === 'tab' ? active.scope : 'engine');
+  const kindsScopeLabel = $derived(kindsScope === 'engine' ? 'Engine' : kindsScope);
 
   // When the active app changes, (re)load its dashboard bundle. The sandbox iframe is
   // keyed on the app id (+ a reload nonce) so switching apps OR a dev hot-reload remounts a clean iframe.
@@ -501,12 +506,14 @@
       {#if apps.length === 0}<span class="hint">no enabled app</span>{/if}
     </div>
     <span class="sep"></span>
-    <div class="kinds">
+    <div class="kinds" class:scoped={active?.kind === 'tab'} title="These screens belong to {kindsScopeLabel}">
+      <span class="kinds-of">{kindsScopeLabel} ›</span>
       {#each KINDS as k (k.id)}
         <button class="tab" class:active={active?.kind === 'tab' && active.tab === k.id} onclick={() => pickTab(k.id)}>{k.label}</button>
       {/each}
     </div>
     <div class="tools" title="Engine tools">
+      <span class="tools-of">engine:</span>
       {#each TOOLS as t (t.id)}
         <button class="tab tool" class:active={active?.kind === 'tool' && active.id === t.id}
           onclick={() => pick({ kind: 'tool', id: t.id })}>{t.label}{#if t.id === 'apps' && engineUpdate}<span class="updot" title="A newer version of the extension is available — open Apps for the update instructions">●</span>{/if}</button>
@@ -611,6 +618,12 @@
   .tab:hover { background: #313244; }
   .tab.active { background: #89b4fa; color: #1e1e2e; font-weight: 600; }
   .scopes .app { text-transform: capitalize; }
+  /* #1002: the screen tabs in a box tinted like the chosen scope's tab, headed with its name */
+  .kinds { display: flex; align-items: center; gap: 2px; padding: 2px 4px 2px 8px; border-radius: 7px;
+    border: 1px solid #45475a; }
+  .kinds.scoped { border-color: #89b4fa; background: rgba(137, 180, 250, 0.14); }
+  .kinds-of { color: #89b4fa; font-size: 12px; font-weight: 600; text-transform: capitalize; margin-right: 4px; white-space: nowrap; }
+  .tools-of { color: #6c7086; font-size: 11px; margin-right: 2px; }
   .hint { color: #6c7086; font-size: 12px; padding: 4px; }
   main { flex: 1; overflow: auto; }
   .app-frame { border: 0; width: 100%; height: 100%; display: block; }
