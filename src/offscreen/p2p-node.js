@@ -4138,7 +4138,9 @@ function computeDownloadQueue() {
         // A seed smaller than minDiffRows can never show that many rows of diff, so the gate held its rows back for
         // good: a 1-row fb_marketplace_listing_details seed was analysed as new=1 every few hours for days and never
         // pulled. Copying a seed that small is cheap, so any diff is worth it.
-        const minDiff = s.rows > 0 ? Math.min(tableCfg.minDiffRows, s.rows) : tableCfg.minDiffRows;
+        // 12-15: min(minDiffRows, s.rows) still asked for EVERY row of a small seed to be new: caladan's 76-row
+        // barby_shows_snapshot analysed new=75 (one row not new) from 12-14 20:42Z on, and was never pulled. Any diff.
+        const minDiff = s.rows > 0 && s.rows < tableCfg.minDiffRows ? 1 : tableCfg.minDiffRows;
         if (tableDiff(t, { missing: rule2SpaceOk() }) < minDiff) continue;   // new + ingestable newer (keepsOneRowPerKey) + missing sightings (rule 2)
       }
 
