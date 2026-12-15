@@ -220,6 +220,32 @@ while true; do
     fi
   done
 
+  # LOGGED-OUT CHECK FOR THE SIGNED-IN APPS WITHOUT A WORKER-HASH CHECK ABOVE (#65, 12-15). FB and IG have their own
+  # logout check in checkpoint_url; x, linkedin and youtube collect from a signed-in session too, but a dropped session
+  # alerted nobody (the board's 12-15 inspection after FB's 01:46Z logout). Same presence-only test (the cookie value
+  # is never read), only for apps that are enabled and not paused (<slug>_autocollect='0'). One line per app:
+  # slug, cookie domain, session cookie name.
+  while read -r app cdom ccook; do
+    [ -z "$app" ] && continue
+    echo "$APPS" | grep -qx "$app" || { CHECKPOINT_STREAK[$app]=0; continue; }
+    AC=$(timeout 30 node "$DIR/tools/db.mjs" -tA "SELECT value FROM _meta WHERE key='${app}_autocollect'" 2>/dev/null </dev/null | head -1)
+    [ "$AC" = "0" ] && { CHECKPOINT_STREAK[$app]=0; continue; }
+    if [ "$(node "$DIR/tools/cdp-has-cookie.mjs" "$cdom" "$ccook" 2>/dev/null </dev/null)" = no ]; then
+      CHECKPOINT_STREAK[$app]=$(( ${CHECKPOINT_STREAK[$app]:-0} + 1 ))
+      if [ $(( (${CHECKPOINT_STREAK[$app]} - 1) % CHECKPOINT_REPEAT )) -eq 0 ]; then
+        shout "*** ${app^^} LOGGED OUT *** no ${cdom} ${ccook} cookie (x${CHECKPOINT_STREAK[$app]}, ~$(( ${CHECKPOINT_STREAK[$app]} * INTERVAL / 60 )) min) — ${app} collection runs without its account. A HUMAN must log in in the collector's browser; do NOT relaunch the worker tab. Re-alerts every ~$(( CHECKPOINT_REPEAT * INTERVAL / 60 )) min."
+      else
+        say "note: ${app} logged out (x${CHECKPOINT_STREAK[$app]}) — escalated, waiting on a human"
+      fi
+    else
+      CHECKPOINT_STREAK[$app]=0
+    fi
+  done <<'LOGINS'
+x x.com auth_token
+linkedin linkedin.com li_at
+youtube youtube.com SAPISID
+LOGINS
+
   if [ -n "$PROBLEMS" ]; then
     shout "*** WORKER TAB MISSING ***$PROBLEMS — that app has NOWHERE to collect. Yield metrics will still look OK for up to an hour, so this is the only signal. Relaunch the worker tab."
   elif [ "$(printf '%s\n' "${CHECKPOINT_STREAK[@]}" | awk '$1>0' | wc -l)" -gt 0 ]; then
