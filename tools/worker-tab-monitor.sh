@@ -223,12 +223,13 @@ while true; do
   # LOGGED-OUT CHECK FOR THE SIGNED-IN APPS WITHOUT A WORKER-HASH CHECK ABOVE (#65, 12-15). FB and IG have their own
   # logout check in checkpoint_url; x, linkedin and youtube collect from a signed-in session too, but a dropped session
   # alerted nobody (the board's 12-15 inspection after FB's 01:46Z logout). Same presence-only test (the cookie value
-  # is never read), only for apps that are enabled and not paused (<slug>_autocollect='0'). One line per app:
-  # slug, cookie domain, session cookie name.
-  while read -r app cdom ccook; do
+  # is never read), only for apps that are enabled and not paused (their autocollect key = '0'). One line per app:
+  # slug, cookie domain, session cookie name, autocollect key (the manifest's autocollectKey: linkedin's is li_autocollect,
+  # so '<slug>_autocollect' missed it and a data-only linkedin with no session alerted every cycle).
+  while read -r app cdom ccook ackey; do
     [ -z "$app" ] && continue
     echo "$APPS" | grep -qx "$app" || { CHECKPOINT_STREAK[$app]=0; continue; }
-    AC=$(timeout 30 node "$DIR/tools/db.mjs" -tA "SELECT value FROM _meta WHERE key='${app}_autocollect'" 2>/dev/null </dev/null | head -1)
+    AC=$(timeout 30 node "$DIR/tools/db.mjs" -tA "SELECT value FROM _meta WHERE key='${ackey:-${app}_autocollect}'" 2>/dev/null </dev/null | head -1)
     [ "$AC" = "0" ] && { CHECKPOINT_STREAK[$app]=0; continue; }
     if [ "$(node "$DIR/tools/cdp-has-cookie.mjs" "$cdom" "$ccook" 2>/dev/null </dev/null)" = no ]; then
       CHECKPOINT_STREAK[$app]=$(( ${CHECKPOINT_STREAK[$app]:-0} + 1 ))
@@ -241,9 +242,9 @@ while true; do
       CHECKPOINT_STREAK[$app]=0
     fi
   done <<'LOGINS'
-x x.com auth_token
-linkedin linkedin.com li_at
-youtube youtube.com SAPISID
+x x.com auth_token x_autocollect
+linkedin linkedin.com li_at li_autocollect
+youtube youtube.com SAPISID youtube_autocollect
 LOGINS
 
   if [ -n "$PROBLEMS" ]; then
