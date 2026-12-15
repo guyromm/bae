@@ -21,6 +21,7 @@ import { readFileSync, writeFileSync, mkdirSync, readdirSync, existsSync, statSy
 import { tmpdir, homedir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { checkStamp } from './bundle-stamp.mjs';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(SCRIPT_DIR, '..');
@@ -141,6 +142,25 @@ function push(slug, dir, { install = false } = {}) {
     }
     if (!fresh) die(`${slug}: ${bundle} is older than ${srcDir}/ (last source commit ${src.slice(0, 8)}${built ? ', bundle ' + built.slice(0, 8) : ''}). ` +
       `Rebuild: npx vite build --config ${join(dir, cfg)} && commit the bundle, then push.`);
+  }
+
+  // 00b. BUILD PROVENANCE GATE (#355/18/1/2, guy 12-15). A bundle built with local/common's provenance plugin carries a
+  //      stamp naming every repo it took code from (the app, local/common, the engine), the files and a content hash.
+  //      Gate 00 only sees the app's own commits, so a bundle built from an older local/common (or stale parsers) passed.
+  //      Recompute the hashes from the committed files; refuse a stale bundle, and an unstamped one whose config stamps.
+  for (const [cfg, bundle] of [['vite.collector.config.js', 'content/collector.bundle.js'],
+                               ['vite.parsers.config.js', 'parsers/bundle.js'],
+                               ['vite.dashboard.config.js', 'dashboard/bundle.js']]) {
+    if (!existsSync(join(dir, cfg))) continue;
+    const r = checkStamp({ slug, dir, bundle, root: ROOT });
+    if (r.missing) continue;
+    const rebuild = `Rebuild: npx vite build --config ${join(dir, cfg)} && commit the bundle (and README), then push.`;
+    if (!r.stamped) {
+      if (/provenance\(/.test(readFileSync(join(dir, cfg), 'utf8'))) die(`${slug}: ${bundle} has no build stamp although ${cfg} stamps it. ${rebuild}`);
+      continue;
+    }
+    if (r.problems.length) die(`${slug}: ${bundle} is STALE: ${r.problems.join('; ')}. ${rebuild}`);
+    console.log(`[push] ${bundle}: stamp ok (${r.stamp.repos.map((x) => `${x.repo}@${x.sha}`).join(' ')}, built ${r.stamp.at})`);
   }
 
   // 0. APP SCHEMA MIGRATION GATE (docs/APP-SCHEMA-MIGRATIONS.md). Publishing into the DB store is how an
