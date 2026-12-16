@@ -380,15 +380,24 @@ export async function commitTimeMs(db, scraperId, sha) {
   return m ? Number(m[1]) * 1000 : null;
 }
 
-/** The engine's published build (#37/11): { sha, builtFor } of refs/heads/build, builtFor = its "Engine-Sha:" trailer. */
-export async function engineBuildRef(db, scraperId = 'engine') {
+/** The engine's published build (#37/11): { sha, builtFor } of refs/heads/build, builtFor = its "Engine-Sha:" trailer.
+ *  With forSha: the newest build along the chain (up to 30 back) whose Engine-Sha is forSha (two hosts' publishes race, so
+ *  the tip can be a build of the previous head, #12556); when none matches, the tip as before. */
+export async function engineBuildRef(db, scraperId = 'engine', forSha = null) {
   const b = (await db.query(`SELECT sha FROM scraper_git_ref WHERE scraper_id = $1 AND ref = 'refs/heads/build'`, [scraperId])).rows?.[0]?.sha || null;
   if (!b) return { sha: null, builtFor: null };
-  const r = await db.query(`SELECT hex(content) AS hex FROM scraper_git_object WHERE scraper_id = $1 AND sha = $2`, [scraperId, b]);
-  if (!r.rows.length || r.rows[0].hex == null) return { sha: b, builtFor: null };
-  const o = await readObject(new Map([[b, hexToBytes(r.rows[0].hex)]]), b);
-  const eng = (/^Engine-Sha: ([0-9a-f]{40})$/m.exec(bytesToStr(o?.payload || new Uint8Array())) || [])[1] || null;
-  return { sha: b, builtFor: eng };
+  let tip = null;
+  for (let cur = b, i = 0; cur && i < (forSha ? 30 : 1); i++) {
+    const r = await db.query(`SELECT hex(content) AS hex FROM scraper_git_object WHERE scraper_id = $1 AND sha = $2`, [scraperId, cur]);
+    if (!r.rows.length || r.rows[0].hex == null) break;
+    const o = await readObject(new Map([[cur, hexToBytes(r.rows[0].hex)]]), cur);
+    const text = bytesToStr(o?.payload || new Uint8Array());
+    const eng = (/^Engine-Sha: ([0-9a-f]{40})$/m.exec(text) || [])[1] || null;
+    if (!tip) tip = { sha: cur, builtFor: eng };
+    if (!forSha || eng === forSha) return { sha: cur, builtFor: eng };
+    cur = (/^parent ([0-9a-f]{40,64})$/m.exec(text) || [])[1] || null;
+  }
+  return tip || { sha: b, builtFor: null };
 }
 
 export async function publicExportSet(db, slug) {
@@ -436,14 +445,21 @@ export async function publicExportSet(db, slug) {
   if (slug === 'engine') {
     try {
       const b = (await db.query(`SELECT sha FROM scraper_git_ref WHERE scraper_id = $1 AND ref = 'refs/heads/build'`, [summary.scraperId])).rows?.[0]?.sha;
-      if (/^[0-9a-f]{40}$/.test(b || '')) {
-        const c = await readObject(objects, b);
+      // WALK THE BUILD CHAIN (12-16, #12556): two hosts publish builds of the same heads and race, so the tip can be a
+      // build of the previous head for a while. Serve the newest build (up to 30 back along first parents) whose
+      // Engine-Sha is the served head, not only the tip.
+      let cur = /^[0-9a-f]{40}$/.test(b || '') ? b : null;
+      for (let i = 0; cur && i < 30; i++) {
+        const c = await readObject(objects, cur);
         const pc = c?.type === 'commit' ? parseCommit(c.payload) : null;
-        const eng = (/^Engine-Sha: ([0-9a-f]{40})$/m.exec(bytesToStr(c?.payload || new Uint8Array())) || [])[1];
-        if (pc?.tree && eng === summary.head) {
-          keep.add(b); await addTree(pc.tree);
-          refs.push({ ref: 'refs/heads/build', sha: b });
+        if (!pc) break;
+        const eng = (/^Engine-Sha: ([0-9a-f]{40})$/m.exec(bytesToStr(c.payload)) || [])[1];
+        if (pc.tree && eng === summary.head) {
+          keep.add(cur); await addTree(pc.tree);
+          refs.push({ ref: 'refs/heads/build', sha: cur });
+          break;
         }
+        cur = pc.parents?.[0] || null;
       }
     } catch { /* no build branch here: serve source only, as before */ }
   }
@@ -712,6 +728,16 @@ export async function importBundle(db, bundle, { sourceKind = 'peer', sourceRef 
           const bo = await readObject((await loadRepo(db, scraperId)).objects, bref.sha);
           const eng = (/^Engine-Sha: ([0-9a-f]{40})$/m.exec(bytesToStr(bo?.payload || new Uint8Array())) || [])[1];
           ok = !!eng && eng === head;
+          // ...and only when that head is not BEHIND ours (12-16): a peer still on b5e6a9c sent its build of b5e6a9c after
+          // we had moved to 56f085f and published that build; its build replaced ours, the per-ref check then kept our
+          // newer ext-sqlite, and the store was left with no build of its own head (consumers got "build has not reached
+          // this install"). A peer at our head or ahead of it brings a build that is ours too or newer.
+          // Ours = the branch our HEAD names before this import (installed_sha can lag it, see PER-REF FORWARD-ONLY below).
+          const hs = String(prev.get('HEAD') || '');
+          const ours = (hs.startsWith('ref:') ? prev.get(hs.slice(4).trim()) : hs) || engPrevHead;
+          if (ok && ours && ours !== head) {
+            ok = (await ancestorSet((await loadRepo(db, scraperId)).objects, head, await loadGrafts(db, 'engine'))).has(ours);
+          }
         } catch { ok = false; }
         if (ok) {
           // remembered for the P2P layer: it asks a peer for the engine again when this install holds no build of its head
