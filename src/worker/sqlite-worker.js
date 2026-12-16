@@ -1391,8 +1391,15 @@ self.onmessage = async (e) => {
         // and description from the scraper row) so the page can show every app.
         const rows = (await db.query(`SELECT id, name, description, enabled, COALESCE(user_disabled, 0) AS user_disabled, installed_sha FROM scraper WHERE id <> 'engine' ORDER BY id`)).rows;
         const out = [];
+        // CACHED PER (slug, installed sha) (12-16): every call re-read each app's tree and re-encoded its logo, 34 apps in
+        // 4.2 s / 317 KB on a dev host, slow enough that the remote dashboard's relay gave up and the page showed no gallery.
+        // The gallery block and logo only change with the installed sha, so they are computed once per sha.
+        const gcache = (globalThis.__galleryCache ||= new Map());
         for (const r of rows) {
           const item = { slug: r.id, enabled: !!r.enabled, userDisabled: !!r.user_disabled, name: r.name || r.id, description: r.description || '', gallery: null, icon: null };
+          const ck = r.id + '@' + (r.installed_sha || '');
+          const hit = gcache.get(ck);
+          if (hit) { item.gallery = hit.gallery; item.icon = hit.icon; out.push(item); continue; }
           try {
             if (r.installed_sha) {
               const co = await checkoutScraper(db, r.id);
@@ -1407,6 +1414,7 @@ self.onmessage = async (e) => {
                 }
               }
             }
+            gcache.set(ck, { gallery: item.gallery, icon: item.icon });
           } catch (e) { item.error = String(e?.message || e).slice(0, 120); }
           out.push(item);
         }
