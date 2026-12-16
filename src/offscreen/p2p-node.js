@@ -357,6 +357,28 @@ const ROOM_CONFIG = {
   maxReceiveBytes: 256 * 1024 * 1024,
 };
 const WT_ANNOUNCE = WT_TRACKERS.flat();
+// ONE TRACKER PER INFOHASH, THE SAME ON EVERY PEER (2026-12-16, #1102, thread #11756). Each host announced every seed to
+// both public trackers over one websocket each (~340 + ~430 infohashes), and the trackers kept only part of them per
+// socket: for caladan's fb_reactions ids seed, tracker.webtorrent.dev listed gma6 as leecher but not caladan as seeder,
+// tracker.openwebtorrent.com the reverse, so the two never met and no data moved from ~11:00Z (rooms and catalogs
+// were fine: they signal elsewhere). Each infohash now goes to ONE tracker picked from its first byte, so a seeder and
+// a downloader running this code always meet on the same one, and each socket carries half the announces. A peer on
+// the old code still announces to both, so it is found on the chosen one too.
+const trackerForInfoHash = (ih) => WT_ANNOUNCE[(parseInt(String(ih || '').slice(0, 2), 16) || 0) % WT_ANNOUNCE.length];
+// Tracker answers the client only emits as torrent 'warning' events (a refusal, a 'failure reason', an unreachable
+// socket) were not logged at all. Persist them, once per (tracker message) per 10 min, so a throttling tracker shows.
+const _trackerWarnSeen = new Map();
+function watchTrackerWarnings(torrent, label) {
+  torrent.on('warning', (w) => {
+    const msg = String(w?.message || w || '').slice(0, 200);
+    if (!msg) return;
+    const k = msg.replace(/[0-9a-f]{40}/gi, '<ih>');
+    const now = Date.now();
+    if (now - (_trackerWarnSeen.get(k) || 0) < 600_000) return;
+    _trackerWarnSeen.set(k, now);
+    persistP2p('warn', `tracker warning (${label}): ${msg}`);
+  });
+}
 
 // Shared WebTorrent rtcConfig so tracker-based and PEX connections also use TURN
 const WT_RTC_CONFIG = { iceServers: ICE_SERVERS };
@@ -1286,7 +1308,9 @@ async function startP2P() {
   try {
     wtClient = new WebTorrent({
       tracker: {
-        announce: WT_ANNOUNCE, rtcConfig: WT_RTC_CONFIG,
+        // No client-wide tracker list: WebTorrent adds it to EVERY torrent's list, which defeated the per-infohash
+        // choice below (trackerForInfoHash). Each seed and download sets its own one-tracker list.
+        announce: [], rtcConfig: WT_RTC_CONFIG,
         // ONE WebRTC offer per tracker per torrent per announce (2026-10-08). The websocket tracker client
         // pre-creates min(numwant, 5) RTCPeerConnections per announce, each gathering its own TURN/TCP
         // allocation: 2 trackers x 16 seeded torrents x 5 = 160 relay sessions per round, torn down after
@@ -2880,12 +2904,14 @@ async function activateSeedInner(seedId, prefetchedMeta, opts = {}) {
   const store = file ? createFileStore(parsed.pieceLength, file) : onDemand;
 
   // Seed the torrent — skip cache wrapper (data is already in memory)
-  const torrent = wtClient.add(torrentBuf, {
+  // The parsed torrent with its embedded tracker list replaced by the one tracker for its infohash (the infohash does
+  // not depend on the list). Passing announce in the options would ADD to the embedded list, not replace it.
+  const torrent = wtClient.add({ ...parsed, announce: [trackerForInfoHash(parsed.infoHash)] }, {
     skipVerify: true,
     preloadedStore: store,
     storeCacheSlots: 0,
-    announce: WT_ANNOUNCE,
   });
+  watchTrackerWarnings(torrent, `seed #${seedId} ${shortTable(table)}.${flavor}`);
 
   activeTorrents.set(seedId, { torrent, file: file || null, seedMeta, recipeOk: !!onDemand, activatedAt: Date.now() });
 
@@ -3192,9 +3218,12 @@ function startDownload(peerId, peerSeed) {
 
   try { const ih = magnetInfoHash(peerSeed.magnet); if (ih) _dlInfohash.set(dlKey, ih); } catch {}
   dlCount(peerId, 'started');
-  const torrent = wtClient.add(peerSeed.magnet, {
-    announce: WT_ANNOUNCE,
-  });
+  // One tracker per infohash, as for our seeds (trackerForInfoHash): the magnet's own tr= list is replaced by it (the
+  // client has no default list, so the magnet's is the torrent's whole list).
+  const dlMagnet = String(peerSeed.magnet).split('&').filter((p) => !/^tr=/i.test(p)).join('&')
+    + '&tr=' + encodeURIComponent(trackerForInfoHash(magnetInfoHash(peerSeed.magnet)));
+  const torrent = wtClient.add(dlMagnet, {});
+  watchTrackerWarnings(torrent, dlLabel);
 
   const dlEntry = { torrent, phase: 'connecting', table: peerSeed.table, flavor: peerSeed.flavor };
   activeDownloads.set(dlKey, dlEntry);
