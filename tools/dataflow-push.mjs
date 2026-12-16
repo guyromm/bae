@@ -1,0 +1,129 @@
+#!/usr/bin/env node
+// dataflow-push.mjs — push this collector's hourly COLLECTED counts to dataflow (#1020/5, doc:dataflow-push).
+//
+// dataflow shows what every system collects, processes and publishes. This instance pushes aggregated counts only: per
+// hour, how many items its own collectors captured (rows first stored here, P2P imports excluded), per platform and
+// metric. dataflow never reads the DB and never gets single items.
+//
+// Counts are snapshot rows stored in that hour by this install's own capture (import_source NULL or 'local'), read from
+// each table's seen_at index over a bounded window. A (stage, metric, hour) slice replaces the earlier push of that
+// slice, so the last hours are re-sent every run and late rows land.
+//
+// Usage: node tools/dataflow-push.mjs [--hours 3] [--backfill-days N] [--dry-run]
+//   .env (mode 600): DATAFLOW_API, DATAFLOW_CONSUMER (this host's login name), DATAFLOW_PUSH_SECRET (never printed).
+//   Loop mode (the tmux worker): --loop (every hour at :07).
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+
+const DIR = new URL('..', import.meta.url).pathname;
+const arg = (k, d) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : d; };
+const has = (k) => process.argv.includes(k);
+const envText = readFileSync(DIR + '.env', 'utf8');
+const envVal = (k) => (new RegExp(`^${k}=(.*)$`, 'm').exec(envText) || [])[1]?.trim() || '';
+// Both from the environment or this repo's .env: the receiver's API base and this host's login name (<system>@<host>).
+const API = process.env.DATAFLOW_API || envVal('DATAFLOW_API');
+const CONSUMER = process.env.DATAFLOW_CONSUMER || envVal('DATAFLOW_CONSUMER');
+if (!API || !CONSUMER) { console.error('dataflow-push: set DATAFLOW_API and DATAFLOW_CONSUMER in .env (doc:dataflow-push)'); process.exit(1); }
+const log = (s) => console.log(`${new Date().toISOString().slice(0, 19)}Z ${s}`);
+
+// What this instance collects. idx = the table's seen_at index (bounded range scan); a table without one is bounded by a
+// rowid window from its end instead (rows are appended in time order).
+const SOURCES = [
+  { table: 'fb_group_posts_snapshot', platform: 'facebook', metric: 'posts', source_kind: 'group', idx: null },
+  { table: 'fb_profile_timeline_posts_snapshot', platform: 'facebook', metric: 'posts', source_kind: 'page', idx: 'fb_profile_timeline_posts_snapshot_seenat_idx' },
+  { table: 'fb_reactions_snapshot', platform: 'facebook', metric: 'reactions', idx: 'fb_reactions_snapshot_seenat_idx' },
+  { table: 'fb_comments_snapshot', platform: 'facebook', metric: 'comments', idx: 'fb_comments_snapshot_seenat_idx' },
+  { table: 'fb_marketplace_listings_snapshot', platform: 'facebook', metric: 'listings', source_kind: 'marketplace', idx: 'fb_marketplace_listings_snapshot_seen_at_idx' },
+  { table: 'x_tweets_snapshot', platform: 'twitter', metric: 'tweets', idx: 'x_tweets_snapshot_seen_idx' },
+  { table: 'ig_profile_posts_snapshot', platform: 'instagram', metric: 'posts', idx: 'ig_profile_posts_snapshot_seen_idx' },
+  { table: 'ig_post_likers_snapshot', platform: 'instagram', metric: 'likers', idx: 'ig_post_likers_snapshot_seen_idx' },
+  { table: 'ksp_products_snapshot', platform: 'web', metric: 'products', source_kind: 'site', source_id: 'ksp', idx: null },
+];
+
+function q(sql) {
+  const out = execFileSync('timeout', ['120', process.execPath, DIR + 'tools/db.mjs', '--json', sql], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  return JSON.parse(out);
+}
+const iso = (d) => d.toISOString().slice(0, 13) + ':00:00Z';
+const sqlTs = (d) => d.toISOString().slice(0, 19).replace('T', ' ');
+
+async function counts(from, to) {
+  const rows = [];
+  const hours = [];
+  for (let t = new Date(from); t < to; t = new Date(t.getTime() + 3600e3)) hours.push(iso(t));
+  for (const s of SOURCES) {
+    let tableOk = false;
+    try { tableOk = q(`SELECT 1 AS x FROM sqlite_master WHERE type='table' AND name='${s.table}'`).length > 0; } catch {}
+    if (!tableOk) continue;
+    let prov = false;
+    try { prov = q(`SELECT 1 AS x FROM pragma_table_info('${s.table}') WHERE name='import_source'`).length > 0; } catch {}
+    const local = prov ? ` AND COALESCE(import_source, 'local') = 'local'` : '';
+    const range = `seen_at >= '${sqlTs(from)}' AND seen_at < '${sqlTs(to)}'`;
+    const src = s.idx ? `${s.table} INDEXED BY ${s.idx}` : s.table;
+    // No seen_at index: bound by rowid from the end (2M rows covers well over the default window on every table here).
+    const bound = s.idx ? '' : ` AND rowid > (SELECT MAX(rowid) FROM ${s.table}) - 2000000`;
+    let got = [];
+    try {
+      got = q(`SELECT strftime('%Y-%m-%dT%H:00:00Z', seen_at) AS b, COUNT(*) AS n FROM ${src} WHERE ${range}${bound}${local} GROUP BY b`);
+    } catch (e) { log(`[${s.table}] skipped: ${String(e.message).slice(0, 120)}`); continue; }
+    const by = new Map(got.map((r) => [r.b, Number(r.n) || 0]));
+    for (const h of hours) {
+      rows.push({ bucket: h, stage: 'collected', metric: s.metric, count: by.get(h) || 0, platform: s.platform,
+        ...(s.source_kind ? { source_kind: s.source_kind } : {}), ...(s.source_id ? { source_id: s.source_id } : {}),
+        extra: { table: s.table } });
+    }
+  }
+  return rows;
+}
+
+async function login() {
+  const secret = envVal('DATAFLOW_PUSH_SECRET');
+  if (!secret) throw new Error('DATAFLOW_PUSH_SECRET missing in .env');
+  const r = await fetch(API + '/rpc/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ consumer: CONSUMER, secret }) });
+  if (!r.ok) throw new Error(`login ${r.status}: ${(await r.text()).slice(0, 200)}`);
+  return (await r.json()).token;
+}
+
+async function push(rows) {
+  // A slice is (stage, metric, hour): every row of one metric+hour must be in the same push. Split by whole days.
+  const token = await login();
+  const byDay = new Map();
+  for (const r of rows) { const d = r.bucket.slice(0, 10); if (!byDay.has(d)) byDay.set(d, []); byDay.get(d).push(r); }
+  let total = 0;
+  for (const [day, part] of byDay) {
+    const r = await fetch(API + '/rpc/push', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ rows: part }) });
+    const t = await r.text();
+    if (!r.ok) throw new Error(`push ${day} ${r.status}: ${t.slice(0, 300)}`);
+    const j = JSON.parse(t); total += Number(j.facts || 0);
+    log(`pushed ${day}: ${j.rows} rows, ${j.facts} facts, push ${j.push_id}`);
+  }
+  return total;
+}
+
+async function runOnce() {
+  const now = new Date();
+  const to = new Date(Math.floor(now.getTime() / 3600e3) * 3600e3 + 3600e3);   // through the current (partial) hour
+  const back = has('--backfill-days') ? Number(arg('--backfill-days', '1')) * 24 : Number(arg('--hours', '3'));
+  const from = new Date(to.getTime() - back * 3600e3);
+  const rows = await counts(from, to);
+  const sum = rows.reduce((a, r) => a + r.count, 0);
+  log(`${rows.length} facts for ${iso(from)}..${iso(to)} (${sum} items)`);
+  if (has('--dry-run')) { console.log(JSON.stringify(rows.filter((r) => r.count).slice(0, 12), null, 1)); return; }
+  await push(rows);
+}
+
+if (has('--loop')) {
+  // The tmux worker: one run at start, then every hour at :07 (late rows of the last hours are re-sent each time).
+  for (;;) {
+    try { await runOnce(); } catch (e) {
+      const m = String(e.message).slice(0, 300); log(`ERROR ${m}`);
+      // Escalate like every monitor (CLAUDE.md "Monitors and workers"): through notify-agent, once per failed hour.
+      try { execFileSync('bash', [DIR + 'tools/notify-agent.sh', `DATAFLOW PUSH (#1020/5) failed: ${m.slice(0, 160)}`]); } catch {}
+    }
+    try { execFileSync('bash', ['-c', `echo "$(date -u +%FT%TZ)" > "${DIR}.monitor-heartbeats/dataflow-push"`]); } catch {}
+    const n = new Date(); const next = new Date(n); next.setUTCMinutes(7, 0, 0); if (next <= n) next.setUTCHours(next.getUTCHours() + 1);
+    await new Promise((r) => setTimeout(r, next - n));
+  }
+} else {
+  await runOnce();
+}
