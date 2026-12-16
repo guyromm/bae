@@ -370,6 +370,17 @@ export const BUNDLE_MAX_BYTES = 48 * 1024 * 1024;
 // dev instance before its cutover has no graft rows either: it must keep public code off (.dev-instance.json
 // publicCode:false, re-asserted by p2p-trust-sync), as both do today.
 // Only refs/heads/master (and HEAD pointing at it) travel; no other branch, no private/* ref.
+/** The engine's published build (#37/11): { sha, builtFor } of refs/heads/build, builtFor = its "Engine-Sha:" trailer. */
+export async function engineBuildRef(db, scraperId = 'engine') {
+  const b = (await db.query(`SELECT sha FROM scraper_git_ref WHERE scraper_id = $1 AND ref = 'refs/heads/build'`, [scraperId])).rows?.[0]?.sha || null;
+  if (!b) return { sha: null, builtFor: null };
+  const r = await db.query(`SELECT hex(content) AS hex FROM scraper_git_object WHERE scraper_id = $1 AND sha = $2`, [scraperId, b]);
+  if (!r.rows.length || r.rows[0].hex == null) return { sha: b, builtFor: null };
+  const o = await readObject(new Map([[b, hexToBytes(r.rows[0].hex)]]), b);
+  const eng = (/^Engine-Sha: ([0-9a-f]{40})$/m.exec(bytesToStr(o?.payload || new Uint8Array())) || [])[1] || null;
+  return { sha: b, builtFor: eng };
+}
+
 export async function publicExportSet(db, slug) {
   const summary = await repoSummary(db, slug);
   if (!summary?.head) throw new Error(`'${slug}' has no head to publish`);
@@ -407,8 +418,26 @@ export async function publicExportSet(db, slug) {
   if (anyGraft && !slugRoots.has(roots[0])) {
     throw new Error(`'${slug}' is not publishable: its history starts at ${roots[0].slice(0, 10)}, which is not a published root (private history)`);
   }
-  return { summary, keep, commits, root: roots[0],
-           refs: [{ ref: 'refs/heads/master', sha: summary.head }, { ref: 'HEAD', sha: 'ref: refs/heads/master' }] };
+  const refs = [{ ref: 'refs/heads/master', sha: summary.head }, { ref: 'HEAD', sha: 'ref: refs/heads/master' }];
+  // THE ENGINE'S BUILT FILES TRAVEL TOO (#37/11, 12-16). The engine's source branch carries no dist/ (tools/publish-build.sh
+  // keeps the built extension on refs/heads/build), so without this a consumer receives source it cannot run and its update
+  // button can only re-zip what it already runs. Served: the build branch's TIP commit and its dist tree, only when its
+  // "Engine-Sha:" trailer names the head being served (the build is of exactly this source). Not its parents (older builds).
+  if (slug === 'engine') {
+    try {
+      const b = (await db.query(`SELECT sha FROM scraper_git_ref WHERE scraper_id = $1 AND ref = 'refs/heads/build'`, [summary.scraperId])).rows?.[0]?.sha;
+      if (/^[0-9a-f]{40}$/.test(b || '')) {
+        const c = await readObject(objects, b);
+        const pc = c?.type === 'commit' ? parseCommit(c.payload) : null;
+        const eng = (/^Engine-Sha: ([0-9a-f]{40})$/m.exec(bytesToStr(c?.payload || new Uint8Array())) || [])[1];
+        if (pc?.tree && eng === summary.head) {
+          keep.add(b); await addTree(pc.tree);
+          refs.push({ ref: 'refs/heads/build', sha: b });
+        }
+      }
+    } catch { /* no build branch here: serve source only, as before */ }
+  }
+  return { summary, keep, commits, root: roots[0], refs };
 }
 
 export async function exportBundle(db, slug, { publicOnly = false } = {}) {
@@ -663,7 +692,28 @@ export async function importBundle(db, bundle, { sourceKind = 'peer', sourceRef 
     try {
       const prev = new Map(engPrevRefs.map((r) => [r.ref, r.sha]));
       const nowRefs = (await db.query(`SELECT ref, sha FROM scraper_git_ref WHERE scraper_id = $1`, [scraperId]))?.rows || [];
-      const changed = nowRefs.filter((r) => prev.has(r.ref) && prev.get(r.ref) !== r.sha);
+      // refs/heads/build (#37/11) is not a line of history to fast-forward: it is the built extension FOR one engine sha,
+      // sent without its older builds. Kept only when its Engine-Sha trailer names the head this bundle brings; otherwise
+      // put back. Never counts as "not forward" (that would block the engine update itself).
+      const bref = nowRefs.find((r) => r.ref === 'refs/heads/build');
+      if (bref && prev.get('refs/heads/build') !== bref.sha) {
+        let ok = false;
+        try {
+          const bo = await readObject((await loadRepo(db, scraperId)).objects, bref.sha);
+          const eng = (/^Engine-Sha: ([0-9a-f]{40})$/m.exec(bytesToStr(bo?.payload || new Uint8Array())) || [])[1];
+          ok = !!eng && eng === head;
+        } catch { ok = false; }
+        if (ok) {
+          // remembered for the P2P layer: it asks a peer for the engine again when this install holds no build of its head
+          try { await db.query(`INSERT INTO _meta (key, value) VALUES ('engine_build_for', $1) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, [head]); } catch {}
+        }
+        if (!ok) {
+          if (prev.has('refs/heads/build')) await db.query(`UPDATE scraper_git_ref SET sha = $2 WHERE scraper_id = $1 AND ref = 'refs/heads/build'`, [scraperId, prev.get('refs/heads/build')]);
+          else await db.query(`DELETE FROM scraper_git_ref WHERE scraper_id = $1 AND ref = 'refs/heads/build'`, [scraperId]);
+          refsKept.push(`refs/heads/build kept ${String(prev.get('refs/heads/build') || 'none').slice(0, 8)} (peer's build is not of ${String(head).slice(0, 8)})`);
+        }
+      }
+      const changed = nowRefs.filter((r) => r.ref !== 'refs/heads/build' && prev.has(r.ref) && prev.get(r.ref) !== r.sha);
       let objs = null, grafts = null;
       for (const r of changed) {
         const old = prev.get(r.ref);

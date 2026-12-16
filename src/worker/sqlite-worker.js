@@ -31,7 +31,7 @@ import { SCHEMA_VERSION, runMigrations, engineMigrationStatus, engineMigrationCo
 import { appMigrationStatusFor, appMigrationConsent, appMigrateDownFor } from '../db/scraper-git.js';
 import { generateInstanceKey, validInstanceKey, signObject, generateEncKey, sealFor, openSealed, fingerprint, verifyObject } from '../shared/instance-key.js';
 import { updateCandidate, listUpdateCandidates, keepCandidate, purgeCandidate, isIgnoredUpdate, signatureReport, pinnedSignerKeys } from '../db/update-candidates.js';
-import { checkoutScraper, checkoutScraperWithGit, instantiateScraper, exportBundle, importBundle, repoSummary, objectIndex, exportBundlePlan, exportObjects, importObjectsPart, exportGraph, analyzeGenealogy, cloneScraper, mergeScraper, finalizeMerge, fetchPeerAsBranch, recordCodeEvent, missingCommits, headContains } from '../db/scraper-git.js';
+import { checkoutScraper, checkoutScraperWithGit, instantiateScraper, exportBundle, importBundle, repoSummary, objectIndex, exportBundlePlan, exportObjects, importObjectsPart, exportGraph, analyzeGenealogy, cloneScraper, mergeScraper, finalizeMerge, fetchPeerAsBranch, recordCodeEvent, missingCommits, headContains, engineBuildRef } from '../db/scraper-git.js';
 import { enabledScraperRuntimes } from './scraper-runtime.js';
 import { describeMeta, findDecl, checkValue } from './meta-keys.js';
 import { initConfigIo, listConfigEntities, exportConfig, analyzeImport, applyImport } from './config-io.js';
@@ -1606,7 +1606,19 @@ self.onmessage = async (e) => {
         // bundles). checkoutScraper materializes the full working tree from the commit; we keep only
         // dist/* and strip the prefix so the returned files are at the extension ROOT (an unpacked
         // extension loads dist/ contents as the root). files.json lives inside dist/ so it comes along.
-        const co = await checkoutScraper(db, payload.slug || 'engine', payload.oid || null);
+        // THE BUILD BRANCH (#37/11, 12-16): the engine's source branch has no dist/ any more; the built extension for an
+        // engine sha is the commit on refs/heads/build whose "Engine-Sha:" names it (tools/publish-build.sh). Package that
+        // build of the NEWEST engine this install holds (installed_sha advances when a newer engine arrives over P2P).
+        // No match = the new build has not arrived: say so, never fall back to re-zipping what is already running.
+        let oid = payload.oid || null, builtFor = null;
+        if (!oid && (payload.slug || 'engine') === 'engine') {
+          const eng = (await db.query(`SELECT installed_sha FROM scraper WHERE id = 'engine'`)).rows?.[0]?.installed_sha || null;
+          const br = await engineBuildRef(db);
+          builtFor = br.builtFor;
+          if (br.sha && builtFor && builtFor === eng) oid = br.sha;
+          if (!oid) throw new Error(`the build of engine ${String(eng || '?').slice(0, 7)} has not reached this install yet${builtFor ? ` (it holds the build of ${builtFor.slice(0, 7)})` : ''}; it comes over P2P with the engine from a peer that published it`);
+        }
+        const co = await checkoutScraper(db, payload.slug || 'engine', oid);
         const _HEX = [];
         for (let i = 0; i < 256; i++) _HEX.push(i.toString(16).padStart(2, '0'));
         const toHex = (b) => { let s = ''; for (let i = 0; i < b.length; i++) s += _HEX[b[i]]; return s; };
@@ -1616,7 +1628,7 @@ self.onmessage = async (e) => {
           files.push({ path: path.slice('dist/'.length), hex: toHex(bytes) });
         }
         if (!files.length) throw new Error(`engine repo @${String(co.sha).slice(0, 8)} has no dist/ — commit the built dist into the engine repo (./build.sh then git add -A) before packaging`);
-        result = { sha: co.sha, files };
+        result = { sha: builtFor || co.sha, buildSha: co.sha, files };
         break;
       }
 

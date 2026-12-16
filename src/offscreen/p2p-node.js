@@ -5319,11 +5319,16 @@ async function maybeAutoPullMerge(peerId, catalog) {
     // at all (its scraper table has no engine row), so it can neither self-update nor re-advertise it.
     if (s.isEngine || s.slug === 'engine') {
       if (isPeerWideWhitelisted(peerId) || zipCodeInFrom(peerId, 'engine')) {
-        let engHead = null;
+        let engHead = null, buildFor = null;
         try { const r = await _queryWorker(`SELECT installed_sha FROM scraper WHERE id='engine'`, []); engHead = r?.rows?.[0]?.installed_sha || null; } catch {}
+        try { const r = await _queryWorker(`SELECT value FROM _meta WHERE key='engine_build_for'`, []); buildFor = r?.rows?.[0]?.value || null; } catch {}
         const ekey = `${peerId}:engine`;
-        if (engHead !== s.head && _pulledHeads.get(ekey) !== s.head) {
-          _pulledHeads.set(ekey, s.head);
+        // ALSO ASK WHEN WE HOLD THE HEAD BUT NOT ITS BUILD (#37/11): the head may have come from a peer that published no
+        // build (refs/heads/build); another peer at the same head may carry it. Once per (peer, head), like the head pull.
+        const wantBuild = engHead === s.head && buildFor !== s.head;
+        const pkey = wantBuild ? `${s.head}:build` : s.head;
+        if ((engHead !== s.head || wantBuild) && _pulledHeads.get(ekey) !== pkey) {
+          _pulledHeads.set(ekey, pkey);
           logMsg(`auto-pull engine repo @${String(s.head).slice(0, 8)} from ${peerLabel(peerId)} (store only — not enabled as an app)`);
           try { if (_requestScraperRepo) _requestScraperRepo(peerId, 'engine'); }
           catch (e) { logMsg(`engine-pull request failed: ${e.message}`); _pulledHeads.delete(ekey); }
