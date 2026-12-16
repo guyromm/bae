@@ -59,3 +59,15 @@ The always-loaded CLAUDE.md keeps only the rule lines; this file keeps the detai
   rewriting history, and undoing a mistake with another history mutation (stop and tell the user).
 - Everything outside "integrate a trusted peer's rev" keeps the rules above unchanged — except the
   agent's OWN engine commits + p2p pushes, standing-authorized above (2026-10-08).
+
+## THE ENGINE BUILD BRANCH (refs/heads/build, #37/11, 2026-12-16)
+
+Consumers cannot build. `./build.sh` therefore ends with `tools/publish-build.sh`: the built `dist/` becomes one commit on
+the engine repo's `build` branch (tree = `dist/` only, message trailer `Engine-Sha: <source commit>`), made through a
+temporary index, so the working tree and the source branch are untouched. Published only when the built sources equal HEAD.
+- Push it with the engine: `git push -q local ext-sqlite && git push -q local build` (fast-forward; never to GitHub).
+- P2P serves the build tip only with the engine head its trailer names; a consumer keeps it only then, records
+  `_meta engine_build_for`, and asks peers again while it holds a head without its build.
+- The Apps page "Update available" button zips that build plus the install's own `bootstrap.json`; dragging the zip onto
+  chrome://extensions keeps the id and the data. With no matching build it says so (never re-zips the running build).
+- A trusted peer's engine merge on a dev host is built and published like any other HEAD; `dist/` itself stays uncommitted.
