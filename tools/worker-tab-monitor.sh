@@ -235,7 +235,7 @@ while true; do
     echo "$APPS" | grep -qx "$app" || { CHECKPOINT_STREAK[$app]=0; continue; }
     AC=$(timeout 30 node "$DIR/tools/db.mjs" -tA "SELECT value FROM _meta WHERE key='${ackey:-${app}_autocollect}'" 2>/dev/null </dev/null | head -1)
     # An unreadable flag (empty: Chrome restarting during a build, db.mjs found no extension page) is not "collecting":
-    # 12-16 10:50Z gma6-x / gma6-linkedin were recorded failing during a build although both apps are data-only (flag 0).
+    # 12-16 10:50Z two data-only apps (x, linkedin) were recorded failing during a build although both apps are data-only (flag 0).
     { [ -z "$AC" ] || [ "$AC" = "0" ]; } && { CHECKPOINT_STREAK[$app]=0; continue; }
     if [ "$(node "$DIR/tools/cdp-has-cookie.mjs" "$cdom" "$ccook" 2>/dev/null </dev/null)" = no ]; then
       CHECKPOINT_STREAK[$app]=$(( ${CHECKPOINT_STREAK[$app]:-0} + 1 ))

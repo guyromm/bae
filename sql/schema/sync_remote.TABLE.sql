@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS sync_remote (  /* Engine-level HTTPS push-sync remote
                                                    -- own r_id is a different id space). NULL = columns 1:1.
 , row_filter TEXT                                  -- SQL boolean over the snapshot row (alias t) a row must satisfy to be
                                                    -- sent to this remote; NULL = every row. E.g. excluding client-b's pet
-                                                   -- Marketplace terms from the classifier push.
+                                                   -- Marketplace terms from the downstream DB push.
 , push_options TEXT                                -- JSON, per-remote push extras; NULL = none. Keys:
                                                    --   prefer: the Prefer header to send instead of return=minimal,
                                                    --     e.g. return=minimal,resolution=ignore-duplicates for a remote

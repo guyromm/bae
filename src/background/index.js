@@ -829,7 +829,7 @@ function botWallCooldownActive(marker) {
   const until = _botWallCooldownUntil.get(marker) || 0;
   return until > Date.now();
 }
-// WORKER SLEEP (#355/18/1, guy 12-14: "why wouldn't each app open and close its own tab as needed?"). A self-drive app
+// WORKER SLEEP (#355/18/1, the maintainer 12-14: "why wouldn't each app open and close its own tab as needed?"). A self-drive app
 // whose work is done until a known time (a once-a-day round) says so from its collector: { type: 'worker:sleep', until }.
 // The SW records _meta worker_sleep_until:<marker> (epoch ms), closes that app's worker tabs and opens none for it until
 // then. Every path that would reopen or re-home the tab reads the same key: the offscreen launcher, ensure-worker-tabs
@@ -2110,7 +2110,7 @@ async function llmStream(messages, { max_tokens = 512, temperature = 0.2, signal
 // (worker, read-only SQL), post {tool} (calling) + {table} (result) events, append results, repeat;
 // once the model answers WITHOUT tool_calls, stream that final answer as {delta}…{done}. On
 // disconnect the in-flight fetch is aborted. Non-tool chats stream directly (the old behavior).
-// SMALL-MODEL RULE 1 (guy 12-02, board #6600): no example values in a prompt; a small model copies them when unsure.
+// SMALL-MODEL RULE 1 (the maintainer 12-02, board #6600): no example values in a prompt; a small model copies them when unsure.
 const ASSISTANT_SYSTEM = 'You are an assistant embedded in a data-collection browser extension. You can call the provided tools to query the user\'s collected data. Prefer calling a tool over guessing. When a tool returns rows, briefly summarize them in prose — the UI renders the full table separately, so do not repeat every row. Be concise.';
 const MAX_TOOL_ROUNDS = 4;
 

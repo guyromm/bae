@@ -125,7 +125,7 @@ const epochOf = (db) => db.d.prepare(`SELECT value FROM _meta WHERE key = ?`).ge
   ok(!x.applied.length && ledger(db) === before && epochOf(db) === null, `nothing recorded or applied (${ledger(db)}; epoch ${epochOf(db)})`);
   ok(cols(db) === 'id,a', `no column added by drift heal (${cols(db)})`);
 }
-// 3b: install at the old head with a STRAY column no history entry ever declared (gma6's all-NULL "ts", #6333)
+// 3b: install at the old head with a STRAY column no history entry ever declared (a dev host's all-NULL "ts", #6333)
 //     -> re-baselines anyway, the column stays, a warning names it; the new migration still runs
 {
   const db = mkdb();

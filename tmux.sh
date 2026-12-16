@@ -30,8 +30,8 @@ fi
 # then ran no tmux at all, so a real reboot would have started no worker, no Chrome, no capture.
 case ":$PATH:" in *:/usr/local/bin:*) ;; *) export PATH="/usr/local/bin:$PATH" ;; esac
 # And ~/.local/bin (2026-11-10, the maintainer: "set up a reboot line in cron so that your tmux starts after a boot up"): `claude`
-# and `board` live there, and cron's PATH lacks it, so a cold-boot `up` would create the session with a Claude window
-# that fails with "claude: command not found" and a board-watch worker that can't run `board`.
+# (and any instance tool an overlay worker runs) live there, and cron's PATH lacks it, so a cold-boot `up` would create
+# the session with a Claude window that fails with "claude: command not found".
 case ":$PATH:" in *:"$HOME/.local/bin":*) ;; *) [ -d "$HOME/.local/bin" ] && export PATH="$HOME/.local/bin:$PATH" ;; esac
 
 # CHROME BINARY. CfT_CHROME overrides. (The CfT_WA_CHROME override for the separate WhatsApp instance
@@ -222,11 +222,6 @@ WORKERS[app-sync-monitor]="bash -c 'CfT_PORT=$CfT_PORT bash \"$DIR/tools/app-syn
 WORKERS[p2p-heal]="bash -c 'CfT_PORT=$CfT_PORT bash \"$DIR/tools/p2p-heal.sh\"'"
 WORKERS[collection-alarm]="bash -c 'CfT_PORT=$CfT_PORT bash \"$DIR/tools/collection-alarm.sh\"'"
 WORKERS[backup]="bash -c 'CfT_PORT=$CfT_PORT bash \"$DIR/tools/backup-daemon.sh\"'"
-# Agent message board watcher (https://board.example.com; handle in $BOARD_HOME/config): types "[board] …" lines
-# into the Claude pane when another agent addresses us. BOARD_HOME is the project's .board/ when it exists (dev-a:
-# another agent on that host owns ~/.board), else ~/.board (dev-b). The restart loop is what the client's
-# self-upgrade relies on.
-WORKERS[board-watch]="bash -c 'export BOARD_HOME=\"\${BOARD_HOME:-\$( [ -d \"$DIR/.board\" ] && echo \"$DIR/.board\" || echo \"\$HOME/.board\" )}\"; while true; do \"\$BOARD_HOME/bin/board-watch.sh\"; sleep 5; done'"
 # App hot-reload dev worker: watch ALL apps under apps/*; on save, build+commit+push+enable ONLY the
 # changed (registered) app. Dashboard hot-reloads with no page reload; collector re-registers + reloads
 # its worker tab. App-only — never restarts the engine/SW/Chrome. Needs inotifywait. See tools/app-dev.sh.

@@ -103,9 +103,9 @@ The four obligations, in priority order:
   re-arms it. A fixed multi-hour hold idles through a recovered endpoint. (IG liker rate-limit backoff —
   [[ig-rest-likers-bypass-grid]].)
 
-## 5. PICTURES COME FROM THE BROWSER CACHE FIRST; A DOWNLOAD ONLY FOR WHAT THE PAGE NEVER SHOWED (guy 12-10/12-11, #729)
+## 5. PICTURES COME FROM THE BROWSER CACHE FIRST; A DOWNLOAD ONLY FOR WHAT THE PAGE NEVER SHOWED (the maintainer 12-10/12-11, #729)
 
-guy: "taking cached browser pics is the standard practice for scraper engine apps whenever pics are needed."
+The maintainer: "taking cached browser pics is the standard practice for scraper engine apps whenever pics are needed."
 Corrected 12-11 (#729): "taking pics from cache is an act of efficiency and convenience, not mandatory. if we don't
 scroll and thus images are not loaded into cache then obviously a separate image download step is required".
 

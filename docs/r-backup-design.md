@@ -138,5 +138,5 @@ restart can trigger the dev-mode-disable flap (that flap is what reset the DB on
 2. Cadence — daily default. `r` grows fast (full bodies), so daily increments keep each download modest;
    the FIRST run is a full-history dump (large) and may want the streaming-download variant.
 3. Enable the optional remote tier (§1b) too, for off-MACHINE durability (a download still lives on the
-   same host)? If yes: reuse classifier with a new `r` table + INSERT-only role, or a separate host given
+   same host)? If yes: reuse the downstream DB with a new `r` table + INSERT-only role, or a separate host given
    `r`'s size? And backend retention — keep `r` indefinitely off-device, or age it out there (archival)?

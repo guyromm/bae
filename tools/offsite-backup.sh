@@ -14,25 +14,28 @@
 #   2. git history of the engine and every apps/<slug> repo, ALL refs → <remote>/git/<repo>/<repo>-<UTC stamp>.bundle,
 #      written only when the repo's refs changed since the last verified bundle TO THIS REMOTE (the upload state is kept
 #      per destination, so a new remote gets everything). Old bundles stay (never pruned).
-#   3. instance secrets (.env, .dev-instance.json, .board/, scraper-web's env + PostgREST config, ~/.ssh, rclone.conf,
+#   3. instance secrets (.env, .dev-instance.json, the instance keys, ~/.ssh, rclone.conf, any configured extras,
 #      the signing key) → <remote>/secrets/secrets-<UTC stamp>.tar.age, encrypted with age to this instance's OWN
 #      public key (the maintainer #185, 11-09: one key per instance, the maintainer keeps the private key written down) AND to the one
 #      recovery key for all projects (the maintainer 11-16, #276/1), so a restore never depends on a single key. Only PUBLIC keys
 #      are needed here; a plaintext copy never leaves the host. Written only when a file's size/mtime or the recipient
 #      set changed since the last verified upload. No recipient file → reported as NOT backed up.
-#   3b. local Postgres databases (OFFSITE_PG_DBS / "offsitePgDbs", comma-separated; default: `scraper` when it exists, the
-#      scraper-web chat DB, which holds users, chat history and its JWT secret) → <remote>/pg/<db>/<db>-<UTC stamp>.sql.zst.age:
+#   3b. local Postgres databases (OFFSITE_PG_DBS / "offsitePgDbs", comma-separated; default: none) that hold data this
+#      instance cannot rebuild (users, secrets) → <remote>/pg/<db>/<db>-<UTC stamp>.sql.zst.age:
 #      pg_dump (plain SQL) | zstd | age to the SAME recipients as the secrets, because the dump contains secrets too.
-#      Written only when the dump's content changed since the last verified upload (infra-map v4, board #2609, #276).
-#      Files kept out of a public engine repo (e.g. scraper-web/, CLAUDE.md) live in an optional private OVERLAY git dir,
-#      <repo>/.overlay.git (its work tree is the repo itself); step 2 bundles it as "overlay" like any other repo.
+#      Written only when the dump's content changed since the last verified upload (#276).
+#      Files kept out of a public engine repo (instance-specific tools, CLAUDE.md) live in an optional private OVERLAY
+#      git dir, <repo>/.overlay.git (its work tree is the repo itself); step 2 bundles it as "overlay" like any other repo.
 #   4. ~/.backup-status: one line "ok <ISO UTC> <remote:path> <bytes>" (mode 644) after a run where 1-3b verified.
 #
 # Config (env > .dev-instance.json key > default):
 #   OFFSITE_REMOTE  / "offsiteRemote"     e.g. mybox:scraper-engine-offsite   (default: rbackupRemote's remote + :scraper-engine-offsite)
 #   OFFSITE_BWLIMIT / "offsiteBwlimit"    rclone --bwlimit, default 300k (the first run uploads all of .backups/)
 #   OFFSITE_SECRETS_RECIPIENT / "offsiteSecretsRecipient"  age public-key file, default ~/.config/scraper-engine-offsite/secrets-age.pub
-#   OFFSITE_RECOVERY_RECIPIENT / "offsiteRecoveryRecipient"  the recovery age public key (doc:infra-map), default below
+#   OFFSITE_RECOVERY_RECIPIENT / "offsiteRecoveryRecipient"  an extra age public key (string) every secrets/pg bundle is
+#                                          also encrypted to (a recovery key kept offline); default none
+#   OFFSITE_REPO_SECRETS / "offsiteRepoSecrets"  more secret paths RELATIVE TO THE REPO, comma-separated (e.g. an
+#                                          instance's tool config dir), added to the built-in list below
 #   INTERVAL                               seconds between runs, default 21600
 DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )/.." && pwd )"
 cfg() { node -e 'try{const v=require(process.argv[1])[process.argv[2]];if(v!=null)console.log(v)}catch{}' "$DIR/.dev-instance.json" "$1" 2>/dev/null; }
@@ -46,11 +49,14 @@ INTERVAL="${INTERVAL:-21600}"
 # bundle (steps 2-3, which run first each cycle) for those 3 days (12-11..12-14: the new identity key never left).
 COPY_SLICE="${COPY_SLICE:-2h}"; SLICE_PAUSE="${SLICE_PAUSE:-120}"; SMALL_EVERY="${SMALL_EVERY:-3600}"
 RECIPIENT="${OFFSITE_SECRETS_RECIPIENT:-$(cfg offsiteSecretsRecipient)}"; RECIPIENT="${RECIPIENT:-$HOME/.config/scraper-engine-offsite/secrets-age.pub}"
-# The one recovery key for all projects (the maintainer 11-16, #276/1; public key, also in doc:infra-map). Always an EXTRA recipient.
-RECOVERY="${OFFSITE_RECOVERY_RECIPIENT:-$(cfg offsiteRecoveryRecipient)}"; RECOVERY="${RECOVERY:-age1rgv7klzpwpr8tfxt0ejza5rk6uhwhmg5q2y85eclz7kfscejlqaspg8xqu}"
+# An optional recovery key (the maintainer 11-16, #276/1: one offline key that can open every instance's backups), an EXTRA
+# recipient. Configured per instance, never built in: a public engine must not encrypt a stranger's secrets to our key (#37/12).
+RECOVERY="${OFFSITE_RECOVERY_RECIPIENT:-$(cfg offsiteRecoveryRecipient)}"
 # Recipients: a change re-encrypts (it is part of the signatures below), so adding a key rewrites the bundle once.
-recipients() { cat "$RECIPIENT"; echo "$RECOVERY"; }
-SECRETS=(.env .dev-instance.json .instance-key.json .config-secrets.json .instance-key-tiktok.json .config-secrets-tiktok.json .board scraper-web/.env scraper-web/web/.env scraper-web/postgrest.conf scraper-web/jwks.json)
+recipients() { cat "$RECIPIENT"; [ -n "$RECOVERY" ] && echo "$RECOVERY"; }
+SECRETS=(.env .dev-instance.json .instance-key.json .config-secrets.json .instance-key-tiktok.json .config-secrets-tiktok.json)
+_rs="${OFFSITE_REPO_SECRETS:-$(cfg offsiteRepoSecrets)}"; IFS=',' read -r -a _rsa <<< "$_rs"
+for f in "${_rsa[@]}"; do f="${f# }"; f="${f%/}"; [ -n "$f" ] && SECRETS+=("$f"); done; unset _rs _rsa
 # Instance secrets OUTSIDE the repo (absolute paths, comma-separated): OFFSITE_EXTRA_SECRETS / .dev-instance.json
 # "offsiteExtraSecrets". Default: the instance's own SSH commit-signing key dir (#185 plan 13.6 c, 2026-11-13: each
 # instance signs its agent's commits with its own key, backed up like the age key). Missing paths are skipped.
@@ -58,7 +64,6 @@ EXTRA_SECRETS="${OFFSITE_EXTRA_SECRETS:-$(cfg offsiteExtraSecrets)}"; EXTRA_SECR
 # Always also the host's SSH keys and the Storage Box login (#276/1), whatever the configured extras are.
 EXTRA_SECRETS="$EXTRA_SECRETS,$HOME/.ssh,$HOME/.config/rclone/rclone.conf"
 PG_DBS="${OFFSITE_PG_DBS:-$(cfg offsitePgDbs)}"
-if [ -z "$PG_DBS" ] && command -v psql >/dev/null && psql -d scraper -Atqc 'SELECT 1' >/dev/null 2>&1; then PG_DBS=scraper; fi
 ID="$(whoami)@$(hostname)"
 HB="$DIR/.monitor-heartbeats/offsite-backup"
 STATE="$DIR/.monitor-heartbeats/.offsite-backup-state"; mkdir -p "$STATE" "$(dirname "$HB")"

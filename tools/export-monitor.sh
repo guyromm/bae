@@ -100,7 +100,7 @@ while true; do
       escalate "EXPORT: remote '${name}' (id ${id}) has last_error: ${err} — backlog ${BACK} rows."
     # STUCK = an old unpushed row AND no push for STALE_MIN (2026-10-27). Rows a snapshot backlog drain inserts late carry
     # an old seen_at, so 'oldest waited N min' alone fired EXPORT STUCK every cycle while the export pushed every few
-    # minutes (posts -> classifier, wm_age 2-8 min). A push within STALE_MIN means it IS draining.
+    # minutes (posts -> the downstream DB, wm_age 2-8 min). A push within STALE_MIN means it IS draining.
     elif { [ "${BACK#>=}" != "$BACK" ] || [ "${BACK:-0}" -gt "$BACKLOG_WARN" ]; } 2>/dev/null && [ "${OLDEST:-0}" -gt "$STALE_MIN" ] 2>/dev/null \
          && { [ "${wm_age_i:--1}" -lt 0 ] || [ "${wm_age_i:-0}" -gt "$STALE_MIN" ]; } 2>/dev/null; then
       # Backlog AND the extension's alarm has not advanced the watermark => the shipped push is stuck.

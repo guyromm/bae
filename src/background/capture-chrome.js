@@ -121,7 +121,7 @@ function clearTab(tabId) {
     if (key.startsWith(pfx)) cleanup(key);
   }
 }
-// PICTURES FROM THE BROWSER'S OWN CACHE (#729, guy 12-10: "taking cached browser pics is the standard practice for
+// PICTURES FROM THE BROWSER'S OWN CACHE (#729, the maintainer 12-10: "taking cached browser pics is the standard practice for
 // scraper engine apps whenever pics are needed"). An app asks for the bytes of pictures its page has ALREADY shown
 // ({type:'img:cached', urls}); nothing here ever makes a request to the site. Two reads, both over the debugger
 // capture already holds on the tab, so cross-origin CDN pictures (fbcdn, cdninstagram, img.yad2) work as well as
@@ -141,7 +141,7 @@ function noteImage(tabId, url, requestId, mime) {
   if (m.size > IMG_PER_TAB) m.delete(m.keys().next().value);
 }
 const _b64 = (r) => (r.base64Encoded ? r.body ?? r.content : btoa(unescape(encodeURIComponent(r.body ?? r.content ?? ''))));
-// DOWNLOAD FALLBACK (guy 12-11, #729: "taking pics from cache is an act of efficiency and convenience, not mandatory.
+// DOWNLOAD FALLBACK (the maintainer 12-11, #729: "taking pics from cache is an act of efficiency and convenience, not mandatory.
 // if we don't scroll and thus images are not loaded into cache then obviously a separate image download step is
 // required"). With {download: true}, a URL that neither read finds, i.e. the page never loaded it (a venue's
 // og:image when the page shows another size), is fetched ONCE here, via 'download'. A picture the page did load always

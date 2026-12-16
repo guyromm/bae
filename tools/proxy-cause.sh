@@ -3,7 +3,7 @@
 # (--proxy-server, a tinyproxy on another host over tailscale). When that host goes offline every page load fails and capture
 # dies, and an alert that only says "CAPTURE DEAD" sends the agent looking at Chrome. Prints one line: "proxy: none",
 # "proxy <url> OK", or "*** PROXY DOWN *** ..." with the proxy host's tailscale state. Used by collection-monitor.sh and
-# collection-alarm.sh (12-11 00:23Z: caladan went offline and collection-alarm's CAPTURE alarms did not say why).
+# collection-alarm.sh (12-11 00:23Z: one dev host went offline and collection-alarm's CAPTURE alarms did not say why).
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 px=$(grep -oE -- "--proxy-server=[^ \"']+" "$DIR/.env" 2>/dev/null | head -1 | cut -d= -f2-)
 [ -z "$px" ] && { echo "proxy: none"; exit 0; }

@@ -95,7 +95,7 @@ async function indexesAlreadyBuilt(db, sql) {
 async function execScript(db, sql) { for (const s of splitStatements(sql)) await execUnarmed(db, s); }
 const sortedSig = (spec) => { const s = specColumnSignature(stripImportColumns(spec)); return JSON.stringify(Object.keys(s).sort().map((k) => [k, s[k]])); };
 // The live shape for matching against schema-history entries, minus STRAY columns: live columns that NO entry of
-// the history ever declared on that table (e.g. an all-NULL "ts" on gma6's fb_comments/fb_reactions_snapshot from an
+// the history ever declared on that table (e.g. an all-NULL "ts" on one dev host's fb_comments/fb_reactions_snapshot from an
 // old ingest, thread #6333). They block every match although no migration of this app can be about them; they are
 // left in place and reported, the same way ENGINE_OWNED_COLUMNS / import columns are not part of the shape.
 async function liveSigForMatch(q, prefix, tables, entries) {
@@ -130,17 +130,17 @@ function heavyReason(m, bigTables) {
   return hits.length ? `UNDECLARED big-table rewrite: ${hits.join('; ')}` : '';
 }
 
-// HEAVY IS MEASURED, NOT ONLY DECLARED (2026-12-10, #722/1, guy: "who marked it heavy? … guidelines … need to be
+// HEAVY IS MEASURED, NOT ONLY DECLARED (2026-12-10, #722/1, the maintainer: "who marked it heavy? … guidelines … need to be
 // sharpened"). A heavy migration (declared @heavy, or an undetected big-table rewrite) used to wait for consent on
 // every instance whatever the table's size: websites 0002 rebuilt one unique index over 936 rows (well under a second)
-// and still needed guy's OK on gma6 and stalled caladan. Now the rows of every table its UP rewrites/indexes are
+// and still needed the maintainer's OK on one dev host and stalled the other. Now the rows of every table its UP rewrites/indexes are
 // measured HERE (MAX(rowid), one b-tree seek each): when all are under _meta app_migration_heavy_rows (default
 // 200,000), it applies without consent and the log names the sizes. Over the line it waits for consent as before.
 // DESTRUCTIVE migrations always wait (they lose data whatever the size).
 const HEAVY_ROWS_DEFAULT = 200000;
 function rewrittenTables(sql) {
   const out = new Set();
-  // CREATE TABLE … AS SELECT … FROM t copies t, like INSERT … SELECT (ext-caladan, #722/1 rev 2).
+  // CREATE TABLE … AS SELECT … FROM t copies t, like INSERT … SELECT (#722/1 rev 2).
   const re = /\b(?:CREATE\s+(?:UNIQUE\s+)?INDEX\b[^;]*?\sON|ALTER\s+TABLE|UPDATE|DELETE\s+FROM|INSERT\b[^;]*?\bSELECT\b[^;]*?\bFROM|CREATE\s+TABLE\b[^;]*?\bAS\s+SELECT\b[^;]*?\bFROM|REINDEX)\s+"?([A-Za-z0-9_]+)"?/gi;
   let m; while ((m = re.exec(String(sql || ''))) !== null) out.add(m[1]);
   return [...out];
@@ -153,7 +153,7 @@ async function smallHere(db, upSql) {
   const sizes = [];
   for (const t of tables) {
     const tq = `"${t.replace(/"/g, '')}"`;
-    // FAIL CLOSED (ext-caladan, #722/1 rev 2): only a table that does not exist counts as empty. A WITHOUT ROWID table
+    // FAIL CLOSED (#722/1 rev 2): only a table that does not exist counts as empty. A WITHOUT ROWID table
     // (no rowid to MAX) is measured by a bounded count that stops at the limit; anything that can't be measured waits.
     const exists = (await rowsOf(db, `SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = ?`, [t]).catch(() => [])).length > 0;
     if (!exists) { sizes.push(`${t}=0 (not there yet)`); continue; }
@@ -169,7 +169,7 @@ async function smallHere(db, upSql) {
   return `${sizes.join(', ')} rows (< ${limit}, _meta app_migration_heavy_rows)`;
 }
 
-// A MIGRATION THAT DELETES OR CHANGES ROWS RETIRES THE TABLE'S SEEDS (2026-12-10, #355/15, ext-caladan board #9217). A seed
+// A MIGRATION THAT DELETES OR CHANGES ROWS RETIRES THE TABLE'S SEEDS (2026-12-10, #355/15, board #9217). A seed
 // lists the rows its table held when it was cut, and only GROWTH re-seeds a table (MAX(rowid) - max_rowid), so a seed cut
 // before a DELETE kept offering the deleted rows: websites 0006 dropped 563 duplicate rows on both peers and each peer's
 // older seed brought them straight back to the other (12-10 11:12Z / 11:23Z). After a migration whose UP runs DELETE or

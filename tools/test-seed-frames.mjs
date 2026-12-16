@@ -66,7 +66,7 @@ const p1 = Math.floor(idx[1].byte_offset / 262144) + 1;
 const err = await new Promise((res) => store2.get(p1, (e) => res(e)));
 ok(err && mism === 1, 'on-demand store refuses a piece whose frame no longer matches, and reports it');
 // #393/3: a LOST REPLY mid-stream (the watchdog resolves { error } with no rows) must fail the build, never end it early
-// as if the range were exhausted (gma6 served short data files that way, 10-19..12-03).
+// as if the range were exhausted (a peer served short data files that way, 10-19..12-03).
 { let calls = 0, threw = null; const got = [];
   const lossy = async (sql, params) => { if (/WHERE rowid > \$1/.test(sql) && ++calls === 3) return { error: 'watchdog: worker response lost' }; return queryFn(sql, params); };
   try { for await (const c of _streamTableAsZstdJsonl(lossy, 't', null, null, { maxRowid: rid, flavor: 'data' })) got.push(c); }
