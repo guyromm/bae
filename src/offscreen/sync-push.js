@@ -91,7 +91,7 @@ function pushOptionsFor(remote) {
 //              download step is required"): a URL whose bytes the collector already stored from the browser cache
 //              (the app's `<prefix>_images` table, image_url -> mime, hex; `images` in the spec names another table)
 //              is sent from there; only the rest is downloaded. The FB group visit is its feed replay, which never
-//              draws the photos, so pethelp's come from the download today. Running totals per remote in
+//              draws the photos, so client-b's come from the download today. Running totals per remote in
 //              _meta 'sync_push_photo_counts:<remote id>' ({cache, download, failed}), so #729 can read the split.
 function computedSel(opts) {
   const c = opts && opts.computed && typeof opts.computed === 'object' ? opts.computed : null;
