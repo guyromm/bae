@@ -1613,7 +1613,7 @@ self.onmessage = async (e) => {
         let oid = payload.oid || null, builtFor = null;
         if (!oid && (payload.slug || 'engine') === 'engine') {
           const eng = (await db.query(`SELECT installed_sha FROM scraper WHERE id = 'engine'`)).rows?.[0]?.installed_sha || null;
-          const br = await engineBuildRef(db);
+          const br = await engineBuildRef(db, 'engine', eng);
           builtFor = br.builtFor;
           if (br.sha && builtFor && builtFor === eng) oid = br.sha;
           if (!oid) throw new Error(`the build of engine ${String(eng || '?').slice(0, 7)} has not reached this install yet${builtFor ? ` (it holds the build of ${builtFor.slice(0, 7)})` : ''}; it comes over P2P with the engine from a peer that published it`);
