@@ -1845,7 +1845,7 @@ async function recoverDeadWorkerTabs() {
     const marker = owner.workerHash || '_w';
     const wi = mappedWi != null ? mappedWi : (freeWiByApp[owner.slug] = (freeWiByApp[owner.slug] || 0), freeWiByApp[owner.slug]++);
     try {
-      await updateWorkerTabPreservingFocus(tabId, { url: `${owner.baseUrl}/#${marker}=1&_wi=${wi}` });
+      await updateWorkerTabPreservingFocus(tabId, { url: `${String(owner.baseUrl).replace(/\/+$/, '')}/#${marker}=1&_wi=${wi}` });
       workerTabIds.set(Number(wi), tabId);
       recovered++;
       // FB-only: release any reaction job this worker optimistically claimed but didn't complete.
