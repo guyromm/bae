@@ -2931,7 +2931,16 @@ async function handleLaunchWorkerTabs(msg, sendResponse) {
     const workers = msg.workers;
     // Find existing worker tabs by the enabled apps' collector match patterns (no
     // hardcoded host). Fall back to matching the worker URLs' own origins if no patterns.
-    const pats = getWorkerTabPatterns();
+    // The patterns come from _scraperRuntimes, which is EMPTY in a freshly restarted service worker until the
+    // collectors register; a launch handled in that window found no tabs, opened a second worker tab and had
+    // nothing to reap (TikTok instance after every build's SW reload, 12-15 and 12-16 10:44Z, #242/21). So the
+    // fallback the line above promises is real now: the requested workers' own origins.
+    let pats = getWorkerTabPatterns();
+    if (!pats.length) {
+      const origins = new Set();
+      for (const w of workers) { try { origins.add(new URL(w.url).origin + '/*'); } catch {} }
+      pats = [...origins];
+    }
     const existingTabs = pats.length ? await chrome.tabs.query({ url: pats }) : [];
     // TABS STILL LOADING COUNT TOO (2026-10-19). query({url}) matches the COMMITTED url; a worker tab
     // created seconds ago has url ''/about:blank and its target only in pendingUrl, so a launch right
@@ -2941,7 +2950,8 @@ async function handleLaunchWorkerTabs(msg, sendResponse) {
     try {
       const have = new Set(existingTabs.map(t => t.id));
       for (const t of await chrome.tabs.query({})) {
-        if (have.has(t.id) || !t.pendingUrl || !/[#&](_w|_fbw|_igw|_slw)=/.test(t.pendingUrl)) continue;
+        // any app's worker marker (#_w=, #_fbw=, #_ttw=, ...), not only the first apps' ones
+        if (have.has(t.id) || !t.pendingUrl || !/[#&]_[a-z]*w=/.test(t.pendingUrl)) continue;
         existingTabs.push({ ...t, url: t.pendingUrl });
       }
     } catch {}
