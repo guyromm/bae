@@ -4881,6 +4881,7 @@ async function saveAutoReseedConfig() {
 const AUTO_INSTALL_DEFAULTS = { enabled: true };
 let autoInstallConfig = { ...AUTO_INSTALL_DEFAULTS };
 const _installedSlugs = new Set();    // scrapers we already have a repo for
+let _engStateCache = null;            // { at, engHead, buildFor }: our engine head + build marker, re-read at most every 60 s
 const _requestedBundles = new Set();  // "peerId:slug" already requested this session (don't spam the 30s heartbeat)
 
 async function loadAutoInstallConfig() {
@@ -5319,10 +5320,16 @@ async function maybeAutoPullMerge(peerId, catalog) {
     // at all (its scraper table has no engine row), so it can neither self-update nor re-advertise it.
     if (s.isEngine || s.slug === 'engine') {
       if (isPeerWideWhitelisted(peerId) || zipCodeInFrom(peerId, 'engine')) {
+        // CHEAP ON EVERY CATALOG (12-16): catalogs arrive every ~30 s per peer, and two queued reads each time (5 s waits
+        // behind a busy queue) helped starve capture. Our engine head and build marker change only on an import: cached 60 s.
         let engHead = null, buildFor = null;
-        try { const r = await _queryWorker(`SELECT installed_sha FROM scraper WHERE id='engine'`, []); engHead = r?.rows?.[0]?.installed_sha || null; } catch {}
-        try { const r = await _queryWorker(`SELECT value FROM _meta WHERE key='engine_build_for'`, []); buildFor = r?.rows?.[0]?.value || null; } catch {}
-        const ekey = `${peerId}:engine`;
+        if (_engStateCache && Date.now() - _engStateCache.at < 60000) ({ engHead, buildFor } = _engStateCache);
+        else {
+          try { const r = await _queryWorker(`SELECT installed_sha FROM scraper WHERE id='engine'`, []); engHead = r?.rows?.[0]?.installed_sha || null; } catch {}
+          try { const r = await _queryWorker(`SELECT value FROM _meta WHERE key='engine_build_for'`, []); buildFor = r?.rows?.[0]?.value || null; } catch {}
+          _engStateCache = { at: Date.now(), engHead, buildFor };
+        }
+        const ekey = `${peerLabel(peerId)}:engine`;
         // ALSO ASK WHEN WE HOLD THE HEAD BUT NOT ITS BUILD (#37/11): the head may have come from a peer that published no
         // build (refs/heads/build); another peer at the same head may carry it. Once per (peer, head), like the head pull.
         const wantBuild = engHead === s.head && buildFor !== s.head;
@@ -5337,7 +5344,10 @@ async function maybeAutoPullMerge(peerId, catalog) {
       continue;
     }
     if (!shouldAutoPull(peerId, s.slug)) { await maybeFetchUntrustedUpdate(peerId, s); continue; }
-    const key = `${peerId}:${s.slug}`;
+    // KEYED BY THE PEER'S NAME, not its id (12-16): a peer's id changes on every reconnect, and with flapping connections
+    // every new id re-ran the whole per-app check (row read, head-contains, bundle request, merge) for every app: after the
+    // 30-app public switch, with the other host still on the private line, that flooded the DB queue and stopped capture.
+    const key = `${peerLabel(peerId)}:${s.slug}`;
     if (_pulledHeads.get(key) === s.head) continue;     // already acted on this head
     // Do we have a local install of the same repo?
     const localSlug = await findLocalSlugForScraperId(s.scraperId) || (_installedSlugs.has(s.slug) ? s.slug : null);
