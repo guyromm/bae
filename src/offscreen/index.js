@@ -959,7 +959,9 @@ async function autoLaunchWorkerTabsOnce() {
           for (let i = 0; i < count; i++) {
             // Distinct hash marker + worker identity per tab so dedup reuses (not duplicates) each.
             const hash = `#${marker}=1&_wi=${i}`;
-            workers.push({ url: app.baseUrl + '/' + hash, worker: `self:${app.slug}:${i}`, ...(app.visibleTab ? { active: true } : {}) });
+            // No doubled slash (#1029, 12-16): a baseUrl that already ends in '/' (ivory, ksp, bug) gave 'https://site//#…',
+            // and a site that rewrites '//' drops the hash, so the collector never saw its marker.
+            workers.push({ url: String(app.baseUrl).replace(/\/+$/, '') + '/' + hash, worker: `self:${app.slug}:${i}`, ...(app.visibleTab ? { active: true } : {}) });
           }
           continue;
         }
