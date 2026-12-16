@@ -1656,7 +1656,12 @@ self.onmessage = async (e) => {
       case 'scraper:commit-time': {
         // For the update banner (12-16): when was the available engine committed? Compared with the running build's stamp,
         // so an engine OLDER than the running build (a reinstall from a newer zip) is never offered as an update.
-        result = { ms: await commitTimeMs(db, payload.scraperId || 'engine', payload.sha) };
+        // buildStamp: the Build-Stamp of the published build of that engine, when one is here. A release whose only change
+        // is outside the built files (the GitHub sync's .public-export.json) is published with the SAME stamp as the build
+        // already running, so the banner can tell it is the same extension and not offer it (12-17, #12623).
+        let buildStamp = null;
+        try { const br = await engineBuildRef(db, payload.scraperId || 'engine', payload.sha); if (br.builtFor === payload.sha) buildStamp = br.stamp || null; } catch {}
+        result = { ms: await commitTimeMs(db, payload.scraperId || 'engine', payload.sha), buildStamp };
         break;
       }
 
