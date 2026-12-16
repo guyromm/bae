@@ -12,8 +12,8 @@
 // Usage: node tools/dataflow-push.mjs [--hours 3] [--backfill-days N] [--dry-run]
 //   .env (mode 600): DATAFLOW_API, DATAFLOW_CONSUMER (this host's login name), DATAFLOW_PUSH_SECRET (never printed).
 //   Loop mode (the tmux worker): --loop (every hour at :07).
-//   Metrics (doc §5): new posts / listings / tweets / products = 'items' (extra.kind says which); reactions, comments and
-//   likers keep their own metric.
+//   Metrics (doc §5): 'items' = posts / listings / tweets / products / deals / shows first stored in that hour (extra.kind
+//   says which), 'seen' = every snapshot row (sighting) in that hour; reactions, comments and likers keep their own metric.
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 
@@ -112,11 +112,35 @@ async function counts(from, to) {
       got = q(`SELECT strftime('%Y-%m-%dT%H:00:00Z', seen_at) AS b, COUNT(*) AS n FROM ${src} WHERE ${range}${bound}${local} GROUP BY b`);
     } catch (e) { log(`[${s.table}] skipped: ${String(e.message).slice(0, 120)}`); continue; }
     const by = new Map(got.map((r) => [r.b, Number(r.n) || 0]));
-    for (const h of hours) {
-      rows.push({ bucket: h, stage: 'collected', metric: s.metric, count: by.get(h) || 0, platform: s.platform,
-        ...(s.source_kind ? { source_kind: s.source_kind } : {}), ...(s.source_id ? { source_id: s.source_id } : {}),
-        extra: { table: s.table, ...(s.kind ? { kind: s.kind } : {}) } });
+    const dims = { platform: s.platform, ...(s.source_kind ? { source_kind: s.source_kind } : {}), ...(s.source_id ? { source_id: s.source_id } : {}),
+      extra: { table: s.table, ...(s.kind ? { kind: s.kind } : {}) } };
+    if (s.metric !== 'items') {
+      for (const h of hours) rows.push({ bucket: h, stage: 'collected', metric: s.metric, count: by.get(h) || 0, ...dims });
+      continue;
     }
+    // ITEMS = FIRST-SEEN ONLY, SIGHTINGS = 'seen' (doc:dataflow-push §5, dataflow #12089, 12-16): a snapshot row per
+    // sighting made 'items' count every re-sighting (2.0M deal sightings vs ~18.5k new deals). 'seen' keeps that count;
+    // 'items' counts the rows in the hour whose item key has no earlier row (any origin: an item P2P brought first is not
+    // new here). The key = the columns of the table's unique index that ends in seen_at, so the 'earlier row' test is one
+    // seek in that index; a table without such an index sends 'seen' only (logged), never a guessed 'items'.
+    for (const h of hours) rows.push({ bucket: h, stage: 'collected', metric: 'seen', count: by.get(h) || 0, ...dims });
+    let keyCols = null, keyIdx = null;
+    try {
+      for (const ix of q(`SELECT name, "unique" AS u FROM pragma_index_list('${s.table}')`)) {
+        if (!Number(ix.u)) continue;
+        const cols = q(`SELECT name FROM pragma_index_info('${ix.name}') ORDER BY seqno`).map((r) => r.name);
+        if (cols.length >= 2 && cols[cols.length - 1] === 'seen_at' && cols.every(Boolean)) { keyCols = cols.slice(0, -1); keyIdx = ix.name; break; }
+      }
+    } catch {}
+    if (!keyCols) { log(`[${s.table}] no unique (key..., seen_at) index: items not counted, seen only`); continue; }
+    const same = keyCols.map((c) => `y."${c}" IS x."${c}"`).join(' AND ');
+    let fresh = [];
+    try {
+      fresh = q(`SELECT strftime('%Y-%m-%dT%H:00:00Z', x.seen_at) AS b, COUNT(*) AS n FROM ${src.replace(s.table, `${s.table} AS x`).replace(/^(\S+) AS x INDEXED BY/, '$1 AS x INDEXED BY')} WHERE ${range.replace(/seen_at/g, 'x.seen_at')}${bound.replace('AND rowid', 'AND x.rowid')}${local.replace('import_source', 'x.import_source')}
+        AND NOT EXISTS (SELECT 1 FROM ${s.table} AS y INDEXED BY ${keyIdx} WHERE ${same} AND y.seen_at < x.seen_at) GROUP BY b`);
+    } catch (e) { log(`[${s.table}] items skipped: ${String(e.message).slice(0, 120)}`); continue; }
+    const nb = new Map(fresh.map((r) => [r.b, Number(r.n) || 0]));
+    for (const h of hours) rows.push({ bucket: h, stage: 'collected', metric: 'items', count: nb.get(h) || 0, ...dims });
   }
   return rows;
 }
@@ -150,6 +174,17 @@ async function runOnce() {
   const to = new Date(Math.floor(now.getTime() / 3600e3) * 3600e3 + 3600e3);   // through the current (partial) hour
   const back = has('--backfill-days') ? Number(arg('--backfill-days', '1')) * 24 : Number(arg('--hours', '3'));
   const from = new Date(to.getTime() - back * 3600e3);
+  // A backfill goes ONE DAY AT A TIME (12-16): the first-seen test seeks an index per row, and a week at once on the
+  // big tables held the shared DB connection for ~15 s per query. Each day is counted and pushed before the next.
+  if (has('--backfill-days') && !has('--dry-run')) {
+    for (let d = new Date(from); d < to; d = new Date(d.getTime() + 86400e3)) {
+      const e = new Date(Math.min(d.getTime() + 86400e3, to.getTime()));
+      const part = await counts(d, e);
+      log(`${part.length} facts for ${iso(d)}..${iso(e)}`);
+      await push(part);
+    }
+    return;
+  }
   const rows = await counts(from, to);
   // --zero-old-metrics (once, 12-16): the first backfill used metrics posts/listings/tweets/products; dataflow asked for
   // them as metric 'items' (doc §5). Zero rows for the old names over the same hours replace those slices with nothing.
