@@ -102,7 +102,6 @@
   // (scraper:gallery). Category filter and the open card are URL keys (gcat, gapp), so a refresh returns to them.
   let gallery = $state([]);
   let gCat = $state(getHashParam('gcat') || '');
-  let gOpen = $state(getHashParam('gapp') || '');
   async function loadGallery() {
     try { const r = await chrome.runtime.sendMessage({ type: 'scraper:gallery' }); if (Array.isArray(r?.apps)) gallery = r.apps; } catch { /* keep the last */ }
   }
@@ -126,7 +125,13 @@
   }
   const G_DOMS_SHOWN = 2;
   let gDomsOpen = $state({});
-  function gToggleOpen(slug) { gOpen = gOpen === slug ? '' : slug; setHashParam('gapp', gOpen); }
+  // CLICKING A CARD OPENS THE APP (the maintainer 12-16: "clicking an app expands it to take two grid cells. what for? ...
+  // take us to the app's dashboard"): its Overview screen, the same place the navbar's app tab leads. An app that is off
+  // has no screens in the navbar yet, so its card only says so; the full description is the card's tooltip.
+  function gOpenApp(g) {
+    if (g.offered || !g.enabled) return;
+    location.hash = '#/?scope=' + encodeURIComponent(g.slug) + '&tab=overview';
+  }
   function gTileColor(slug) { let h = 0; for (const ch of slug) h = (h * 31 + ch.charCodeAt(0)) % 360; return `hsl(${h} 55% 45%)`; }
 
   let zbOpen = $state(getHashParam('zipb') === '1');
@@ -591,8 +596,8 @@
     </div>
     <div class="g-grid">
       {#each gShown as g (g.slug)}
-        <div class="g-card" class:on={g.enabled} class:open={gOpen === g.slug} class:offered={g.offered}>
-          <button class="g-head" onclick={() => gToggleOpen(g.slug)} title="Details">
+        <div class="g-card" class:on={g.enabled} class:offered={g.offered} title={g.gallery?.description || g.description || ''}>
+          <button class="g-head" onclick={() => gOpenApp(g)} title={g.offered ? 'Not installed yet' : g.enabled ? `Open ${gName(g)}` : `${gName(g)} is off: switch it on to open its screens`}>
             {#if g.icon}<img class="g-icon" src={g.icon} alt="" />
             {:else}<span class="g-icon g-tile" style="background:{gTileColor(g.slug)}">{gName(g).slice(0, 1)}</span>{/if}
             <span class="g-text"><span class="g-name">{gName(g)}</span><span class="g-cat">{gCategory(g)}</span></span>
@@ -613,7 +618,6 @@
                 {/if}
               </div>
             {/if}
-            {#if gOpen === g.slug}<p class="g-desc">{g.gallery?.description || g.description}</p>{/if}
             <div class="g-act">
               <span class="g-state">{#if g.peers}offered by {g.peers} peer{g.peers === 1 ? '' : 's'}{/if}</span>
               <button class="g-switch" class:on={g.enabled} role="switch" aria-checked={g.enabled} disabled={busy === g.slug}
@@ -894,7 +898,6 @@
   .g-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
   .g-card { border: 1px solid #dadce0; border-radius: 10px; padding: 10px; background: #fff; display: flex; flex-direction: column; gap: 6px; }
   .g-card.on { border-color: #89b4fa; box-shadow: 0 0 0 1px #89b4fa inset; }
-  .g-card.open { grid-column: span 2; }
   .g-card.offered { border-style: dashed; background: #fafafa; }
   .g-doms { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
   .g-dom { font-size: 11px; color: #3c4043; background: #f1f3f4; border-radius: 10px; padding: 1px 7px; }
@@ -909,6 +912,8 @@
   .g-sw-t { font-size: 11px; font-weight: 600; color: #fff; width: 100%; text-align: right; padding-right: 8px; }
   .g-switch.on .g-sw-t { text-align: left; padding-left: 9px; padding-right: 0; }
   .g-head { display: flex; align-items: center; gap: 10px; background: none; border: none; padding: 0; text-align: left; cursor: pointer; }
+  .g-card.on .g-head:hover .g-name { color: #1a73e8; text-decoration: underline; }
+  .g-card:not(.on) .g-head { cursor: default; }
   .g-icon { width: 44px; height: 44px; border-radius: 10px; object-fit: contain; flex: none; }
   .g-tile { display: inline-flex; align-items: center; justify-content: center; color: #fff; font-weight: 700; font-size: 20px; }
   .g-text { display: flex; flex-direction: column; }
