@@ -94,9 +94,19 @@ async function counts(from, to) {
     try { prov = q(`SELECT 1 AS x FROM pragma_table_info('${s.table}') WHERE name='import_source'`).length > 0; } catch {}
     const local = prov ? ` AND COALESCE(import_source, 'local') = 'local'` : '';
     const range = `seen_at >= '${sqlTs(from)}' AND seen_at < '${sqlTs(to)}'`;
-    const src = s.idx ? `${s.table} INDEXED BY ${s.idx}` : s.table;
+    // The seen_at index by what it indexes, not by name: names differ between hosts (a table rebuilt live carries
+    // '__rb' index names on one host, 12-16). The listed idx is only a hint; no index on seen_at = rowid bound.
+    let idx = null;
+    try {
+      const cand = q(`SELECT m.name AS name FROM sqlite_master m WHERE m.type='index' AND m.tbl_name='${s.table}'`).map((r) => r.name);
+      for (const n of cand) {
+        const first = q(`SELECT name FROM pragma_index_info('${n}') WHERE seqno = 0`)[0]?.name;
+        if (first === 'seen_at') { idx = n; if (n === s.idx) break; }
+      }
+    } catch { idx = null; }
+    const src = idx ? `${s.table} INDEXED BY ${idx}` : s.table;
     // No seen_at index: bound by rowid from the end (2M rows covers well over the default window on every table here).
-    const bound = s.idx ? '' : ` AND rowid > (SELECT MAX(rowid) FROM ${s.table}) - 2000000`;
+    const bound = idx ? '' : ` AND rowid > (SELECT MAX(rowid) FROM ${s.table}) - 2000000`;
     let got = [];
     try {
       got = q(`SELECT strftime('%Y-%m-%dT%H:00:00Z', seen_at) AS b, COUNT(*) AS n FROM ${src} WHERE ${range}${bound}${local} GROUP BY b`);
