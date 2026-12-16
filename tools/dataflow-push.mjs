@@ -148,7 +148,12 @@ async function counts(from, to) {
 async function login() {
   const secret = envVal('DATAFLOW_PUSH_SECRET');
   if (!secret) throw new Error('DATAFLOW_PUSH_SECRET missing in .env');
-  const r = await fetch(API + '/rpc/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ consumer: CONSUMER, secret }) });
+  // Retried like the push: after minutes of counting, the first request can hit a connection the server already closed.
+  let r = null;
+  for (let a = 1; a <= 3; a++) {
+    try { r = await fetch(API + '/rpc/login', { method: 'POST', headers: { 'Content-Type': 'application/json', Connection: 'close' }, body: JSON.stringify({ consumer: CONSUMER, secret }) }); break; }
+    catch (e) { if (a === 3) throw e; log(`login try ${a} failed (${String(e.cause?.message || e.message).slice(0, 80)}), retrying`); await new Promise((res) => setTimeout(res, 5000 * a)); }
+  }
   if (!r.ok) throw new Error(`login ${r.status}: ${(await r.text()).slice(0, 200)}`);
   return (await r.json()).token;
 }
@@ -160,7 +165,13 @@ async function push(rows) {
   for (const r of rows) { const d = r.bucket.slice(0, 10); if (!byDay.has(d)) byDay.set(d, []); byDay.get(d).push(r); }
   let total = 0;
   for (const [day, part] of byDay) {
-    const r = await fetch(API + '/rpc/push', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ rows: part }) });
+    // A dropped connection (12-16: 'other side closed' mid-backfill) is retried, 3 tries with a growing pause; a push
+    // replaces its slices, so a repeat is harmless.
+    let r = null;
+    for (let a = 1; a <= 3; a++) {
+      try { r = await fetch(API + '/rpc/push', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ rows: part }) }); break; }
+      catch (e) { if (a === 3) throw e; log(`push ${day} try ${a} failed (${String(e.cause?.message || e.message).slice(0, 80)}), retrying`); await new Promise((res) => setTimeout(res, 5000 * a)); }
+    }
     const t = await r.text();
     if (!r.ok) throw new Error(`push ${day} ${r.status}: ${t.slice(0, 300)}`);
     const j = JSON.parse(t); total += Number(j.facts || 0);
