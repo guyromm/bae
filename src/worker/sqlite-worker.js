@@ -1399,11 +1399,24 @@ self.onmessage = async (e) => {
           const item = { slug: r.id, enabled: !!r.enabled, userDisabled: !!r.user_disabled, name: r.name || r.id, description: r.description || '', gallery: null, icon: null };
           const ck = r.id + '@' + (r.installed_sha || '');
           const hit = gcache.get(ck);
-          if (hit) { item.gallery = hit.gallery; item.icon = hit.icon; out.push(item); continue; }
+          if (hit) { item.gallery = hit.gallery; item.icon = hit.icon; item.domains = hit.domains; out.push(item); continue; }
           try {
             if (r.installed_sha) {
               const co = await checkoutScraper(db, r.id);
               const g = co.manifest?.gallery;
+              // DOMAINS (the maintainer 12-16: "a list of domains covered by each app sans the www. or api."): the sites the
+              // app captures from, from its userScript host globs (manifest match.hosts, the capture gate), reduced to the
+              // registrable domain (two labels, three under a second-level suffix such as co.il).
+              const SL2 = /^(co|org|net|ac|gov|muni|k12|com|edu)\.[a-z]{2}$/;
+              const doms = new Set();
+              for (const h of (co.manifest?.match?.hosts || co.manifest?.collector?.matches || [])) {
+                const host = String(h).replace(/^[^:]*:\/\//, '').replace(/\/.*$/, '').replace(/^\*\.?/, '').toLowerCase();
+                const parts = host.split('.').filter(Boolean);
+                if (parts.length < 2 || parts.some((x) => x.includes('*'))) continue;
+                const n = parts.length >= 3 && SL2.test(parts.slice(-2).join('.')) ? 3 : 2;
+                doms.add(parts.slice(-n).join('.'));
+              }
+              item.domains = [...doms].sort();
               if (g && typeof g === 'object') {
                 item.gallery = { name: String(g.name || ''), tagline: String(g.tagline || ''), description: String(g.description || ''), category: String(g.category || '') };
                 const f = g.icon ? co.files.get(String(g.icon)) : null;
@@ -1414,7 +1427,7 @@ self.onmessage = async (e) => {
                 }
               }
             }
-            gcache.set(ck, { gallery: item.gallery, icon: item.icon });
+            gcache.set(ck, { gallery: item.gallery, icon: item.icon, domains: item.domains || [] });
           } catch (e) { item.error = String(e?.message || e).slice(0, 120); }
           out.push(item);
         }
