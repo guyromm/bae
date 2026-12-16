@@ -4881,6 +4881,7 @@ async function saveAutoReseedConfig() {
 const AUTO_INSTALL_DEFAULTS = { enabled: true };
 let autoInstallConfig = { ...AUTO_INSTALL_DEFAULTS };
 const _installedSlugs = new Set();    // scrapers we already have a repo for
+const _pullFail = new Map();          // "<peer name>:<slug>" -> { n, until }: back-off after a failed auto-pull
 let _engStateCache = null;            // { at, engHead, buildFor }: our engine head + build marker, re-read at most every 60 s
 const _requestedBundles = new Set();  // "peerId:slug" already requested this session (don't spam the 30s heartbeat)
 
@@ -5349,6 +5350,7 @@ async function maybeAutoPullMerge(peerId, catalog) {
     // 30-app public switch, with the other host still on the private line, that flooded the DB queue and stopped capture.
     const key = `${peerLabel(peerId)}:${s.slug}`;
     if (_pulledHeads.get(key) === s.head) continue;     // already acted on this head
+    if ((_pullFail.get(key)?.until || 0) > Date.now()) continue;   // failed recently: wait out the back-off
     // Do we have a local install of the same repo?
     const localSlug = await findLocalSlugForScraperId(s.scraperId) || (_installedSlugs.has(s.slug) ? s.slug : null);
     if (!localSlug) {
@@ -5469,8 +5471,13 @@ async function maybeAutoPullMerge(peerId, catalog) {
         await refreshInstalledSlugs(); await syncDataRooms(); await refreshAndBroadcast(); broadcastState();
       }
     } catch (e) {
-      logMsg(`auto-pull '${s.slug}' from ${peerLabel(peerId)} failed: ${e.message}`);
-      _pulledHeads.delete(key);   // allow retry on next catalog/sweep
+      // RETRY WITH BACK-OFF, NOT ON THE NEXT CATALOG (12-16): a busy peer times out, and an immediate retry on every
+      // ~30 s catalog, for every app, kept the DB queue full (39 retries of one app in 30 s) and starved capture. Retry
+      // this (peer, app, head) after 5 min, doubling to 1 h while it keeps failing.
+      const f = _pullFail.get(key) || { n: 0 };
+      f.n += 1; f.until = Date.now() + Math.min(3600e3, 300e3 * 2 ** (f.n - 1)); _pullFail.set(key, f);
+      logMsg(`auto-pull '${s.slug}' from ${peerLabel(peerId)} failed (${f.n}x, next try in ${Math.round((f.until - Date.now()) / 60000)} min): ${e.message}`);
+      _pulledHeads.delete(key);
     }
   }
   // BOOTSTRAP is one-time: once we've processed a peer-wide-trusted producer's full catalog (which is
