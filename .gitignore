@@ -79,3 +79,8 @@ dist-ff/
 .instance-key*.json
 .config-secrets*.json
 .agent-pane
+
+# Runtime files of this checkout, never committed. Untracked, they made engine-autoupdate see a DIRTY tree and refuse
+# every engine update (12-16).
+.app-wall-alerted
+.backups-tiktok/
