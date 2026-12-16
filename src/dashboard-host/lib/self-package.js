@@ -237,6 +237,26 @@ export async function buildConsumerZipFromStore({ trigger = true, scope = null }
   return { blob, sha: res.sha, fileCount: res.files.length, name, bootstrapWarning: warning };
 }
 
+/**
+ * SELF-UPDATE ZIP (#37/11, 12-16): the NEWER engine build this install received over P2P (refs/heads/build of the engine
+ * store, matched to the received engine sha by scraper:package-consumer-zip), plus THIS install's own bootstrap.json
+ * carried over unchanged, so the update is the same install on newer code (same trust/zip groups, same parent). Dragging
+ * it onto chrome://extensions keeps the extension id and therefore the database. Throws when the new build has not arrived
+ * (never falls back to re-zipping the running build: that looked like an update and changed nothing).
+ */
+export async function buildSelfUpdateZip({ trigger = true } = {}) {
+  const res = await chrome.runtime.sendMessage({ type: 'scraper:package-consumer-zip', slug: 'engine' });
+  if (res?.error) throw new Error(res.error);
+  if (!res?.files?.length) throw new Error('the new build has no files');
+  const zip = new JSZip();
+  for (const f of res.files) if (f.path !== 'bootstrap.json') zip.file(f.path, hexToBytes(f.hex));
+  try { const b = await fetch(chrome.runtime.getURL('bootstrap.json')); if (b.ok) zip.file('bootstrap.json', await b.text()); } catch { /* no bootstrap here */ }
+  const blob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
+  const name = `scraper-engine-${String(res.sha).slice(0, 7)}.zip`;
+  if (trigger) triggerDownload(blob, name);
+  return { blob, sha: res.sha, fileCount: res.files.length, name, bytes: blob.size };
+}
+
 const _H2B = (() => { const m = {}; for (let i = 0; i < 256; i++) m[i.toString(16).padStart(2, '0')] = i; return m; })();
 function hexToBytes(hex) {
   const n = hex.length >> 1, out = new Uint8Array(n);

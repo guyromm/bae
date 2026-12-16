@@ -63,6 +63,11 @@ for i in $(seq 1 18); do
   fi
 done
 
+# PUBLISH THIS BUILD for consumers (#37/11): dist/ as a commit on the engine repo's `build` branch (tools/publish-build.sh;
+# working tree and source branch untouched). `git push local build` then sends it to the DB store, and P2P serves it with
+# the matching engine head, so a consumer's "Update available" button zips the real new build.
+bash "$DIR/tools/publish-build.sh" || true
+
 # The TikTok-only instance (tmux.sh chrome-tiktok, #242/4) runs its OWN COPY of dist/, so the build did not touch
 # it. Restart it now (its stop closes its DB first; its start copies the new dist/) so it runs this build too.
 if bash -c "source '$DIR/tmux.sh' >/dev/null 2>&1; [ -n \"\${WORKERS[chrome-tiktok]:-}\" ] && [ -n \"\$(_pane_of chrome-tiktok)\" ] && { stop chrome-tiktok && start chrome-tiktok; }"; then

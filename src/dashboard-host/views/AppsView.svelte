@@ -17,7 +17,7 @@
     setAutoPull, getAutoPull,
     getTrustGroups, setTrustSecret, removeTrustSecret,
   } from '../lib/p2p.js';
-  import { downloadExtensionZip, downloadDevEnv, downloadAppRepo } from '../lib/self-package.js';
+  import { downloadExtensionZip, downloadDevEnv, downloadAppRepo, buildSelfUpdateZip } from '../lib/self-package.js';
   import { getHashParam, setHashParam } from '../lib/hashstate.js';
 
   let apps = $state([]);
@@ -25,6 +25,12 @@
   // The git sha the RUNNING extension was built from (_meta.running_build_sha, baked in at build
   // time by vite). Compared against the engine repo HEAD to detect a stale install.
   let runningSha = $state('');
+  // When this build was made: the baked build stamp (ms), shown next to the running sha (the maintainer 12-16: "why can't
+  // i see in apps off the bat what's my current engine's rev?").
+  let buildTime = $state('');
+  fetch(chrome.runtime.getURL('build-stamp.txt')).then((r) => r.ok ? r.text() : '').then((t) => {
+    const ms = Number(String(t).trim()); if (ms > 0) buildTime = new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + 'Z';
+  }).catch(() => {});
   let showUpdateHelp = $state(false);
   let shareDisabled = $state(false);   // _meta.p2p_share_disabled_apps
   let peerScrapers = $state([]);
@@ -77,6 +83,14 @@
   let mergeMsg = $state('');           // status line after a merge
   let zipping = $state('');            // self-download progress label
 
+  // The banner's button: the NEWER build (received with the engine over P2P), never the running one (#37/11).
+  async function doDownloadUpdate() {
+    zipping = 'packaging the new version…'; error = '';
+    try {
+      const r = await buildSelfUpdateZip();
+      zipping = `downloaded ${r.name} (${(r.bytes / 1e6).toFixed(1)} MB): drag it from Downloads onto chrome://extensions — your data stays`;
+    } catch (e) { error = e.message; zipping = ''; }
+  }
   async function doDownloadSelf() {
     zipping = 'packaging…'; error = '';
     try {
@@ -491,6 +505,10 @@
 <div class="apps">
   <div class="header">
     <h2>Apps <span class="sub">scraper git-seeds — local & peer repos</span></h2>
+    <div class="engine-rev" title="The engine (this extension) this install runs, and the newest engine it has received from peers">
+      Engine <code>{runningSha ? runningSha.slice(0, 7) : 'unknown'}</code>{#if buildTime} · built {buildTime}{/if}
+      {#if engineStale}<span class="er-new">· newer available: <code>{engineHead.slice(0, 7)}</code></span>{:else if engineHead}<span class="er-ok">· up to date</span>{/if}
+    </div>
     <div class="actions">
       <label class="ai"><input type="checkbox" checked={autoInstall} onchange={toggleAutoInstall} /> auto-install peer apps (disabled)</label>
       <label class="ai" title="Advertise app CODE to peers even for apps you have not enabled, so they can be seeded onward. Never shares collected data — that rides on the per-app data rooms, which this does not affect. Apps always arrive disabled at the other end."><input type="checkbox" checked={shareDisabled} onchange={toggleShareDisabled} /> seed disabled apps to peers</label>
@@ -557,7 +575,7 @@
         takes about a minute and <strong>your database is not touched</strong>.
       </p>
       <div class="ub-actions">
-        <button class="ub-cta" onclick={doDownloadSelf} disabled={!!zipping && zipping.startsWith('packaging')}>
+        <button class="ub-cta" onclick={doDownloadUpdate} disabled={!!zipping && zipping.startsWith('packaging')}>
           ⬇ Download the new version (.zip)
         </button>
         <button class="ub-link" onclick={() => (showUpdateHelp = !showUpdateHelp)}>
@@ -891,6 +909,10 @@
   .zipb h3 { margin: 0 0 4px; font-size: 15px; }
   .zb-sub { margin: 0 0 8px; font-size: 12px; color: #5f6368; }
   .zb-app { margin: 4px 0; }
+  .engine-rev { font-size: 12px; color: #5f6368; margin: -4px 0 6px; }
+  .engine-rev code { font-size: 12px; }
+  .er-new { color: #b3261e; font-weight: 600; margin-left: 4px; }
+  .er-ok { color: #188038; margin-left: 4px; }
   /* #37/10 app gallery */
   .g-cats { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 10px; }
   .g-cats button { border: 1px solid #dadce0; background: #fff; border-radius: 14px; padding: 3px 10px; font-size: 12px; cursor: pointer; }
