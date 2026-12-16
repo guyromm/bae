@@ -1,7 +1,7 @@
 # lib-rclone-auth.sh: sourced by the backup workers that log in to a remote (rbackup-offload, offsite-backup).
 #
-# NO RETRY LOOPS AGAINST A REMOTE THAT REFUSES US (#65 daily self-inspection, 12-01). A Storage Box blocks a whole host
-# after repeated failed logins (gma8, board #6214), and a worker that retries every cycle (each rclone run itself
+# NO RETRY LOOPS AGAINST A REMOTE THAT REFUSES US (12-01). A Storage Box blocks a whole host
+# after repeated failed logins (seen 11-30), and a worker that retries every cycle (each rclone run itself
 # retries several times) turns one bad credential into a host-wide block. So, once per cycle, before any transfer:
 # one cheap login (rclone lsf, no retries). On an auth refusal or a refused connection (a block already in force),
 # stop: pause for a growing interval (1 h, doubling to 24 h), escalate once per pause, and log in again only after it.
@@ -9,8 +9,8 @@
 # file); a successful login clears it.
 #   usage: auth_gate <remote> <name>   -> 0 = go ahead; 1 = paused or refused (skip this cycle)
 #   needs: say() from the caller.
-# The login's result is recorded with `board login-check <host>-storagebox` (lib-login-check.sh; guy 12-15, #65/30): the
-# board alerts on a refusal, or when no backup worker has used the login for 2 days. This is the backup's own login,
+# The login's result is recorded with login_record storagebox (lib-login-check.sh; where it goes, and who alerts on a
+# refusal or on a login unused for 2 days, is the instance overlay's business). This is the backup's own login,
 # not a probe; no worker alerts on its own any more.
 source "$(dirname "${BASH_SOURCE[0]}")/lib-login-check.sh"
 auth_gate() {
@@ -28,7 +28,7 @@ auth_gate() {
     wait=$(( ${wait:-0} > 0 ? wait * 2 : 3600 )); [ "$wait" -gt 86400 ] && wait=86400
     echo "$(( now + wait )) $wait" > "$state"
     login_record storagebox fail "$name: ${remote%%:*} refused the login: $(echo "$out" | grep -iE 'authenticat|denied|refused' | tail -1 | cut -c1-120). No further logins for $(( wait / 3600 )) h (doubling up to 24 h) so the box doesn't block this host; fix the credential or the block, then delete $state to retry now." "1 day"
-    say "$remote refused the login: recorded with board login-check; paused $(( wait / 3600 )) h"
+    say "$remote refused the login: recorded (login_record); paused $(( wait / 3600 )) h"
     return 1
   fi
   rm -f "$state"

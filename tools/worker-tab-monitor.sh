@@ -31,7 +31,7 @@ shout() {
   bash "$DIR/tools/notify-agent.sh" "WORKER TAB ALARM: $*" >/dev/null 2>&1 || true
 }
 
-source "$DIR/tools/lib-login-check.sh"   # login_record: login health goes to the board (guy 12-15, #65/30)
+source "$DIR/tools/lib-login-check.sh"   # login_record: where login health goes is the instance overlay's business
 
 declare -A MISSING_STREAK
 declare -A CHECKPOINT_STREAK
@@ -189,18 +189,18 @@ while true; do
     if [[ "$CP" == "LOGGED OUT"* ]]; then
       MISSING_STREAK[$app]=0
       CHECKPOINT_STREAK[$app]=$(( ${CHECKPOINT_STREAK[$app]:-0} + 1 ))
-      # The board alerts on it (login health is central, #65/30); this pane keeps a note. A HUMAN must log in in that
+      # Recorded with login_record (the instance overlay decides where it goes); this pane keeps a note. A HUMAN must log in in that
       # tab; never relaunch the worker tab into a logged-out session.
       login_record "$app" fail "${CP:0:200} (x${CHECKPOINT_STREAK[$app]}): ${app} collection is down until a human logs in in that tab"
-      say "note: ${app} logged out (x${CHECKPOINT_STREAK[$app]}) — recorded with board login-check, waiting on a human"
+      say "note: ${app} logged out (x${CHECKPOINT_STREAK[$app]}) — recorded (login_record), waiting on a human"
     elif echo "$TABS" | grep -q -- "$MARK"; then
       MISSING_STREAK[$app]=0; CHECKPOINT_STREAK[$app]=0
     elif [ -n "$CP" ] && ! collector_alive "$app"; then
       MISSING_STREAK[$app]=0
       CHECKPOINT_STREAK[$app]=$(( ${CHECKPOINT_STREAK[$app]:-0} + 1 ))
-      # Recorded for the board (#65/30). A HUMAN must clear it in that tab; never relaunch into a checkpointed account.
+      # Recorded with login_record. A HUMAN must clear it in that tab; never relaunch into a checkpointed account.
       login_record "$app" fail "account checkpoint: the ${app} tab is on ${CP:0:150} (x${CHECKPOINT_STREAK[$app]}); collection is down until a human clears it"
-      say "note: ${app} account checkpoint (x${CHECKPOINT_STREAK[$app]}) — recorded with board login-check, waiting on a human"
+      say "note: ${app} account checkpoint (x${CHECKPOINT_STREAK[$app]}) — recorded (login_record), waiting on a human"
     elif wall_cooling "${MARK%=}"; then
       # The ENGINE closed this app's tabs on a bot wall and is backing off (bot_wall_cooldown:<marker>);
       # its watchdog relaunches at retry time. Absence during the back-off is designed, not an outage.
@@ -224,9 +224,9 @@ while true; do
     fi
   done
 
-  # LOGGED-OUT CHECK FOR THE SIGNED-IN APPS WITHOUT A WORKER-HASH CHECK ABOVE (#65, 12-15). FB and IG have their own
+  # LOGGED-OUT CHECK FOR THE SIGNED-IN APPS WITHOUT A WORKER-HASH CHECK ABOVE (12-15). FB and IG have their own
   # logout check in checkpoint_url; x, linkedin and youtube collect from a signed-in session too, but a dropped session
-  # alerted nobody (the board's 12-15 inspection after FB's 01:46Z logout). Same presence-only test (the cookie value
+  # alerted nobody (seen after a 01:46Z Facebook logout, 12-15). Same presence-only test (the cookie value
   # is never read), only for apps that are enabled and not paused (their autocollect key = '0'). One line per app:
   # slug, cookie domain, session cookie name, autocollect key (the manifest's autocollectKey: linkedin's is li_autocollect,
   # so '<slug>_autocollect' missed it and a data-only linkedin with no session alerted every cycle).
@@ -240,7 +240,7 @@ while true; do
     if [ "$(node "$DIR/tools/cdp-has-cookie.mjs" "$cdom" "$ccook" 2>/dev/null </dev/null)" = no ]; then
       CHECKPOINT_STREAK[$app]=$(( ${CHECKPOINT_STREAK[$app]:-0} + 1 ))
       login_record "$app" fail "no ${cdom} ${ccook} cookie (x${CHECKPOINT_STREAK[$app]}): ${app} collection runs without its account until a human logs in in the collector's browser"
-      say "note: ${app} logged out (x${CHECKPOINT_STREAK[$app]}) — recorded with board login-check, waiting on a human"
+      say "note: ${app} logged out (x${CHECKPOINT_STREAK[$app]}) — recorded (login_record), waiting on a human"
     else
       CHECKPOINT_STREAK[$app]=0
       login_record "$app" ok "session cookie present while collecting"
