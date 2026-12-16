@@ -148,7 +148,12 @@ async function counts(from, to) {
 async function login() {
   const secret = envVal('DATAFLOW_PUSH_SECRET');
   if (!secret) throw new Error('DATAFLOW_PUSH_SECRET missing in .env');
-  const r = await fetch(API + '/rpc/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ consumer: CONSUMER, secret }) });
+  // Retried like the push: after minutes of counting, the first request can hit a connection the server already closed.
+  let r = null;
+  for (let a = 1; a <= 3; a++) {
+    try { r = await fetch(API + '/rpc/login', { method: 'POST', headers: { 'Content-Type': 'application/json', Connection: 'close' }, body: JSON.stringify({ consumer: CONSUMER, secret }) }); break; }
+    catch (e) { if (a === 3) throw e; log(`login try ${a} failed (${String(e.cause?.message || e.message).slice(0, 80)}), retrying`); await new Promise((res) => setTimeout(res, 5000 * a)); }
+  }
   if (!r.ok) throw new Error(`login ${r.status}: ${(await r.text()).slice(0, 200)}`);
   return (await r.json()).token;
 }
