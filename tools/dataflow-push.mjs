@@ -12,6 +12,8 @@
 // Usage: node tools/dataflow-push.mjs [--hours 3] [--backfill-days N] [--dry-run]
 //   .env (mode 600): DATAFLOW_API, DATAFLOW_CONSUMER (this host's login name), DATAFLOW_PUSH_SECRET (never printed).
 //   Loop mode (the tmux worker): --loop (every hour at :07).
+//   Metrics (doc §5): new posts / listings / tweets / products = 'items' (extra.kind says which); reactions, comments and
+//   likers keep their own metric.
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 
@@ -29,48 +31,48 @@ const log = (s) => console.log(`${new Date().toISOString().slice(0, 19)}Z ${s}`)
 // What this instance collects. idx = the table's seen_at index (bounded range scan); a table without one is bounded by a
 // rowid window from its end instead (rows are appended in time order).
 const SOURCES = [
-  { table: 'fb_group_posts_snapshot', platform: 'facebook', metric: 'posts', source_kind: 'group', idx: null },
-  { table: 'fb_profile_timeline_posts_snapshot', platform: 'facebook', metric: 'posts', source_kind: 'page', idx: 'fb_profile_timeline_posts_snapshot_seenat_idx' },
+  { table: 'fb_group_posts_snapshot', platform: 'facebook', metric: 'items', kind: 'posts', source_kind: 'group', idx: null },
+  { table: 'fb_profile_timeline_posts_snapshot', platform: 'facebook', metric: 'items', kind: 'posts', source_kind: 'page', idx: 'fb_profile_timeline_posts_snapshot_seenat_idx' },
   { table: 'fb_reactions_snapshot', platform: 'facebook', metric: 'reactions', idx: 'fb_reactions_snapshot_seenat_idx' },
   { table: 'fb_comments_snapshot', platform: 'facebook', metric: 'comments', idx: 'fb_comments_snapshot_seenat_idx' },
-  { table: 'fb_marketplace_listings_snapshot', platform: 'facebook', metric: 'listings', source_kind: 'marketplace', idx: 'fb_marketplace_listings_snapshot_seen_at_idx' },
-  { table: 'x_tweets_snapshot', platform: 'twitter', metric: 'tweets', idx: 'x_tweets_snapshot_seen_idx' },
-  { table: 'ig_profile_posts_snapshot', platform: 'instagram', metric: 'posts', idx: 'ig_profile_posts_snapshot_seen_idx' },
+  { table: 'fb_marketplace_listings_snapshot', platform: 'facebook', metric: 'items', kind: 'listings', source_kind: 'marketplace', idx: 'fb_marketplace_listings_snapshot_seen_at_idx' },
+  { table: 'x_tweets_snapshot', platform: 'twitter', metric: 'items', kind: 'tweets', idx: 'x_tweets_snapshot_seen_idx' },
+  { table: 'ig_profile_posts_snapshot', platform: 'instagram', metric: 'items', kind: 'posts', idx: 'ig_profile_posts_snapshot_seen_idx' },
   { table: 'ig_post_likers_snapshot', platform: 'instagram', metric: 'likers', idx: 'ig_post_likers_snapshot_seen_idx' },
-  { table: 'ksp_products_snapshot', platform: 'web', metric: 'products', source_kind: 'site', source_id: 'ksp', idx: null },
+  { table: 'ksp_products_snapshot', platform: 'web', metric: 'items', kind: 'products', source_kind: 'site', source_id: 'ksp', idx: null },
   // The other host's sources (#1020/6): yad2 listings per category, deal sites, venue show pages, shop catalogs. A table
   // absent on a host is skipped, so one list serves both instances.
-  { table: 'ivory_products_snapshot', platform: 'web', metric: 'products', source_kind: 'site', source_id: 'ivory', idx: null },
-  { table: 'bug_products_snapshot', platform: 'web', metric: 'products', source_kind: 'site', source_id: 'bug', idx: null },
-  { table: 'yad2_market_computer_components_results_all_snapshot', platform: 'yad2', metric: 'listings', source_kind: 'category', source_id: 'market-computer-components', idx: 'yad2_market_computer_components_results_all_snapshot_seen_at_idx' },
-  { table: 'yad2_market_riding_tool_results_all_snapshot', platform: 'yad2', metric: 'listings', source_kind: 'category', source_id: 'market-riding-tool', idx: 'yad2_market_riding_tool_results_all_snapshot_seen_at_idx' },
-  { table: 'yad2_realestate_recommendations_listings_all_snapshot', platform: 'yad2', metric: 'listings', source_kind: 'category', source_id: 'realestate-recommendations', idx: 'yad2_realestate_recommendations_listings_all_snapshot_seen_at_idx' },
-  { table: 'yad2_realestate_results_all_snapshot', platform: 'yad2', metric: 'listings', source_kind: 'category', source_id: 'realestate', idx: 'yad2_realestate_results_all_snapshot_seen_at_idx' },
-  { table: 'yad2_vehicles_cars_items_all_snapshot', platform: 'yad2', metric: 'listings', source_kind: 'category', source_id: 'vehicles-cars-items', idx: 'yad2_vehicles_cars_items_all_snapshot_seen_at_idx' },
-  { table: 'yad2_vehicles_cars_results_all_snapshot', platform: 'yad2', metric: 'listings', source_kind: 'category', source_id: 'vehicles-cars', idx: 'yad2_vehicles_cars_results_all_snapshot_seen_at_idx' },
-  { table: 'yad2_vehicles_motorcycles_results_all_snapshot', platform: 'yad2', metric: 'listings', source_kind: 'category', source_id: 'vehicles-motorcycles', idx: 'yad2_vehicles_motorcycles_results_all_snapshot_seen_at_idx' },
-  { table: 'yad2_vehicles_scooters_results_all_snapshot', platform: 'yad2', metric: 'listings', source_kind: 'category', source_id: 'vehicles-scooters', idx: 'yad2_vehicles_scooters_results_all_snapshot_seen_at_idx' },
-  { table: 'daka90_deals_snapshot', platform: 'web', metric: 'deals', source_kind: 'site', source_id: 'daka90', idx: null },
-  { table: 'hulyo_deals_snapshot', platform: 'web', metric: 'deals', source_kind: 'site', source_id: 'hulyo', idx: 'hulyo_deals_snapshot_seen_at_idx' },
-  { table: 'lastminute_deals_snapshot', platform: 'web', metric: 'deals', source_kind: 'site', source_id: 'lastminute', idx: 'lastminute_deals_snapshot_seen_at_idx' },
-  { table: 'anumuseum_shows_snapshot', platform: 'web', metric: 'shows', source_kind: 'site', source_id: 'anumuseum', idx: null },
-  { table: 'bar_giyora_shows_snapshot', platform: 'web', metric: 'shows', source_kind: 'site', source_id: 'bar-giyora', idx: null },
-  { table: 'barby_shows_snapshot', platform: 'web', metric: 'shows', source_kind: 'site', source_id: 'barby', idx: null },
-  { table: 'cameri_shows_snapshot', platform: 'web', metric: 'shows', source_kind: 'site', source_id: 'cameri', idx: null },
-  { table: 'duplexclub_shows_snapshot', platform: 'web', metric: 'shows', source_kind: 'site', source_id: 'duplexclub', idx: null },
-  { table: 'gagarin_shows_snapshot', platform: 'web', metric: 'shows', source_kind: 'site', source_id: 'gagarin', idx: null },
-  { table: 'gesher_shows_snapshot', platform: 'web', metric: 'shows', source_kind: 'site', source_id: 'gesher', idx: null },
-  { table: 'habima_shows_snapshot', platform: 'web', metric: 'shows', source_kind: 'site', source_id: 'habima', idx: null },
-  { table: 'hameretz2_shows_snapshot', platform: 'web', metric: 'shows', source_kind: 'site', source_id: 'hameretz2', idx: null },
-  { table: 'hatarbut_shows_snapshot', platform: 'web', metric: 'shows', source_kind: 'site', source_id: 'hatarbut', idx: null },
-  { table: 'lessin_shows_snapshot', platform: 'web', metric: 'shows', source_kind: 'site', source_id: 'lessin', idx: null },
-  { table: 'levontin7_shows_snapshot', platform: 'web', metric: 'shows', source_kind: 'site', source_id: 'levontin7', idx: null },
-  { table: 'mishkan7_shows_snapshot', platform: 'web', metric: 'shows', source_kind: 'site', source_id: 'mishkan7', idx: null },
-  { table: 'mishkan_ashdod_shows_snapshot', platform: 'web', metric: 'shows', source_kind: 'site', source_id: 'mishkan-ashdod', idx: null },
-  { table: 'radical_shows_snapshot', platform: 'web', metric: 'shows', source_kind: 'site', source_id: 'radical', idx: null },
-  { table: 'tamuseum_shows_snapshot', platform: 'web', metric: 'shows', source_kind: 'site', source_id: 'tamuseum', idx: null },
-  { table: 'tmu_na_shows_snapshot', platform: 'web', metric: 'shows', source_kind: 'site', source_id: 'tmu-na', idx: null },
-  { table: 'tzavta_shows_snapshot', platform: 'web', metric: 'shows', source_kind: 'site', source_id: 'tzavta', idx: null },
+  { table: 'ivory_products_snapshot', platform: 'web', metric: 'items', kind: 'products', source_kind: 'site', source_id: 'ivory', idx: null },
+  { table: 'bug_products_snapshot', platform: 'web', metric: 'items', kind: 'products', source_kind: 'site', source_id: 'bug', idx: null },
+  { table: 'yad2_market_computer_components_results_all_snapshot', platform: 'yad2', metric: 'items', kind: 'listings', source_kind: 'category', source_id: 'market-computer-components', idx: 'yad2_market_computer_components_results_all_snapshot_seen_at_idx' },
+  { table: 'yad2_market_riding_tool_results_all_snapshot', platform: 'yad2', metric: 'items', kind: 'listings', source_kind: 'category', source_id: 'market-riding-tool', idx: 'yad2_market_riding_tool_results_all_snapshot_seen_at_idx' },
+  { table: 'yad2_realestate_recommendations_listings_all_snapshot', platform: 'yad2', metric: 'items', kind: 'listings', source_kind: 'category', source_id: 'realestate-recommendations', idx: 'yad2_realestate_recommendations_listings_all_snapshot_seen_at_idx' },
+  { table: 'yad2_realestate_results_all_snapshot', platform: 'yad2', metric: 'items', kind: 'listings', source_kind: 'category', source_id: 'realestate', idx: 'yad2_realestate_results_all_snapshot_seen_at_idx' },
+  { table: 'yad2_vehicles_cars_items_all_snapshot', platform: 'yad2', metric: 'items', kind: 'listings', source_kind: 'category', source_id: 'vehicles-cars-items', idx: 'yad2_vehicles_cars_items_all_snapshot_seen_at_idx' },
+  { table: 'yad2_vehicles_cars_results_all_snapshot', platform: 'yad2', metric: 'items', kind: 'listings', source_kind: 'category', source_id: 'vehicles-cars', idx: 'yad2_vehicles_cars_results_all_snapshot_seen_at_idx' },
+  { table: 'yad2_vehicles_motorcycles_results_all_snapshot', platform: 'yad2', metric: 'items', kind: 'listings', source_kind: 'category', source_id: 'vehicles-motorcycles', idx: 'yad2_vehicles_motorcycles_results_all_snapshot_seen_at_idx' },
+  { table: 'yad2_vehicles_scooters_results_all_snapshot', platform: 'yad2', metric: 'items', kind: 'listings', source_kind: 'category', source_id: 'vehicles-scooters', idx: 'yad2_vehicles_scooters_results_all_snapshot_seen_at_idx' },
+  { table: 'daka90_deals_snapshot', platform: 'web', metric: 'items', kind: 'deals', source_kind: 'site', source_id: 'daka90', idx: null },
+  { table: 'hulyo_deals_snapshot', platform: 'web', metric: 'items', kind: 'deals', source_kind: 'site', source_id: 'hulyo', idx: 'hulyo_deals_snapshot_seen_at_idx' },
+  { table: 'lastminute_deals_snapshot', platform: 'web', metric: 'items', kind: 'deals', source_kind: 'site', source_id: 'lastminute', idx: 'lastminute_deals_snapshot_seen_at_idx' },
+  { table: 'anumuseum_shows_snapshot', platform: 'web', metric: 'items', kind: 'shows', source_kind: 'site', source_id: 'anumuseum', idx: null },
+  { table: 'bar_giyora_shows_snapshot', platform: 'web', metric: 'items', kind: 'shows', source_kind: 'site', source_id: 'bar-giyora', idx: null },
+  { table: 'barby_shows_snapshot', platform: 'web', metric: 'items', kind: 'shows', source_kind: 'site', source_id: 'barby', idx: null },
+  { table: 'cameri_shows_snapshot', platform: 'web', metric: 'items', kind: 'shows', source_kind: 'site', source_id: 'cameri', idx: null },
+  { table: 'duplexclub_shows_snapshot', platform: 'web', metric: 'items', kind: 'shows', source_kind: 'site', source_id: 'duplexclub', idx: null },
+  { table: 'gagarin_shows_snapshot', platform: 'web', metric: 'items', kind: 'shows', source_kind: 'site', source_id: 'gagarin', idx: null },
+  { table: 'gesher_shows_snapshot', platform: 'web', metric: 'items', kind: 'shows', source_kind: 'site', source_id: 'gesher', idx: null },
+  { table: 'habima_shows_snapshot', platform: 'web', metric: 'items', kind: 'shows', source_kind: 'site', source_id: 'habima', idx: null },
+  { table: 'hameretz2_shows_snapshot', platform: 'web', metric: 'items', kind: 'shows', source_kind: 'site', source_id: 'hameretz2', idx: null },
+  { table: 'hatarbut_shows_snapshot', platform: 'web', metric: 'items', kind: 'shows', source_kind: 'site', source_id: 'hatarbut', idx: null },
+  { table: 'lessin_shows_snapshot', platform: 'web', metric: 'items', kind: 'shows', source_kind: 'site', source_id: 'lessin', idx: null },
+  { table: 'levontin7_shows_snapshot', platform: 'web', metric: 'items', kind: 'shows', source_kind: 'site', source_id: 'levontin7', idx: null },
+  { table: 'mishkan7_shows_snapshot', platform: 'web', metric: 'items', kind: 'shows', source_kind: 'site', source_id: 'mishkan7', idx: null },
+  { table: 'mishkan_ashdod_shows_snapshot', platform: 'web', metric: 'items', kind: 'shows', source_kind: 'site', source_id: 'mishkan-ashdod', idx: null },
+  { table: 'radical_shows_snapshot', platform: 'web', metric: 'items', kind: 'shows', source_kind: 'site', source_id: 'radical', idx: null },
+  { table: 'tamuseum_shows_snapshot', platform: 'web', metric: 'items', kind: 'shows', source_kind: 'site', source_id: 'tamuseum', idx: null },
+  { table: 'tmu_na_shows_snapshot', platform: 'web', metric: 'items', kind: 'shows', source_kind: 'site', source_id: 'tmu-na', idx: null },
+  { table: 'tzavta_shows_snapshot', platform: 'web', metric: 'items', kind: 'shows', source_kind: 'site', source_id: 'tzavta', idx: null },
 ];
 
 function q(sql) {
@@ -103,7 +105,7 @@ async function counts(from, to) {
     for (const h of hours) {
       rows.push({ bucket: h, stage: 'collected', metric: s.metric, count: by.get(h) || 0, platform: s.platform,
         ...(s.source_kind ? { source_kind: s.source_kind } : {}), ...(s.source_id ? { source_id: s.source_id } : {}),
-        extra: { table: s.table } });
+        extra: { table: s.table, ...(s.kind ? { kind: s.kind } : {}) } });
     }
   }
   return rows;
@@ -139,6 +141,13 @@ async function runOnce() {
   const back = has('--backfill-days') ? Number(arg('--backfill-days', '1')) * 24 : Number(arg('--hours', '3'));
   const from = new Date(to.getTime() - back * 3600e3);
   const rows = await counts(from, to);
+  // --zero-old-metrics (once, 12-16): the first backfill used metrics posts/listings/tweets/products; dataflow asked for
+  // them as metric 'items' (doc §5). Zero rows for the old names over the same hours replace those slices with nothing.
+  if (has('--zero-old-metrics')) {
+    const hours = [...new Set(rows.map((r) => r.bucket))];
+    for (const h of hours) for (const [metric, platform] of [['posts', 'facebook'], ['posts', 'instagram'], ['listings', 'facebook'], ['tweets', 'twitter'], ['products', 'web'], ['listings', 'yad2'], ['deals', 'web'], ['shows', 'web']])
+      rows.push({ bucket: h, stage: 'collected', metric, count: 0, platform });
+  }
   const sum = rows.reduce((a, r) => a + r.count, 0);
   log(`${rows.length} facts for ${iso(from)}..${iso(to)} (${sum} items)`);
   if (has('--dry-run')) { console.log(JSON.stringify(rows.filter((r) => r.count).slice(0, 12), null, 1)); return; }
