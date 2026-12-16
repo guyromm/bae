@@ -99,6 +99,27 @@
   const NAV_ICONS_KEY = 'nav_icons_v1';
   let appMeta = $state((() => { try { return JSON.parse(localStorage.getItem(NAV_ICONS_KEY) || '{}') || {}; } catch { return {}; } })());
   let appMenuOpen = $state(false);
+  // Type-to-filter in the picker (the maintainer 12-16: "make app selection in nav work with autocomplete"): matches the
+  // display name or slug anywhere; Enter opens the highlighted match, arrows move, Esc closes.
+  let appQuery = $state('');
+  let appHi = $state(0);
+  const appMatches = $derived.by(() => {
+    const q = appQuery.trim().toLowerCase();
+    const all = [...apps].sort((x, y) => appLabel(x.slug).localeCompare(appLabel(y.slug)));
+    if (!q) return all;
+    const starts = all.filter((a) => appLabel(a.slug).toLowerCase().startsWith(q) || a.slug.startsWith(q));
+    const rest = all.filter((a) => !starts.includes(a) && (appLabel(a.slug).toLowerCase().includes(q) || a.slug.includes(q)));
+    return [...starts, ...rest];
+  });
+  function openAppMenu() { appMenuOpen = !appMenuOpen; appQuery = ''; appHi = 0; }
+  function appPick(slug) { appMenuOpen = false; appQuery = ''; pickScope(slug); }
+  function appKey(e) {
+    if (e.key === 'Escape') { appMenuOpen = false; return; }
+    if (e.key === 'ArrowDown') { appHi = Math.min(appHi + 1, appMatches.length - 1); e.preventDefault(); }
+    else if (e.key === 'ArrowUp') { appHi = Math.max(appHi - 1, 0); e.preventDefault(); }
+    else if (e.key === 'Enter' && appMatches[appHi]) { appPick(appMatches[appHi].slug); e.preventDefault(); }
+  }
+  const focusOnMount = (el) => { setTimeout(() => el.focus(), 0); };
   const appLabel = (slug) => appMeta[slug]?.name || slug;
   async function loadAppMeta() {
     try {
@@ -527,14 +548,16 @@
       {:else}
         {@const cur = active?.kind === 'tab' && active.scope !== 'engine' ? active.scope : ''}
         <div class="app-picker">
-          <button class="tab app" class:active={!!cur} onclick={() => (appMenuOpen = !appMenuOpen)} title="Choose an app ({apps.length} enabled)">
+          <button class="tab app" class:active={!!cur} onclick={openAppMenu} title="Choose an app ({apps.length} enabled)">
             {#if cur && appMeta[cur]?.icon}<img class="app-ico" src={appMeta[cur].icon} alt="" />{/if}{cur ? appLabel(cur) : `Apps (${apps.length})`} ▾
           </button>
           {#if appMenuOpen}
             <div class="app-menu-backdrop" role="presentation" onclick={() => (appMenuOpen = false)}></div>
             <div class="app-menu" role="menu">
-              {#each [...apps].sort((x, y) => appLabel(x.slug).localeCompare(appLabel(y.slug))) as a (a.slug)}
-                <button class="app-item" class:on={cur === a.slug} role="menuitem" onclick={() => { appMenuOpen = false; pickScope(a.slug); }}>
+              <input class="app-search" placeholder="Type to find an app…" bind:value={appQuery} oninput={() => (appHi = 0)} onkeydown={appKey} use:focusOnMount />
+              {#if !appMatches.length}<span class="app-none">No app matches “{appQuery}”</span>{/if}
+              {#each appMatches as a, i (a.slug)}
+                <button class="app-item" class:on={cur === a.slug} class:hi={i === appHi && appQuery} role="menuitem" onmouseenter={() => (appHi = i)} onclick={() => appPick(a.slug)}>
                   {#if appMeta[a.slug]?.icon}<img class="app-ico" src={appMeta[a.slug].icon} alt="" />{:else}<span class="app-ico app-ico-blank">{appLabel(a.slug).slice(0, 1)}</span>{/if}
                   <span>{appLabel(a.slug)}</span>
                 </button>
@@ -669,6 +692,11 @@
     padding: 6px 8px; border-radius: 5px; cursor: pointer; font-size: 13px; text-align: left; white-space: nowrap; }
   .app-item:hover { background: #313244; }
   .app-item.on { background: #89b4fa; color: #1e1e2e; font-weight: 600; }
+  .app-item.hi { outline: 2px solid #89b4fa; outline-offset: -2px; }
+  .app-search { grid-column: 1 / -1; margin: 2px 2px 6px; padding: 7px 10px; border-radius: 6px; border: 1px solid #45475a;
+    background: #11111b; color: #cdd6f4; font-size: 14px; outline: none; }
+  .app-search:focus { border-color: #89b4fa; }
+  .app-none { grid-column: 1 / -1; color: #a6adc8; font-size: 12px; padding: 4px 8px; }
   /* #1002: the screen tabs in a box tinted like the chosen scope's tab, headed with its name */
   .kinds { display: flex; align-items: center; gap: 2px; padding: 2px 4px 2px 8px; border-radius: 7px;
     border: 1px solid #45475a; }
