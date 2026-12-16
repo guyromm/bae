@@ -112,6 +112,18 @@
   const gShown = $derived(gallery.filter((g) => !gCat || gCategory(g) === gCat)
     .sort((a, b) => (b.enabled - a.enabled) || gName(a).localeCompare(gName(b))));
   function gSetCat(c) { gCat = gCat === c ? '' : c; setHashParam('gcat', gCat); }
+  // Install an offered app from the first peer that offers it (same path as the Remote table's Clone, keeping the
+  // repo identity and the app's own name). It lands disabled; the card then shows its logo and an Enable button.
+  async function gInstall(g) {
+    busy = 'g:' + g.slug; error = '';
+    try {
+      let r = null;
+      for (const pid of g.peerIds || []) { r = await cloneScraper(pid, g.slug, g.slug, false); if (!r?.error) break; }
+      if (!r) throw new Error('no peer offers ' + g.slug + ' right now');
+      if (r.error) throw new Error(r.error);
+      await refresh(); await loadGallery();
+    } catch (e) { error = e.message; } finally { busy = ''; }
+  }
   function gToggleOpen(slug) { gOpen = gOpen === slug ? '' : slug; setHashParam('gapp', gOpen); }
   function gTileColor(slug) { let h = 0; for (const ch of slug) h = (h * 31 + ch.charCodeAt(0)) % 360; return `hsl(${h} 55% 45%)`; }
 
@@ -570,25 +582,33 @@
   <!-- 0. GALLERY (#37/10) -->
   {#if gallery.length}
   <section class="gallery">
-    <h3>Apps on this install <span class="sub">{gallery.filter((g) => g.enabled).length} of {gallery.length} enabled</span></h3>
+    <h3>Apps <span class="sub">{gallery.filter((g) => g.enabled).length} enabled of {gallery.filter((g) => !g.offered).length} on this install{#if gallery.some((g) => g.offered)}, {gallery.filter((g) => g.offered).length} more offered by peers{/if}</span></h3>
     <div class="g-cats">
       <button class:on={!gCat} onclick={() => gSetCat('')}>All</button>
       {#each gCategories as c (c)}<button class:on={gCat === c} onclick={() => gSetCat(c)}>{c}</button>{/each}
     </div>
     <div class="g-grid">
       {#each gShown as g (g.slug)}
-        <div class="g-card" class:on={g.enabled} class:open={gOpen === g.slug}>
+        <div class="g-card" class:on={g.enabled} class:open={gOpen === g.slug} class:offered={g.offered}>
           <button class="g-head" onclick={() => gToggleOpen(g.slug)} title="Details">
             {#if g.icon}<img class="g-icon" src={g.icon} alt="" />
             {:else}<span class="g-icon g-tile" style="background:{gTileColor(g.slug)}">{gName(g).slice(0, 1)}</span>{/if}
             <span class="g-text"><span class="g-name">{gName(g)}</span><span class="g-cat">{gCategory(g)}</span></span>
           </button>
-          <p class="g-tag">{g.gallery?.tagline || g.description}</p>
-          {#if gOpen === g.slug}<p class="g-desc">{g.gallery?.description || g.description}</p>{/if}
-          <div class="g-act">
-            <span class="dot" class:on={g.enabled}></span><span class="g-state">{g.enabled ? 'enabled' : 'off'}</span>
-            <button disabled={busy === g.slug} onclick={async () => { await doEnable(g.slug, !g.enabled); await loadGallery(); }}>{g.enabled ? 'Disable' : 'Enable'}</button>
-          </div>
+          {#if g.offered}
+            <p class="g-tag">Offered by {g.peers} peer{g.peers === 1 ? '' : 's'}, not on this install yet. Its logo and description arrive with it.</p>
+            <div class="g-act">
+              <span class="g-state">not installed</span>
+              <button disabled={busy === 'g:' + g.slug} onclick={() => gInstall(g)} title="Copy this app from a peer. It arrives switched off; enable it here when you want it to collect.">Get</button>
+            </div>
+          {:else}
+            <p class="g-tag">{g.gallery?.tagline || g.description}</p>
+            {#if gOpen === g.slug}<p class="g-desc">{g.gallery?.description || g.description}</p>{/if}
+            <div class="g-act">
+              <span class="dot" class:on={g.enabled}></span><span class="g-state">{g.enabled ? 'enabled' : 'off'}{#if g.peers} · offered by {g.peers} peer{g.peers === 1 ? '' : 's'}{/if}</span>
+              <button disabled={busy === g.slug} onclick={async () => { await doEnable(g.slug, !g.enabled); await loadGallery(); }}>{g.enabled ? 'Disable' : 'Enable'}</button>
+            </div>
+          {/if}
         </div>
       {/each}
     </div>
@@ -861,6 +881,7 @@
   .g-card { border: 1px solid #dadce0; border-radius: 10px; padding: 10px; background: #fff; display: flex; flex-direction: column; gap: 6px; }
   .g-card.on { border-color: #89b4fa; box-shadow: 0 0 0 1px #89b4fa inset; }
   .g-card.open { grid-column: span 2; }
+  .g-card.offered { border-style: dashed; background: #fafafa; }
   .g-head { display: flex; align-items: center; gap: 10px; background: none; border: none; padding: 0; text-align: left; cursor: pointer; }
   .g-icon { width: 44px; height: 44px; border-radius: 10px; object-fit: contain; flex: none; }
   .g-tile { display: inline-flex; align-items: center; justify-content: center; color: #fff; font-weight: 700; font-size: 20px; }
