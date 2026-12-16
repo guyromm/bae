@@ -1411,18 +1411,19 @@ self.onmessage = async (e) => {
           out.push(item);
         }
         // OFFERED BY PEERS (#37/10 phase 2, the maintainer's scope 12-15: "installed + offered by peers"). Every app a
-        // peer advertised in the last 30 days, with how many peers offer it; one that is not on this install yet comes
+        // peer advertised in the last 30 days, with how many peers offer it (counted by display name: a peer's id rotates, so ids
+        // overcount, 271 ids for one peer on 12-16); one that is not on this install yet comes
         // back as offered:true (its peers' ids so the page can install it from one). Auto-install usually imports an
         // offered app within minutes, and its full card (logo, text) then comes from the imported tree above.
         try {
           const have = new Set(out.map((a) => a.slug));
-          const offered = (await db.query(`SELECT slug, COUNT(DISTINCT peer_id) AS peers, group_concat(DISTINCT peer_id) AS peer_ids FROM p2p_peer_scrapers WHERE slug <> 'engine' AND last_seen > datetime('now', '-30 days') GROUP BY slug ORDER BY slug`)).rows;
+          const offered = (await db.query(`SELECT slug, COUNT(DISTINCT COALESCE(display_name, peer_id)) AS peers, (SELECT group_concat(peer_id) FROM (SELECT peer_id FROM p2p_peer_scrapers q WHERE q.slug = p.slug ORDER BY last_seen DESC LIMIT 5)) AS peer_ids FROM p2p_peer_scrapers p WHERE slug <> 'engine' AND last_seen > datetime('now', '-30 days') GROUP BY slug ORDER BY slug`)).rows;
           for (const o of offered) {
             const n = Number(o.peers) || 0;
             const mine = out.find((a) => a.slug === o.slug);
             if (mine) { mine.peers = n; continue; }
             if (have.has(o.slug)) continue;
-            out.push({ slug: o.slug, offered: true, peers: n, peerIds: String(o.peer_ids || '').split(',').filter(Boolean).slice(0, 5), enabled: false, userDisabled: false, name: o.slug, description: '', gallery: null, icon: null });
+            out.push({ slug: o.slug, offered: true, peers: n, peerIds: String(o.peer_ids || '').split(',').filter(Boolean), enabled: false, userDisabled: false, name: o.slug, description: '', gallery: null, icon: null });
           }
         } catch (e) { /* peer table missing on a fresh install: the installed list stands */ }
         result = { apps: out };
