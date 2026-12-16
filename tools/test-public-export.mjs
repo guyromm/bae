@@ -50,7 +50,9 @@ t('rebaseline epoch', rh.epoch, 1);
 t('rebaseline one entry', rh.entries.length + ':' + rh.entries[0].id + ':' + rh.entries[0].name, '1:0:baseline');
 t('rebaseline spec = last', JSON.stringify(rh.entries[0].spec), JSON.stringify({ tables: { a: { x: 1 } } }));
 t('rebaseline drops old names', rb.text.includes('add_x_for_someone'), false);
-t('rebaseline epoch counts up', JSON.parse(rebaselineHistory(rb.text, 'x').text).epoch, 2);
+t('rebaseline of a bare baseline is unchanged', rebaselineHistory(rb.text, 'x').text, rb.text);
+{ const h1 = JSON.parse(rb.text); h1.entries.push({ id: 1, name: 'later', destructive: false, spec: { tables: { a: { x: 2 } } } });
+  t('rebaseline epoch counts up', JSON.parse(rebaselineHistory(JSON.stringify(h1), 'x').text).epoch, 2); }
 const pl = planRebaseline(['sql/migrations/schema-history.json', 'sql/migrations/0001_a.up.sql', 'sql/migrations/0001_a.down.sql', 'sql/migrations/README.md', 'sql/schema/t.TABLE.sql', 'apps/x/migrations/0001_b.up.sql']);
 t('plan drops only that dir migrations', [...pl.drop].sort().join(','), 'sql/migrations/0001_a.down.sql,sql/migrations/0001_a.up.sql');
 t('plan dirs', pl.dirs.join(','), 'sql/migrations/');
