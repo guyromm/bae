@@ -64,7 +64,7 @@ defer_del() { [ -f "$DEFER" ] && { grep -vx -- "$1" "$DEFER" > "$DEFER.tmp"; mv 
 # Stop a check that passed the cap: the only way is a Chrome restart (see QC_CAP_S). Then wait up to 5 min for the DB.
 restart_chrome() {
   ( source ./tmux.sh >/dev/null 2>&1 && stop chrome >/dev/null 2>&1; start chrome >/dev/null 2>&1 )
-  local i; for i in $(seq 1 30); do sleep 10; q "SELECT 1 AS one" | grep -q '"one": 1' && return 0; done; return 1
+  local i; for i in $(seq 1 30); do sleep 10; qt "SELECT 1 AS one" | grep -q '"one": 1' && return 0; done; return 1
 }
 LOG="$OUT/$(date -u +%Y%m%dT%H%M%SZ).log"
 # Free GB on the filesystem that holds the live DB (the Chrome profile).
@@ -73,13 +73,16 @@ low_disk() { local f; f=$(free_gb); [ -n "$f" ] && [ "$f" -lt "$QC_ABORT_FREE_GB
 # Optional argument: one table name, to check only that table (and its indexes).
 TBL="${1:-}"; [ -n "$TBL" ] && { [[ "$TBL" =~ ^[A-Za-z0-9_]+$ ]] || { echo "bad table name" >&2; exit 2; }; }
 q() { node tools/db.mjs --json "$1" 2>&1; }
+# qt: a bounded read for the polls (12-16: one status read hung 12 min behind a check the relay had dropped, so the
+# cap below it was never reached and the table ran 5 min past its cap). The check itself stays on q, stopped by the cap.
+qt() { timeout "${QC_POLL_S:-90}" node tools/db.mjs --json "$1" 2>&1; }
 newest() { q "SELECT MAX(ts) AS t FROM r WHERE id > (SELECT MAX(id)-50 FROM r)" | sed -n 's/.*"t": "\(.*\)".*/\1/p'; }
 # THE RESULT GOES TO _meta, NOT ONLY TO THE REPLY (#188/1, 11-14). A whole-DB check holds the worker ~45 min, and
 # the relay's 45 s watchdog drops the reply ('worker response lost'): the 11-12 run finished nowhere. So ONE statement
 # runs the check and writes its rows into _meta.db_quick_check; the reply may be lost, the row is not. The run id ties
 # the row to THIS run, so an older result is never mistaken for ours.
 RUN="$(date -u +%Y%m%dT%H%M%SZ)-$$"
-meta() { q "SELECT value FROM _meta WHERE key = 'db_quick_check'" | sed -n 's/.*"value": "\(.*\)".*/\1/p' | sed 's/\\"/"/g'; }
+meta() { qt "SELECT value FROM _meta WHERE key = 'db_quick_check'" | sed -n 's/.*"value": "\(.*\)".*/\1/p' | sed 's/\\"/"/g'; }
 # cap_for TABLE: its QC_TABLE_CAPS entry, else QC_CAP_S. CAP holds the current target's cap (set in check_one).
 cap_for() { local c; c=$(echo ",$QC_TABLE_CAPS," | grep -o ",$1=[0-9]*," | sed "s/.*=//; s/,//"); echo "${c:-$QC_CAP_S}"; }
 CAP="$QC_CAP_S"
