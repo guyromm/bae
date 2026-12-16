@@ -53,13 +53,34 @@ function safeJson(s) { try { return s ? JSON.parse(s) : []; } catch { return [];
 // longer guards against WASM reentrancy crashes (the PGlite problem); it serializes
 // multi-statement transactions (BEGIN..COMMIT in execBatch / migrations / heavy
 // ops) so two transaction blocks can't interleave on the one connection.
-let _dbLock = Promise.resolve();
+// CAPTURE FIRST (#1102 item 1, 12-16): the lock has two waiting lines. Capture writes (messages the offscreen marks
+// `capture`) wait only for the statement batch holding the lock, never behind queued P2P/ingest/dump work: on 12-16 a
+// peer's catalog flood queued DB checks ahead of capture and capture was dead 52 min. Everything else is FIFO as before.
+// release() is idempotent.
+let _dbLocked = false;
+const _dbWaitCapture = [], _dbWaitOther = [];
+let _dbCaptureGrants = 0;   // capture grants in a row while others wait (bounded, so a capture storm cannot starve all)
+const DB_CAPTURE_BURST = 16;
 
-function acquireDbLock() {
-  let release;
-  const prev = _dbLock;
-  _dbLock = new Promise(r => { release = r; });
-  return prev.then(() => release);
+function acquireDbLock(capture = false) {
+  return new Promise((resolve) => {
+    const grant = () => {
+      _dbLocked = true;
+      let done = false;
+      resolve(() => {
+        if (done) return;
+        done = true;
+        _dbLocked = false;
+        let next = null;
+        if (_dbWaitCapture.length && (_dbCaptureGrants < DB_CAPTURE_BURST || !_dbWaitOther.length)) { _dbCaptureGrants++; next = _dbWaitCapture.shift(); }
+        else if (_dbWaitOther.length) { _dbCaptureGrants = 0; next = _dbWaitOther.shift(); }
+        else if (_dbWaitCapture.length) { next = _dbWaitCapture.shift(); }
+        if (next) next();
+      });
+    };
+    if (!_dbLocked) grant();
+    else (capture ? _dbWaitCapture : _dbWaitOther).push(grant);
+  });
 }
 
 // ---- Single-flight guards for heavy ops ----
@@ -1077,7 +1098,7 @@ self.onmessage = async (e) => {
     return;
   }
 
-  let release = await acquireDbLock();
+  let release = await acquireDbLock(payload.capture === true);
   // yieldLock is called by heavy ops (snap:ingest/dump) BETWEEN autocommit batches. It must
   // RELEASE the DB mutex and re-acquire it at the back of the queue, so a queued db:query
   // (e.g. the dashboard's SELECT 1, a health check, a capture insert) can run in the gap.

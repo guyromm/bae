@@ -40,7 +40,13 @@ let nextId = 1;
 // one. This prevents slow INSERT operations from starving fast SELECT queries.
 
 const hiQueue = []; // priority: queries, status, logs
-const loQueue = []; // low priority: exec (capture inserts)
+const loQueue = []; // low priority: other exec work
+// CAPTURE FIRST (#1102 item 1, 12-16): capture inserts have their OWN lane, drained before everything else. They used to
+// sit in loQueue behind every db:query, and on 12-16 a peer's catalog flood (DB checks per catalog, all db:query) kept
+// hiQueue full: capture writes timed out and capture was dead 52 min. Bounded bursts so health checks still get through.
+const capQueue = [];
+let _capInARow = 0;
+const CAP_BURST = 16;
 let workerBusy = false;
 
 // DETACHED OPS (2026-10-09). snap:dump / snap:ingest / snap:ingest-batch run for MINUTES as ONE message,
@@ -74,7 +80,9 @@ function enqueue(msg, meta) {
                       // log: is buffered in-memory worker-side and answers instantly; queueing it
                       // behind a multi-minute ingest would strand the caller's response.
                       || msg.type.startsWith('log:'));
-  if (isHighPriority) {
+  if (meta?.capture) {
+    capQueue.push({ msg, meta });
+  } else if (isHighPriority) {
     hiQueue.push({ msg, meta });
   } else {
     loQueue.push({ msg, meta });
@@ -86,7 +94,12 @@ function drain() {
   if (workerBusy) return;
 
   let next;
-  while ((next = hiQueue.shift() || loQueue.shift())) {
+  const takeNext = () => {
+    if (capQueue.length && (_capInARow < CAP_BURST || (!hiQueue.length && !loQueue.length))) { _capInARow++; return capQueue.shift(); }
+    _capInARow = 0;
+    return hiQueue.shift() || loQueue.shift() || capQueue.shift();
+  };
+  while ((next = takeNext())) {
     // If the caller already gave up (timeout fired while waiting in queue), skip.
     if (!next.meta.aborted) break;
     next = null;
@@ -107,6 +120,7 @@ function drain() {
   _lastDispatchAt = Date.now();
   _lastDispatchId = id;
   const msg = { id, ...next.msg };
+  if (next.meta.capture) msg.capture = true;   // the worker's lock gives it the capture line too
   if (msg.type?.startsWith('snap:seed')) {
     console.log(`[offscreen] dispatching ${msg.type} id=${id} to worker`);
   }
@@ -511,9 +525,9 @@ function connectCapturePort() {
     if (!msg.type.startsWith('db:')) return;
 
     const { _portMsgId, ...rest } = msg;
-    // Capture inserts go into the low-priority queue. Responses are fire-and-forget
+    // Capture inserts go into their own lane, ahead of everything (capQueue). Responses are fire-and-forget
     // so we pass the port but the SW won't be listening for the response.
-    enqueue(rest, { portMsgId: _portMsgId, port });
+    enqueue(rest, { portMsgId: _portMsgId, port, capture: true });
   });
 
   port.onDisconnect.addListener(() => {
