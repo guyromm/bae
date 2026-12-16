@@ -188,12 +188,16 @@ async function runOnce() {
   // A backfill goes ONE DAY AT A TIME (12-16): the first-seen test seeks an index per row, and a week at once on the
   // big tables held the shared DB connection for ~15 s per query. Each day is counted and pushed before the next.
   if (has('--backfill-days') && !has('--dry-run')) {
+    // --totals: also print this run's own sums per platform/metric (for comparing with dataflow's my_totals).
+    const tot = new Map();
     for (let d = new Date(from); d < to; d = new Date(d.getTime() + 86400e3)) {
       const e = new Date(Math.min(d.getTime() + 86400e3, to.getTime()));
       const part = await counts(d, e);
       log(`${part.length} facts for ${iso(d)}..${iso(e)}`);
       await push(part);
+      for (const r of part) { const k = `${r.platform} ${r.metric}`; tot.set(k, (tot.get(k) || 0) + r.count); }
     }
+    if (has('--totals')) for (const [k, n] of [...tot].sort()) log(`total ${iso(from)}..${iso(to)} ${k} ${n}`);
     return;
   }
   const rows = await counts(from, to);
