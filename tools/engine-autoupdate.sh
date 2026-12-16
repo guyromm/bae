@@ -167,9 +167,12 @@ while true; do
     continue
   fi
 
+  # npm ci, not npm install (12-16): install exactly the committed lockfile and never rewrite it. npm install reformatted
+  # package-lock.json under this host's npm version, which left the tree DIRTY after every update, so the NEXT update was
+  # refused ('working tree is DIRTY') and the build could not be published ('built sources differ from HEAD').
   if [ -f package-lock.json ]; then
-    log "npm install…"
-    npm install >>"$LOGFILE" 2>&1 || log "WARN: npm install reported issues (continuing)"
+    log "npm ci…"
+    npm ci --no-audit --no-fund >>"$LOGFILE" 2>&1 || log "WARN: npm ci reported issues (continuing)"
   fi
 
   log "build.sh (stops/starts chrome at same profile)…"
