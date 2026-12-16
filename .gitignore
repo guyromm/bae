@@ -84,3 +84,6 @@ dist-ff/
 # every engine update (12-16).
 .app-wall-alerted
 .backups-tiktok/
+
+# Instance overlay (private repo per instance): code that talks to this instance's central systems (#37/12).
+/overlay/

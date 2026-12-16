@@ -213,9 +213,9 @@ WORKERS[offsite-backup]="bash -c 'bash \"$DIR/tools/offsite-backup.sh\"'"
 WORKERS[r-retire]="bash -c 'bash \"$DIR/tools/r-retire.sh\"'"
 WORKERS[heap-watch]="bash -c 'CfT_PORT=$CfT_PORT INTERVAL=30 bash \"$DIR/tools/heap-watch.sh\"'"
 # Peer app heads not absorbed (divergence/conflict/auto-pull off) → agent merges (2026-10-08).
-# Hourly collected counts to dataflow (#1020/5, doc:dataflow-push): login from .env (DATAFLOW_PUSH_SECRET), re-sends the
-# last 3 hours at :07 every hour; a failure escalates through notify-agent.
-WORKERS[dataflow-push]="bash -c 'CfT_PORT=$CfT_PORT node \"$DIR/tools/dataflow-push.mjs\" --loop'"
+# INSTANCE OVERLAY: workers that talk to this instance's own central systems are never in the public engine; they live in
+# the git-ignored overlay/ (a private repo per instance) and are added here when present.
+[ -f "$DIR/overlay/tmux.local.sh" ] && source "$DIR/overlay/tmux.local.sh"
 WORKERS[app-sync-monitor]="bash -c 'CfT_PORT=$CfT_PORT bash \"$DIR/tools/app-sync-monitor.sh\"'"
 # P2P self-heal (dev instance): trusted peer absent ≥20min → TURN probe/coturn restart, tracker
 # check, Chrome restart; every action reported to the agent via notify-agent.sh (2026-10-08).
