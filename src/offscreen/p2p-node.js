@@ -14,7 +14,8 @@
 import '../shims/node-globals.js';
 import { fingerprint as ikFingerprint, verifyObject as ikVerify } from '../shared/instance-key.js';
 
-import { joinRoom, selfId, getRelaySockets } from 'trystero/nostr';
+import { joinRoom as joinRoomRaw, selfId, getRelaySockets } from 'trystero/nostr';
+import { createBudget } from '../shared/p2p-budget.js';
 import WebTorrent from 'webtorrent';
 import parseTorrent from 'parse-torrent';
 import { zstdReady, zDecompress } from '../shared/zstd-codec.js';
@@ -1074,14 +1075,65 @@ async function signedIdentity(displayName, scrapers) {
   }
 }
 
+// ---- INBOUND BUDGETS PER PEER IDENTITY (#1102 item 2, 12-16) ----
+// Every room this node joins goes through joinRoom below, and every action it makes on a room gets a budget check in
+// front of its handler: a message over budget is dropped before any handler (and so any DB work) runs. Limits and the
+// penalty box are in src/shared/p2p-budget.js. Identity: a verified instance-key fingerprint when the peer sent one, else
+// in a gated room (trust group, zip) the peer's advertised name, else the one shared 'public' identity.
+const _budget = createBudget();
+const _budgetNoted = new Map();      // identity -> last refusal log time (one line a minute per identity)
+setInterval(() => { try { _budget.prune(); } catch {} }, 10 * 60_000);
+function budgetKey(peerId, gated, payload) {
+  const fp = _peerFpVerified.get(peerId);
+  if (fp) return `fp:${fp}`;
+  if (!gated) return 'public';
+  const pn = payload && typeof payload === 'object' && typeof payload.displayName === 'string' ? payload.displayName.slice(0, 64) : null;
+  return `peer:${pn || peerDisplayName(peerId) || peerId.slice(0, 8)}`;
+}
+function budgetedAction(action, room, type, gated) {
+  let handler = null;
+  return {
+    send: (...args) => action.send(...args),
+    get onMessage() { return handler; },
+    set onMessage(fn) {
+      handler = fn;
+      action.onMessage = fn ? (data, context) => {
+        const key = budgetKey(context?.peerId || '', gated, data);
+        const r = _budget.allow(key, room, type);
+        if (!r.ok) {
+          const last = _budgetNoted.get(key) || 0;
+          if (r.newlyPenalised || Date.now() - last > 60_000) {
+            _budgetNoted.set(key, Date.now());
+            persistP2p('warn', `budget: dropped ${type} from ${key} (${String(context?.peerId || '').slice(0, 8)}): ${r.reason}${r.newlyPenalised ? ' (now ignored for a while)' : ''}`);
+          }
+          return;
+        }
+        return fn(data, context);
+      } : null;
+    },
+    get onReceiveProgress() { return action.onReceiveProgress; },
+    set onReceiveProgress(fn) { action.onReceiveProgress = fn; },
+  };
+}
+function joinRoom(cfg, name, opts) {
+  const room = joinRoomRaw(cfg, name, opts);
+  const gated = name !== PUBLIC_CODE_ROOM;
+  const make = room.makeAction.bind(room);
+  room.makeAction = (type, ...rest) => budgetedAction(make(type, ...rest), name, type, gated);
+  return room;
+}
+function p2pBudgetStats() { try { return _budget.stats(); } catch { return []; } }
+
 // Verify a peer's signed status: its key matches the fingerprint the status names, and the signature holds.
 // Returns { fp, verified, build, at } or null when the peer sent none (an older engine).
 const _peerFp = new Map();   // peerId -> fp last seen (log a new or changed identity once)
+const _peerFpVerified = new Map();   // peerId -> fp, only when its signature verified (the budget identity, #1102)
 async function verifyPeerIdentity(peerId, identity) {
   if (!identity || !identity.pub || !identity.status || !identity.sig) return null;
   const fp = await ikFingerprint(identity.pub).catch(() => null);
   const verified = !!fp && identity.status.fp === fp && await ikVerify(identity.pub, identity.status, identity.sig);
   const out = { fp: fp || identity.status.fp || null, verified, build: identity.status.build || null, at: identity.status.at || null };
+  if (verified && fp) _peerFpVerified.set(peerId, fp); else _peerFpVerified.delete(peerId);
   if (_peerFp.get(peerId) !== out.fp) {
     _peerFp.set(peerId, out.fp);
     persistP2p(verified ? 'info' : 'warn', `identity of ${identity.status.name || peerLabel(peerId)} (${peerId.slice(0, 8)}): ${out.fp} ${verified ? 'verified' : 'NOT verified (bad signature or key/fingerprint mismatch)'}`);
