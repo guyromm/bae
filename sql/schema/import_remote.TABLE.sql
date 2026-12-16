@@ -8,7 +8,7 @@ CREATE TABLE IF NOT EXISTS import_remote (  /* Engine-level HTTPS IMPORT lists: 
      written; if target_table has a `rank` column and a row carries none, its position (1-based) is used;
      a `fetched_at` column is stamped. A failed poll keeps the last good rows. Status per remote in _meta
      'import_remote_status:<id>' and every failure in app_log (event import.fetch_failed).
-     First user (2026-10-20): the classifier's client-a follow-candidate list -> ig_follow_candidate.
+     First user (2026-10-20): the downstream DB's client-a follow-candidate list -> ig_follow_candidate.
      The password is stored locally only; never exported, backed up to a peer or logged. */
   id                  INTEGER PRIMARY KEY AUTOINCREMENT,
   name                TEXT NOT NULL,                  -- human label

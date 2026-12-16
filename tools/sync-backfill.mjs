@@ -3,7 +3,7 @@
 //
 // WHY: sync-push lost rows at 500-row batch boundaries when several rows shared one observedAt (fixed in
 // 853c775). A blind re-push can't recover them at scale: snapshot_writer is INSERT-only, so every batch
-// containing an already-present row 409s and bisects. classifier granted snapshot_writer SELECT on ONLY the
+// containing an already-present row 409s and bisects. The downstream DB granted snapshot_writer SELECT on ONLY the
 // unique-key columns (+ synced_by) of the exported tables, so we can read what it holds and send the rest.
 //
 // SEMANTICS = what sync-push would have sent: identity = the remote's unique key MINUS seen_at (sync-push

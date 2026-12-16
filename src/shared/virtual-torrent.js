@@ -341,7 +341,7 @@ async function* streamTableAsZstdJsonl(queryFn, table, timeRange, onProgress, op
 // A FAILED QUERY IS NOT THE END OF THE TABLE (2026-12-09, #393/3). The offscreen's watchdog answers a lost worker reply
 // with a RESOLVED { error: 'watchdog: worker response lost' } (no rows), and a worker SQL error comes back the same way.
 // The stream loops read "no rows" as "range exhausted", so a reply lost mid-build (a restart closing the DB, a wedge)
-// ended the seed early as if complete: gma6 served short data files that peers ingested as whole ranges (yad2 real
+// ended the seed early as if complete: a peer served short data files that peers ingested as whole ranges (yad2 real
 // estate #17349: ~6,200 of 58,208 rows; cars #15211, hulyo #16114 and others, 10-19..12-03). Every stream query now
 // throws on an error reply, so the build fails, its .part file is aborted and the seed is cut again later.
 function _okRows(result, what) {

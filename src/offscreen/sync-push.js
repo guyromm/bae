@@ -17,7 +17,7 @@
 // stop that remote for the tick; a 401 triggers exactly one re-login+retry.
 
 // One POST body stays under this many bytes (JSON chars); larger batches are split before sending (see sendBatch).
-// 2 MB: classifier's ingress measured 40 KB/s from dev-a on 2026-11-08 (Cloudflare 625 KB/s on the same link), so an
+// 2 MB: the downstream DB's ingress measured 40 KB/s from dev-a on 2026-11-08 (Cloudflare 625 KB/s on the same link), so an
 // 8 MB body took 69-200 s; 2 MB stays well inside PUSH_TIMEOUT_MS even there.
 const PUSH_BODY_MAX = 2 * 1024 * 1024;
 const PUSH_TIMEOUT_MS = 120000;
@@ -56,7 +56,7 @@ function columnMapFor(remote) {
 // and it was sent as that string, so a remote jsonb column stored a JSON *string*: every v->>'field' read NULL for
 // our rows (760/760 motorcycles; cars and every other push the same). `v` and *_json columns holding JSON
 // object/array text are now sent parsed: a jsonb column gets the object, a text column still gets JSON text.
-// `raw` too (2026-11-04): ig_about_profile_snapshot.raw is the IG response, and classifier's column is jsonb.
+// `raw` too (2026-11-04): ig_about_profile_snapshot.raw is the IG response, and the downstream DB's column is jsonb.
 const isJsonCol = (k) => k === 'v' || k === 'raw' || k.endsWith('_json');
 function asJson(val) {
   if (typeof val !== 'string') return val;
@@ -68,7 +68,7 @@ function asJson(val) {
 //   prefer    — the Prefer header for this remote. Default return=minimal (plain INSERT, dupes bisected). A remote
 //               that grants SELECT on its key columns can take resolution=ignore-duplicates (post_url carries its
 //               ?on_conflict=), so rows it already holds (e.g. relayed by a peer) are skipped server-side instead
-//               of rolling the whole batch back. classifier's direct FB login is built for exactly that.
+//               of rolling the whole batch back. The downstream DB's direct FB login is built for exactly that.
 //   constants — {column: value} stamped on every row after column_map (over synced_by too), e.g.
 //               import_source='dev-a-direct' so the receiver can tell this path from dev-b's relay.
 function pushOptionsFor(remote) {
@@ -86,7 +86,7 @@ function pushOptionsFor(remote) {
 //              mime, bytes_b64, captured_ts: t[captured_at]}, fetching every URL in the JSON array t[urls].
 //              Bytes, not URLs, because fbcdn URLs expire. An image that can't be fetched (expired: 403) is not
 //              sent and is counted in console; the post row is still pushed by its own remote.
-//              CACHE FIRST (guy 12-11, #729: "taking pics from cache is an act of efficiency and convenience, not
+//              CACHE FIRST (the maintainer 12-11, #729: "taking pics from cache is an act of efficiency and convenience, not
 //              mandatory. if we don't scroll and thus images are not loaded into cache then obviously a separate image
 //              download step is required"): a URL whose bytes the collector already stored from the browser cache
 //              (the app's `<prefix>_images` table, image_url -> mime, hex; `images` in the spec names another table)
@@ -246,7 +246,7 @@ async function keyColsFor(table) {
       // updated engagement AND, for IG, the image_url that only later captures have). Stripping seen_at
       // made the collapse throw those rows away and the dedup predicate mark the whole post "already
       // sent" — so image-bearing re-captures NEVER reached the remote (measured: IG post images stuck
-      // NULL on classifier). Using the FULL unique tuple (seen_at included) means collapse only drops
+      // NULL on the downstream DB). Using the FULL unique tuple (seen_at included) means collapse only drops
       // exact-duplicate (identity, seen_at) rows and dedup only skips rows truly already present.
       const keys = cols;
       if (keys.length) return keys;
@@ -377,7 +377,7 @@ async function pushRemote(remote, drainHard = false) {
   // LATE-ARRIVAL SWEEP (2026-10-23, board #47/#755). The walk below selects `observedAt > watermark`, so a row INSERTED
   // after the watermark passed its observedAt was never sent: every P2P import of data a peer collected earlier (dev-b
   // held dev-a's topic-a likers, seen 10-22 10:44-12:27Z and imported 22:01Z, while the watermark was already past
-  // them; classifier never got them), and any local row a lagging snapshot tick inserts behind a watermark that peer
+  // them; the downstream DB never got them), and any local row a lagging snapshot tick inserts behind a watermark that peer
   // rows pushed ahead. Each tick first sweeps rows inserted since the last tick (rowid = insert order) whose observedAt
   // is at or below the watermark, then walks as before. late_rowid is the sweep cursor. The first run also covers
   // history once: rowids <= late_backfill_until are swept only when they are peer imports that arrived >30 min after
@@ -417,7 +417,7 @@ async function pushRemote(remote, drainHard = false) {
     // FIRST-SIGHTING-ONLY REMOTES (2026-10-19, sync_remote.first_sighting_only). When the remote keys rows per
     // ITEM, every later sighting of an item is a guaranteed 409 — whether its first sighting is below the
     // watermark or still ahead in this same walk (rows go out in observedAt order, so the earlier one is sent
-    // first). Measured on reactions → classifier: 41k of a 265k backlog were later sightings (re-collections +
+    // first). Measured on reactions → the downstream DB: 41k of a 265k backlog were later sightings (re-collections +
     // P2P imports of reactors we already held), each 409 forcing a batch bisection. So skip a row whenever ANY
     // earlier sighting of its item exists. Same unique-index seek; per-sighting remotes keep the old predicate.
     const firstOnly = Number(remote.first_sighting_only) === 1;
@@ -442,7 +442,7 @@ async function pushRemote(remote, drainHard = false) {
                              AND p.rowid < t.rowid AND p."${observedAt}" <= $1)`
       : dedupPred;
     // PER-REMOTE ROW FILTER (2026-10-19, sync_remote.row_filter): a SQL boolean over the snapshot row (alias t) that a
-    // row must satisfy to be sent, e.g. keep client-b's Marketplace pet terms out of the classifier push (board #21).
+    // row must satisfy to be sent, e.g. keep client-b's Marketplace pet terms out of the downstream DB push (board #21).
     // Filtered-out rows are simply never sent; the empty-batch path below still advances the watermark past them.
     const rowFilter = String(remote.row_filter || '').trim();
     const filterPred = rowFilter ? ` AND (${rowFilter})` : '';
@@ -492,7 +492,7 @@ async function pushRemote(remote, drainHard = false) {
     }
     // BATCH-BOUNDARY TIES LOST ROWS FOREVER (2026-10-14). Rows sharing one observedAt (e.g. the ~24 posts of
     // one captured search page) can straddle the LIMIT; the cursor is strictly-greater, so the tie group's
-    // rows past the LIMIT were never selected again — measured: classifier received 3,764 of 3,792
+    // rows past the LIMIT were never selected again — measured: the downstream DB received 3,764 of 3,792
     // ig_search_posts_snapshot rows (21 posts missing) with no error and the watermark at the max. Every
     // export is exposed. If a FULL batch ends inside a tie group, drop that trailing group so the watermark
     // stops BEFORE it and the next batch takes the whole group. (A single tie group larger than the batch
@@ -512,7 +512,7 @@ async function pushRemote(remote, drainHard = false) {
       else {
         // A TIE GROUP LARGER THAN THE BATCH (2026-10-30). This used to be sent as-is with a warning, and the watermark
         // then moved past the group's timestamp, so every row of it beyond the batch was never sent: one hulyo catalog
-        // is ~2,700 deals sharing one seen_at, and classifier got 1,500 of 10,667 rows (500 per catalog) with no error.
+        // is ~2,700 deals sharing one seen_at, and the downstream DB got 1,500 of 10,667 rows (500 per catalog) with no error.
         // Take the WHOLE group instead (same dedup + row filter); sendBatch bisects on 409/413 as for any batch.
         // `?` placeholders: the worker binds $N by text position, and dedupPred's $1 (the watermark) comes after.
         const dp = dedupPred.replace('$1', '?');
@@ -682,7 +682,7 @@ async function pushRemote(remote, drainHard = false) {
     };
 
     // A ROW WITHOUT ITS KEY IS NOT SENT (2026-10-18). The remote's identity is the key; a NULL key cannot be
-    // counted, deduped or linked there (classifier held ~13k token-NULL yad2 rows — agency promo blocks the
+    // counted, deduped or linked there (the downstream DB held ~13k token-NULL yad2 rows — agency promo blocks the
     // view mis-emitted — and 2,390 shortcode-NULL IG likers). Skip them here; the watermark still advances
     // over the whole batch (`rows`), so a keyless row can never pin the export.
     const keyless = keyCols && keyCols.length ? rows.filter((r) => keyCols.some((c) => r[c] == null || r[c] === '')) : [];
@@ -804,7 +804,7 @@ async function _runSyncPushInner(remoteId = null) {
   // ROUND-ROBIN ACROSS TICKS (2026-09-12) — FAIRNESS FIX. The per-remote BUDGET_MS (45s) + the SW
   // alarm's ~300s ceiling means a tick can only get through a handful of remotes before it yields; with
   // the list always in `ORDER BY id`, remotes at the TAIL are never reached when the head ones have
-  // backlogs to drain. Measured: after the classifier cert outage, remotes #4-12 each ate their 45s
+  // backlogs to drain. Measured: after the downstream DB's cert outage, remotes #4-12 each ate their 45s
   // draining their backlog, so #13 (fb marketplace, last by id) sat 6081 rows behind with its watermark
   // frozen 200 min while every other export advanced — a starved-by-ordering export, not a broken one.
   // Fix: for the multi-remote alarm path, ROTATE the start position each tick (persisted cursor in

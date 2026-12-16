@@ -2,7 +2,7 @@
 // login, exactly like a push remote's) and REPLACE one app table's rows with it. Config rows live in the
 // engine table import_remote (see sql/schema/import_remote.TABLE.sql for the contract).
 //
-// First user: the classifier's ranked follow-candidate list for the Instagram app's client-a follow
+// First user: the downstream DB's ranked follow-candidate list for the Instagram app's client-a follow
 // job (board #33/#34) -> ig_follow_candidate. The app decides what to do with the rows; this module only
 // keeps the table equal to the remote's latest good answer.
 //

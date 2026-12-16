@@ -144,7 +144,7 @@ function push(slug, dir, { install = false } = {}) {
       `Rebuild: npx vite build --config ${join(dir, cfg)} && commit the bundle, then push.`);
   }
 
-  // 00b. BUILD PROVENANCE GATE (#355/18/1/2, guy 12-15). A bundle built with local/common's provenance plugin carries a
+  // 00b. BUILD PROVENANCE GATE (#355/18/1/2, the maintainer 12-15). A bundle built with local/common's provenance plugin carries a
   //      stamp naming every repo it took code from (the app, local/common, the engine), the files and a content hash.
   //      Gate 00 only sees the app's own commits, so a bundle built from an older local/common (or stale parsers) passed.
   //      Recompute the hashes from the committed files; refuse a stale bundle, and an unstamped one whose config stamps.

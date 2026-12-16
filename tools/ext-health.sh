@@ -49,7 +49,7 @@ backup_stale_alarmed=0  # so we notify on the EDGE (stale->fresh clears it), not
 # Under a heavy DB wedge the SAME contention that slows SELECT 1 can make a single 3s curl to
 # /json/version time out even though Chrome is perfectly alive (SW + tabs present). A single-probe
 # false negative here was the real trigger for the restart→Chrome-149-crash-loop cascade: the DB-busy
-# classifier (rc=1/124) falls to `state=down` and restarts Chrome ONLY when chrome_up is false, so a
+# the downstream DB (rc=1/124) falls to `state=down` and restarts Chrome ONLY when chrome_up is false, so a
 # flaky 3s curl caused needless restarts. Require 3 consecutive failures (with a short pause) before we
 # call Chrome down — a genuinely crashed Chrome fails all three; a busy-but-alive one answers one of them.
 chrome_up()      { for _t in 1 2 3; do curl -s --max-time 4 "http://127.0.0.1:$PORT/json/version" >/dev/null 2>&1 && return 0; sleep 1; done; return 1; }

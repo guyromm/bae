@@ -186,7 +186,7 @@ while true; do
   fi
   st_set dns_sig ""
 
-  # --- 2c. THE PEER'S MACHINE IS OFF THE TAILNET (2026-12-11, #65) --- 12-11 00:23Z caladan went offline (Tailscale:
+  # --- 2c. THE PEER'S MACHINE IS OFF THE TAILNET (2026-12-11, #65) --- 12-11 00:23Z one dev host went offline (Tailscale:
   # offline, no ping); this worker restarted our Chrome at 00:39Z "to re-join P2P rooms" and would again after its 6 h
   # hold. No restart on this side can reach a machine that is down. Each trusted peer's .dev-instance.json "label" is
   # its tailnet host name: when EVERY stalled peer's host shows offline in `tailscale status`, say that (alert on

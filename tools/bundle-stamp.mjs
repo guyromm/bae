@@ -1,10 +1,10 @@
-// Verify a generated app bundle's build stamp against the committed sources (#355/18/1/2, guy 12-15).
+// Verify a generated app bundle's build stamp against the committed sources (#355/18/1/2, the maintainer 12-15).
 // The stamp is written by local/common build/provenance.js: line 2 of the bundle is
 //   /*! build-stamp {"cmd","at","repos":[{"repo","sha","edits","files","hash"}]} */
 // For every repo the bundle took code from, the files it lists are read as COMMITTED (HEAD of the app repo, of
 // local/common, of the engine) and hashed the same way (sha256 over sorted "<path>\0<content>\0", 12 hex). A different
 // hash means the sources changed after the bundle was built: the bundle is stale.
-// A repo that is not on this host (no git checkout at apps/<repo>; caladan has no local/common, #11406) cannot be
+// A repo that is not on this host (no git checkout at apps/<repo>; one dev host has no local/common, #11406) cannot be
 // verified here: it is listed in `unverified` and does not refuse the push. Only a repo that IS here and differs
 // (or lost a file) makes the bundle stale.
 //   checkStamp({ slug, dir, bundle, root }) -> { stamped:false } | { stamped:true, problems:[...], unverified:[...], stamp }

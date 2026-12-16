@@ -48,7 +48,7 @@ while true; do
     # agent when it reports) is waiting on a human decision: it repeats once a day, not hourly. A new wall alerts at once.
     reported=$(q "SELECT value FROM _meta WHERE key = 'tiktok_wall_reported'")
     if [ "$reported" = "$wall" ]; then
-      REPEAT_FOR=86400 escalate "collector STOPPED at a wall: ${wall:0:200}. Reported on #242/4, waiting for guy's decision (drop TikTok or provide an account); daily reminder."
+      REPEAT_FOR=86400 escalate "collector STOPPED at a wall: ${wall:0:200}. Reported on #242/4, waiting for the maintainer's decision (drop TikTok or provide an account); daily reminder."
     else
       escalate "collector STOPPED at a wall: ${wall:0:200}. Look at the tab (screenshot), report on #242/4, then set _meta.tiktok_wall_reported to the same value; clear _meta.tiktok_wall only after that."
     fi

@@ -359,7 +359,7 @@ const ROOM_CONFIG = {
 const WT_ANNOUNCE = WT_TRACKERS.flat();
 // ONE TRACKER PER INFOHASH, THE SAME ON EVERY PEER (2026-12-16, #1102, thread #11756). Each host announced every seed to
 // both public trackers over one websocket each (~340 + ~430 infohashes), and the trackers kept only part of them per
-// socket: for caladan's fb_reactions ids seed, tracker.webtorrent.dev listed gma6 as leecher but not caladan as seeder,
+// socket: for one host's fb_reactions ids seed, tracker.webtorrent.dev listed the peer as leecher but not that host as seeder,
 // tracker.openwebtorrent.com the reverse, so the two never met and no data moved from ~11:00Z (rooms and catalogs
 // were fine: they signal elsewhere). Each infohash now goes to ONE tracker picked from its first byte, so a seeder and
 // a downloader running this code always meet on the same one, and each socket carries half the announces. A peer on
@@ -589,7 +589,7 @@ const DL_SLOTS = 1;                          // max concurrent downloads PER LAN
 // ROWS DECIDE TOO, NOT ONLY BYTES (2026-10-29, board #1106). The analyze/ingest that follows a download costs per
 // ROW, and ids files are tiny per row: an 881k-row ids seed is ~5 MB, a 1.42M-row likers data seed 122 MB, so both
 // took the 'small' lane and held it for 10+ min (analyses hitting the 10-min ceiling, 8 times since 03:00Z), while
-// dev-a's 142k-row FB timeline seed sat 10th in the queue and FB timelines stopped reaching classifier.
+// dev-a's 142k-row FB timeline seed sat 10th in the queue and FB timelines stopped reaching the downstream DB.
 const DL_BIG_BYTES = 256 * 1024 * 1024;
 const DL_BIG_ROWS = 250_000;
 const dlLaneOf = (seed) => ((Number(seed?.size) || 0) >= DL_BIG_BYTES
@@ -4178,7 +4178,7 @@ function computeDownloadQueue() {
         // A seed smaller than minDiffRows can never show that many rows of diff, so the gate held its rows back for
         // good: a 1-row fb_marketplace_listing_details seed was analysed as new=1 every few hours for days and never
         // pulled. Copying a seed that small is cheap, so any diff is worth it.
-        // 12-15: min(minDiffRows, s.rows) still asked for EVERY row of a small seed to be new: caladan's 76-row
+        // 12-15: min(minDiffRows, s.rows) still asked for EVERY row of a small seed to be new: one host's 76-row
         // barby_shows_snapshot analysed new=75 (one row not new) from 12-14 20:42Z on, and was never pulled. Any diff.
         const minDiff = s.rows > 0 && s.rows < tableCfg.minDiffRows ? 1 : tableCfg.minDiffRows;
         if (tableDiff(t, { missing: rule2SpaceOk() }) < minDiff) continue;   // new + ingestable newer (keepsOneRowPerKey) + missing sightings (rule 2)

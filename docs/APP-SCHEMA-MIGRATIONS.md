@@ -108,7 +108,7 @@ never default: `ALLOW_UNMIGRATED_SCHEMA=1`.
 - **Destructive migrations are never auto-applied.** They wait for consent:
   `scraper:migrate-consent {slug, migrationId}` (sets `_meta app_migration_consent:<slug>:<id>` and re-instantiates).
   Until then the app runs on the old schema; status shows them as pending.
-- **Heavy is measured, not guessed (#722/1, guy 12-10).** Definitions:
+- **Heavy is measured, not guessed (#722/1, the maintainer 12-10).** Definitions:
   - **destructive** = the UP discards data the DOWN cannot restore (DROP COLUMN/TABLE, narrowing, lossy UPDATE).
     Always waits for consent, whatever the size.
   - **heavy** = the UP rewrites or scans a whole table: CREATE INDEX, DROP COLUMN, a table rebuild, UPDATE/DELETE

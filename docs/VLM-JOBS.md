@@ -7,8 +7,8 @@ The always-loaded CLAUDE.md keeps only the rule lines; this file keeps the detai
 
 # Any prompt to a small/local model (Qwen, Gemma, anything on the local model host or llama.cpp — e.g. the IG `vlm` compute job):
 # 1. NO PARROTING: never put a possible answer in the prompt — no example values, no "e.g."/"such as", no filled-in
-#    example line, no sample output. Describe in words; show a format only with "..." placeholders. (classifier's
-#    "city=Tel Aviv" example line put Tel Aviv on 3,248 posts that never named it.)
+#    example line, no sample output. Describe in words; show a format only with "..." placeholders. (an earlier
+#    tagging prompt's "city=Tel Aviv" example line put Tel Aviv on 3,248 posts that never named it.)
 # 2. ONE simple question per request, answered in plain text — no JSON, no several fields/items in one request.
 # 3. ALWAYS CACHE: the fixed part (instructions, then the item) first, byte-identical across requests, in a message
 #    before the question, `cache_prompt: true`; ask one item's questions back to back; check `timings.cache_n`
