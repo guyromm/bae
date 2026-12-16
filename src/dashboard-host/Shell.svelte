@@ -91,6 +91,25 @@
   }
 
   let apps = $state([]);          // [{slug, hasDashboard}]
+  // NAVBAR APP PICKER (the maintainer 12-16: "with all apps enabled the navbar is overflowed ... if we have more than 3 enabled apps
+  // show them as a select at the menu, and show with logo in both variants"). Logo and display name per app come from
+  // the gallery (scraper:gallery, cached per installed sha in the worker) and are kept in localStorage so a refresh draws
+  // them at once. Up to APP_TABS_MAX apps stay plain tabs; more become one picker.
+  const APP_TABS_MAX = 3;
+  const NAV_ICONS_KEY = 'nav_icons_v1';
+  let appMeta = $state((() => { try { return JSON.parse(localStorage.getItem(NAV_ICONS_KEY) || '{}') || {}; } catch { return {}; } })());
+  let appMenuOpen = $state(false);
+  const appLabel = (slug) => appMeta[slug]?.name || slug;
+  async function loadAppMeta() {
+    try {
+      const r = await chrome.runtime.sendMessage({ type: 'scraper:gallery' });
+      if (!Array.isArray(r?.apps)) return;
+      const m = {};
+      for (const a of r.apps) if (!a.offered) m[a.slug] = { name: a.gallery?.name || a.name || a.slug, icon: a.icon || null };
+      appMeta = m;
+      try { localStorage.setItem(NAV_ICONS_KEY, JSON.stringify(m)); } catch { /* quota: draw from memory only */ }
+    } catch { /* worker busy: keep the cached logos */ }
+  }
   let prefixOf = $state({});      // app slug -> table prefix (from snap:tables), for app-scoped Data / P2P
   let active = $state(getHash()); // { kind:'tab', scope:'engine'|<slug>, tab } | { kind:'tool', id }
   let iframeEl = $state(null);
@@ -392,6 +411,7 @@
     const cached = cachedApps();
     if (cached.length) { apps = cached; active = getHash() || defaultActive(); }
     await loadApps();
+    loadAppMeta();
     loadPrefixes();
     // Check once on mount, then hourly: the engine sha only changes on a push/pull, so polling hard
     // would be pure load on the shared SQLite connection for a value that moves a few times a day.
@@ -499,10 +519,30 @@
     <div class="scopes">
       <button class="tab" class:active={active?.kind === 'tab' && active.scope === 'engine'} onclick={() => pickScope('engine')}>Engine</button>
       <span class="divider"></span>
-      {#each apps as a (a.slug)}
-        <button class="tab app" class:active={active?.kind === 'tab' && active.scope === a.slug}
-          onclick={() => pickScope(a.slug)}>{a.slug}</button>
-      {/each}
+      {#if apps.length <= APP_TABS_MAX}
+        {#each apps as a (a.slug)}
+          <button class="tab app" class:active={active?.kind === 'tab' && active.scope === a.slug}
+            onclick={() => pickScope(a.slug)}>{#if appMeta[a.slug]?.icon}<img class="app-ico" src={appMeta[a.slug].icon} alt="" />{/if}{appLabel(a.slug)}</button>
+        {/each}
+      {:else}
+        {@const cur = active?.kind === 'tab' && active.scope !== 'engine' ? active.scope : ''}
+        <div class="app-picker">
+          <button class="tab app" class:active={!!cur} onclick={() => (appMenuOpen = !appMenuOpen)} title="Choose an app ({apps.length} enabled)">
+            {#if cur && appMeta[cur]?.icon}<img class="app-ico" src={appMeta[cur].icon} alt="" />{/if}{cur ? appLabel(cur) : `Apps (${apps.length})`} ▾
+          </button>
+          {#if appMenuOpen}
+            <div class="app-menu-backdrop" role="presentation" onclick={() => (appMenuOpen = false)}></div>
+            <div class="app-menu" role="menu">
+              {#each [...apps].sort((x, y) => appLabel(x.slug).localeCompare(appLabel(y.slug))) as a (a.slug)}
+                <button class="app-item" class:on={cur === a.slug} role="menuitem" onclick={() => { appMenuOpen = false; pickScope(a.slug); }}>
+                  {#if appMeta[a.slug]?.icon}<img class="app-ico" src={appMeta[a.slug].icon} alt="" />{:else}<span class="app-ico app-ico-blank">{appLabel(a.slug).slice(0, 1)}</span>{/if}
+                  <span>{appLabel(a.slug)}</span>
+                </button>
+              {/each}
+            </div>
+          {/if}
+        </div>
+      {/if}
       {#if apps.length === 0}<span class="hint">no enabled app</span>{/if}
     </div>
     <span class="sep"></span>
@@ -617,7 +657,18 @@
     padding: 4px 10px; border-radius: 5px; cursor: pointer; font-size: 13px; }
   .tab:hover { background: #313244; }
   .tab.active { background: #89b4fa; color: #1e1e2e; font-weight: 600; }
-  .scopes .app { text-transform: capitalize; }
+  .scopes .app { text-transform: capitalize; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .app-ico { width: 18px; height: 18px; border-radius: 4px; object-fit: contain; background: #fff; flex: none; }
+  .app-ico-blank { display: inline-flex; align-items: center; justify-content: center; color: #1e1e2e; font-size: 11px; font-weight: 700; }
+  .app-picker { position: relative; }
+  .app-menu-backdrop { position: fixed; inset: 0; z-index: 49; }
+  .app-menu { position: absolute; top: calc(100% + 4px); left: 0; z-index: 50; background: #1e1e2e; border: 1px solid #45475a;
+    border-radius: 8px; padding: 4px; display: grid; grid-template-columns: repeat(3, minmax(170px, 1fr)); gap: 2px;
+    max-height: 70vh; overflow-y: auto; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35); }
+  .app-item { display: flex; align-items: center; gap: 8px; background: transparent; border: none; color: #cdd6f4;
+    padding: 6px 8px; border-radius: 5px; cursor: pointer; font-size: 13px; text-align: left; white-space: nowrap; }
+  .app-item:hover { background: #313244; }
+  .app-item.on { background: #89b4fa; color: #1e1e2e; font-weight: 600; }
   /* #1002: the screen tabs in a box tinted like the chosen scope's tab, headed with its name */
   .kinds { display: flex; align-items: center; gap: 2px; padding: 2px 4px 2px 8px; border-radius: 7px;
     border: 1px solid #45475a; }
