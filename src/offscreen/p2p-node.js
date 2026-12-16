@@ -1840,6 +1840,17 @@ function wireCodeRoom(room, kind) {
     const peerId = context.peerId;
     // A peer that is also in the gated room (a trust-group peer) is handled there; the public copy is a duplicate.
     if (kind === 'pub' && (isTrustGroupPeer(peerId) || inCodeRoom('disc', peerId))) return;
+    // CATALOG FLOOD GUARD (12-16): a peer whose connections keep re-forming re-sends its catalog on each one; one peer sent
+    // ~5 a second, and each ran the DB-backed handlers below, so the SW's capture writes queued behind them and capture
+    // stopped. The same peer name with the same catalog content within 20 s only refreshes presence.
+    const cname = engineCatalog.displayName || peerLabel(peerId);
+    const csig = (engineCatalog.scrapers || []).map((x) => `${x?.slug}:${x?.head || ''}`).sort().join(',');
+    const clast = _catalogSeen.get(`${kind}:${cname}`);
+    if (clast && clast.sig === csig && Date.now() - clast.at < 20_000) {
+      const e = discPeers.get(peerId); if (e) e.lastSeenAt = new Date().toISOString();
+      return;
+    }
+    _catalogSeen.set(`${kind}:${cname}`, { sig: csig, at: Date.now() });
     const now = new Date().toISOString();
     logMsg(`received engine-catalog from ${peerLabel(peerId)} (${engineCatalog.scrapers?.length || 0} scrapers)`);
     const existing = discPeers.get(peerId);
@@ -4881,6 +4892,7 @@ async function saveAutoReseedConfig() {
 const AUTO_INSTALL_DEFAULTS = { enabled: true };
 let autoInstallConfig = { ...AUTO_INSTALL_DEFAULTS };
 const _installedSlugs = new Set();    // scrapers we already have a repo for
+const _catalogSeen = new Map();       // "<room kind>:<peer name>" -> { sig, at }: catalog flood guard
 const _pullFail = new Map();          // "<peer name>:<slug>" -> { n, until }: back-off after a failed auto-pull
 let _engStateCache = null;            // { at, engHead, buildFor }: our engine head + build marker, re-read at most every 60 s
 const _requestedBundles = new Set();  // "peerId:slug" already requested this session (don't spam the 30s heartbeat)
