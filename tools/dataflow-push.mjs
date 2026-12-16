@@ -12,6 +12,8 @@
 // Usage: node tools/dataflow-push.mjs [--hours 3] [--backfill-days N] [--dry-run]
 //   .env (mode 600): DATAFLOW_API, DATAFLOW_CONSUMER (this host's login name), DATAFLOW_PUSH_SECRET (never printed).
 //   Loop mode (the tmux worker): --loop (every hour at :07).
+//   Metrics (doc §5): new posts / listings / tweets / products = 'items' (extra.kind says which); reactions, comments and
+//   likers keep their own metric.
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 
@@ -29,15 +31,15 @@ const log = (s) => console.log(`${new Date().toISOString().slice(0, 19)}Z ${s}`)
 // What this instance collects. idx = the table's seen_at index (bounded range scan); a table without one is bounded by a
 // rowid window from its end instead (rows are appended in time order).
 const SOURCES = [
-  { table: 'fb_group_posts_snapshot', platform: 'facebook', metric: 'posts', source_kind: 'group', idx: null },
-  { table: 'fb_profile_timeline_posts_snapshot', platform: 'facebook', metric: 'posts', source_kind: 'page', idx: 'fb_profile_timeline_posts_snapshot_seenat_idx' },
+  { table: 'fb_group_posts_snapshot', platform: 'facebook', metric: 'items', kind: 'posts', source_kind: 'group', idx: null },
+  { table: 'fb_profile_timeline_posts_snapshot', platform: 'facebook', metric: 'items', kind: 'posts', source_kind: 'page', idx: 'fb_profile_timeline_posts_snapshot_seenat_idx' },
   { table: 'fb_reactions_snapshot', platform: 'facebook', metric: 'reactions', idx: 'fb_reactions_snapshot_seenat_idx' },
   { table: 'fb_comments_snapshot', platform: 'facebook', metric: 'comments', idx: 'fb_comments_snapshot_seenat_idx' },
-  { table: 'fb_marketplace_listings_snapshot', platform: 'facebook', metric: 'listings', source_kind: 'marketplace', idx: 'fb_marketplace_listings_snapshot_seen_at_idx' },
-  { table: 'x_tweets_snapshot', platform: 'twitter', metric: 'tweets', idx: 'x_tweets_snapshot_seen_idx' },
-  { table: 'ig_profile_posts_snapshot', platform: 'instagram', metric: 'posts', idx: 'ig_profile_posts_snapshot_seen_idx' },
+  { table: 'fb_marketplace_listings_snapshot', platform: 'facebook', metric: 'items', kind: 'listings', source_kind: 'marketplace', idx: 'fb_marketplace_listings_snapshot_seen_at_idx' },
+  { table: 'x_tweets_snapshot', platform: 'twitter', metric: 'items', kind: 'tweets', idx: 'x_tweets_snapshot_seen_idx' },
+  { table: 'ig_profile_posts_snapshot', platform: 'instagram', metric: 'items', kind: 'posts', idx: 'ig_profile_posts_snapshot_seen_idx' },
   { table: 'ig_post_likers_snapshot', platform: 'instagram', metric: 'likers', idx: 'ig_post_likers_snapshot_seen_idx' },
-  { table: 'ksp_products_snapshot', platform: 'web', metric: 'products', source_kind: 'site', source_id: 'ksp', idx: null },
+  { table: 'ksp_products_snapshot', platform: 'web', metric: 'items', kind: 'products', source_kind: 'site', source_id: 'ksp', idx: null },
 ];
 
 function q(sql) {
@@ -70,7 +72,7 @@ async function counts(from, to) {
     for (const h of hours) {
       rows.push({ bucket: h, stage: 'collected', metric: s.metric, count: by.get(h) || 0, platform: s.platform,
         ...(s.source_kind ? { source_kind: s.source_kind } : {}), ...(s.source_id ? { source_id: s.source_id } : {}),
-        extra: { table: s.table } });
+        extra: { table: s.table, ...(s.kind ? { kind: s.kind } : {}) } });
     }
   }
   return rows;
@@ -106,6 +108,13 @@ async function runOnce() {
   const back = has('--backfill-days') ? Number(arg('--backfill-days', '1')) * 24 : Number(arg('--hours', '3'));
   const from = new Date(to.getTime() - back * 3600e3);
   const rows = await counts(from, to);
+  // --zero-old-metrics (once, 12-16): the first backfill used metrics posts/listings/tweets/products; dataflow asked for
+  // them as metric 'items' (doc §5). Zero rows for the old names over the same hours replace those slices with nothing.
+  if (has('--zero-old-metrics')) {
+    const hours = [...new Set(rows.map((r) => r.bucket))];
+    for (const h of hours) for (const [metric, platform] of [['posts', 'facebook'], ['posts', 'instagram'], ['listings', 'facebook'], ['tweets', 'twitter'], ['products', 'web']])
+      rows.push({ bucket: h, stage: 'collected', metric, count: 0, platform });
+  }
   const sum = rows.reduce((a, r) => a + r.count, 0);
   log(`${rows.length} facts for ${iso(from)}..${iso(to)} (${sum} items)`);
   if (has('--dry-run')) { console.log(JSON.stringify(rows.filter((r) => r.count).slice(0, 12), null, 1)); return; }
