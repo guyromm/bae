@@ -137,6 +137,9 @@ for (;;) {
         const norm = (x) => String(x || '').toLowerCase().replace(/[^a-z0-9]/g, '');
         if (!trustedRemoteNames().has(norm(remote)) || ref.includes('/peers/')) { state[key] = sha; dirty = true; say(`${key}: remote-tracking ref moved — not a peer rev, no alert`); continue; }
       }
+      // THE ENGINE BUILD BRANCH (refs/heads/build, tools/publish-build.sh): built dist/ for one engine sha, published by
+      // every dev host. Never a rev to merge; it moves with every build on either host.
+      if (id === 'engine' && ref === 'refs/heads/build') { state[key] = sha; dirty = true; say(`${key}: engine build published — not a rev, no alert`); continue; }
       state[key] = sha; dirty = true;
       if (firstRun) continue;
       const repo = localRepo(id);
