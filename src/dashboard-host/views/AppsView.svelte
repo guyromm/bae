@@ -124,6 +124,8 @@
       await refresh(); await loadGallery();
     } catch (e) { error = e.message; } finally { busy = ''; }
   }
+  const G_DOMS_SHOWN = 2;
+  let gDomsOpen = $state({});
   function gToggleOpen(slug) { gOpen = gOpen === slug ? '' : slug; setHashParam('gapp', gOpen); }
   function gTileColor(slug) { let h = 0; for (const ch of slug) h = (h * 31 + ch.charCodeAt(0)) % 360; return `hsl(${h} 55% 45%)`; }
 
@@ -603,10 +605,22 @@
             </div>
           {:else}
             <p class="g-tag">{g.gallery?.tagline || g.description}</p>
+            {#if g.domains?.length}
+              <div class="g-doms">
+                {#each (gDomsOpen[g.slug] ? g.domains : g.domains.slice(0, G_DOMS_SHOWN)) as d (d)}<span class="g-dom">{d}</span>{/each}
+                {#if g.domains.length > G_DOMS_SHOWN}
+                  <button class="g-more" onclick={() => (gDomsOpen = { ...gDomsOpen, [g.slug]: !gDomsOpen[g.slug] })}>{gDomsOpen[g.slug] ? 'see less' : `see ${g.domains.length - G_DOMS_SHOWN} more`}</button>
+                {/if}
+              </div>
+            {/if}
             {#if gOpen === g.slug}<p class="g-desc">{g.gallery?.description || g.description}</p>{/if}
             <div class="g-act">
-              <span class="dot" class:on={g.enabled}></span><span class="g-state">{g.enabled ? 'enabled' : 'off'}{#if g.peers} · offered by {g.peers} peer{g.peers === 1 ? '' : 's'}{/if}</span>
-              <button disabled={busy === g.slug} onclick={async () => { await doEnable(g.slug, !g.enabled); await loadGallery(); }}>{g.enabled ? 'Disable' : 'Enable'}</button>
+              <span class="g-state">{#if g.peers}offered by {g.peers} peer{g.peers === 1 ? '' : 's'}{/if}</span>
+              <button class="g-switch" class:on={g.enabled} role="switch" aria-checked={g.enabled} disabled={busy === g.slug}
+                title={g.enabled ? 'On: collecting. Click to switch off.' : 'Off. Click to switch on.'}
+                onclick={async () => { await doEnable(g.slug, !g.enabled); await loadGallery(); }}>
+                <span class="g-knob"></span><span class="g-sw-t">{g.enabled ? 'On' : 'Off'}</span>
+              </button>
             </div>
           {/if}
         </div>
@@ -882,6 +896,18 @@
   .g-card.on { border-color: #89b4fa; box-shadow: 0 0 0 1px #89b4fa inset; }
   .g-card.open { grid-column: span 2; }
   .g-card.offered { border-style: dashed; background: #fafafa; }
+  .g-doms { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+  .g-dom { font-size: 11px; color: #3c4043; background: #f1f3f4; border-radius: 10px; padding: 1px 7px; }
+  .g-more { background: none; border: none; padding: 0 2px; color: #1a73e8; cursor: pointer; font-size: 11px; }
+  .g-switch { position: relative; display: inline-flex; align-items: center; width: 58px; height: 24px; border-radius: 12px;
+    border: none; background: #c4c7c5; cursor: pointer; padding: 0; transition: background 0.18s; flex: none; }
+  .g-switch.on { background: #1a73e8; }
+  .g-switch:disabled { opacity: 0.6; cursor: wait; }
+  .g-knob { position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3); transition: left 0.18s; }
+  .g-switch.on .g-knob { left: 37px; }
+  .g-sw-t { font-size: 11px; font-weight: 600; color: #fff; width: 100%; text-align: right; padding-right: 8px; }
+  .g-switch.on .g-sw-t { text-align: left; padding-left: 9px; padding-right: 0; }
   .g-head { display: flex; align-items: center; gap: 10px; background: none; border: none; padding: 0; text-align: left; cursor: pointer; }
   .g-icon { width: 44px; height: 44px; border-radius: 10px; object-fit: contain; flex: none; }
   .g-tile { display: inline-flex; align-items: center; justify-content: center; color: #fff; font-weight: 700; font-size: 20px; }
