@@ -78,6 +78,9 @@ export function rebaselineHistory(text, createdAt) {
   const ents = h?.entries;
   if (!Array.isArray(ents) || !ents.length || !ents[ents.length - 1]?.spec) throw new Error('no entries with a spec');
   const last = ents[ents.length - 1];
+  // Already a bare baseline (the published tree fed back into the source after a sync, 12-16): publish it as is. Re-basing
+  // it again only bumped the epoch on every sync, and every install re-matched its tables for nothing.
+  if (ents.length === 1 && Number(last.id) === 0 && last.name === 'baseline') return { text, epoch: Number(h.epoch || 0), fromId: 0, fromName: 'baseline', unchanged: true };
   const epoch = Number(h.epoch || 0) + 1;
   const out = { format: h.format ?? 1, epoch, entries: [{ id: 0, name: 'baseline', destructive: false, createdAt, spec: last.spec }] };
   return { text: JSON.stringify(out, null, 1) + '\n', epoch, fromId: last.id, fromName: last.name };
