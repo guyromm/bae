@@ -370,6 +370,16 @@ export const BUNDLE_MAX_BYTES = 48 * 1024 * 1024;
 // dev instance before its cutover has no graft rows either: it must keep public code off (.dev-instance.json
 // publicCode:false, re-asserted by p2p-trust-sync), as both do today.
 // Only refs/heads/master (and HEAD pointing at it) travel; no other branch, no private/* ref.
+/** Committer time of one commit in a repo's store (ms since epoch), or null when the commit is not held. */
+export async function commitTimeMs(db, scraperId, sha) {
+  if (!/^[0-9a-f]{40}$/.test(String(sha || ''))) return null;
+  const r = await db.query(`SELECT hex(content) AS hex FROM scraper_git_object WHERE scraper_id = $1 AND sha = $2`, [scraperId, sha]);
+  if (!r.rows.length || r.rows[0].hex == null) return null;
+  const o = await readObject(new Map([[sha, hexToBytes(r.rows[0].hex)]]), sha);
+  const m = /^committer .* (\d+) [+-]\d{4}$/m.exec(bytesToStr(o?.payload || new Uint8Array()));
+  return m ? Number(m[1]) * 1000 : null;
+}
+
 /** The engine's published build (#37/11): { sha, builtFor } of refs/heads/build, builtFor = its "Engine-Sha:" trailer. */
 export async function engineBuildRef(db, scraperId = 'engine') {
   const b = (await db.query(`SELECT sha FROM scraper_git_ref WHERE scraper_id = $1 AND ref = 'refs/heads/build'`, [scraperId])).rows?.[0]?.sha || null;
