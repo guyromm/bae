@@ -499,16 +499,18 @@
   // the running build was made (its stamp); unknown commit time = not offered.
   let engineHeadMs = $state(null);
   let buildStampMs = $state(null);
+  let headBuildStamp = $state(null);   // Build-Stamp of the available engine's published build (same as ours = same extension)
   fetch(chrome.runtime.getURL('build-stamp.txt')).then((r) => r.ok ? r.text() : '').then((t) => { const n = Number(String(t).trim()); if (n > 0) buildStampMs = n; }).catch(() => {});
   $effect(() => {
     const h = engineHead;
     if (!h) { engineHeadMs = null; return; }
-    chrome.runtime.sendMessage({ type: 'scraper:commit-time', sha: h }).then((r) => { engineHeadMs = r?.ms ?? null; }).catch(() => { engineHeadMs = null; });
+    chrome.runtime.sendMessage({ type: 'scraper:commit-time', sha: h }).then((r) => { engineHeadMs = r?.ms ?? null; headBuildStamp = r?.buildStamp ?? null; }).catch(() => { engineHeadMs = null; headBuildStamp = null; });
   });
   const engineStale = $derived(
     !!runningSha && runningSha !== 'unknown' && !!engineHead && !runningSha.startsWith(engineHead.slice(0, 12))
       && !engineHead.startsWith(runningSha.slice(0, 12))
       && engineHeadMs != null && buildStampMs != null && engineHeadMs > buildStampMs
+      && !(headBuildStamp != null && headBuildStamp === buildStampMs)
   );
 
   const relLabel = { same: 'identical', ahead: 'we are ahead', behind: 'we are behind (clone/ff)', diverged: 'diverged', unrelated: 'unrelated' };

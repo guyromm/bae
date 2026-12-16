@@ -393,8 +393,9 @@ export async function engineBuildRef(db, scraperId = 'engine', forSha = null) {
     const o = await readObject(new Map([[cur, hexToBytes(r.rows[0].hex)]]), cur);
     const text = bytesToStr(o?.payload || new Uint8Array());
     const eng = (/^Engine-Sha: ([0-9a-f]{40})$/m.exec(text) || [])[1] || null;
-    if (!tip) tip = { sha: cur, builtFor: eng };
-    if (!forSha || eng === forSha) return { sha: cur, builtFor: eng };
+    const stamp = Number((/^Build-Stamp: (\d+)$/m.exec(text) || [])[1]) || null;
+    if (!tip) tip = { sha: cur, builtFor: eng, stamp };
+    if (!forSha || eng === forSha) return { sha: cur, builtFor: eng, stamp };
     cur = (/^parent ([0-9a-f]{40,64})$/m.exec(text) || [])[1] || null;
   }
   return tip || { sha: b, builtFor: null };
