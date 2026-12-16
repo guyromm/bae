@@ -31,7 +31,7 @@ import { SCHEMA_VERSION, runMigrations, engineMigrationStatus, engineMigrationCo
 import { appMigrationStatusFor, appMigrationConsent, appMigrateDownFor } from '../db/scraper-git.js';
 import { generateInstanceKey, validInstanceKey, signObject, generateEncKey, sealFor, openSealed, fingerprint, verifyObject } from '../shared/instance-key.js';
 import { updateCandidate, listUpdateCandidates, keepCandidate, purgeCandidate, isIgnoredUpdate, signatureReport, pinnedSignerKeys } from '../db/update-candidates.js';
-import { checkoutScraper, checkoutScraperWithGit, instantiateScraper, exportBundle, importBundle, repoSummary, objectIndex, exportBundlePlan, exportObjects, importObjectsPart, exportGraph, analyzeGenealogy, cloneScraper, mergeScraper, finalizeMerge, fetchPeerAsBranch, recordCodeEvent, missingCommits, headContains, engineBuildRef } from '../db/scraper-git.js';
+import { checkoutScraper, checkoutScraperWithGit, instantiateScraper, exportBundle, importBundle, repoSummary, objectIndex, exportBundlePlan, exportObjects, importObjectsPart, exportGraph, analyzeGenealogy, cloneScraper, mergeScraper, finalizeMerge, fetchPeerAsBranch, recordCodeEvent, missingCommits, headContains, engineBuildRef, commitTimeMs } from '../db/scraper-git.js';
 import { enabledScraperRuntimes } from './scraper-runtime.js';
 import { describeMeta, findDecl, checkValue } from './meta-keys.js';
 import { initConfigIo, listConfigEntities, exportConfig, analyzeImport, applyImport } from './config-io.js';
@@ -1629,6 +1629,13 @@ self.onmessage = async (e) => {
         }
         if (!files.length) throw new Error(`engine repo @${String(co.sha).slice(0, 8)} has no dist/ — commit the built dist into the engine repo (./build.sh then git add -A) before packaging`);
         result = { sha: builtFor || co.sha, buildSha: co.sha, files };
+        break;
+      }
+
+      case 'scraper:commit-time': {
+        // For the update banner (12-16): when was the available engine committed? Compared with the running build's stamp,
+        // so an engine OLDER than the running build (a reinstall from a newer zip) is never offered as an update.
+        result = { ms: await commitTimeMs(db, payload.scraperId || 'engine', payload.sha) };
         break;
       }
 

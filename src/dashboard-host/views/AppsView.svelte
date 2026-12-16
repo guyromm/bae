@@ -494,9 +494,21 @@
   // scraper_git_ref). Reading a non-existent field yields undefined, which would silently
   // make engineStale ALWAYS false — a banner that can never fire is worse than none.
   const engineHead = $derived((engineRepo?.installed_sha || '').slice(0, 40));
+  // NEVER OFFER A DOWNGRADE (12-16): after a reinstall from a newer zip, the store still holds the older engine it pulled
+  // before ("Running 08e6ee3 · available 1c505c1"). The available engine counts as newer only when it was committed after
+  // the running build was made (its stamp); unknown commit time = not offered.
+  let engineHeadMs = $state(null);
+  let buildStampMs = $state(null);
+  fetch(chrome.runtime.getURL('build-stamp.txt')).then((r) => r.ok ? r.text() : '').then((t) => { const n = Number(String(t).trim()); if (n > 0) buildStampMs = n; }).catch(() => {});
+  $effect(() => {
+    const h = engineHead;
+    if (!h) { engineHeadMs = null; return; }
+    chrome.runtime.sendMessage({ type: 'scraper:commit-time', sha: h }).then((r) => { engineHeadMs = r?.ms ?? null; }).catch(() => { engineHeadMs = null; });
+  });
   const engineStale = $derived(
     !!runningSha && runningSha !== 'unknown' && !!engineHead && !runningSha.startsWith(engineHead.slice(0, 12))
       && !engineHead.startsWith(runningSha.slice(0, 12))
+      && engineHeadMs != null && buildStampMs != null && engineHeadMs > buildStampMs
   );
 
   const relLabel = { same: 'identical', ahead: 'we are ahead', behind: 'we are behind (clone/ff)', diverged: 'diverged', unrelated: 'unrelated' };

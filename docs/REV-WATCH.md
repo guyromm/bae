@@ -65,7 +65,8 @@ The always-loaded CLAUDE.md keeps only the rule lines; this file keeps the detai
 Consumers cannot build. `./build.sh` therefore ends with `tools/publish-build.sh`: the built `dist/` becomes one commit on
 the engine repo's `build` branch (tree = `dist/` only, message trailer `Engine-Sha: <source commit>`), made through a
 temporary index, so the working tree and the source branch are untouched. Published only when the built sources equal HEAD.
-- Push it with the engine: `git push -q local ext-sqlite && git push -q local build` (fast-forward; never to GitHub).
+- publish-build pushes it to the DB store itself, parented on the store's build tip (either dev host may have built
+  last), so it is always a fast-forward. Never pushed to GitHub. No local `build` branch is kept (refs/build/last).
 - P2P serves the build tip only with the engine head its trailer names; a consumer keeps it only then, records
   `_meta engine_build_for`, and asks peers again while it holds a head without its build.
 - The Apps page "Update available" button zips that build plus the install's own `bootstrap.json`; dragging the zip onto

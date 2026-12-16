@@ -85,8 +85,15 @@
                 (SELECT installed_sha FROM scraper WHERE scraper_id='engine')    AS head`);
       const running = String(r?.rows?.[0]?.running || '');
       const head = String(r?.rows?.[0]?.head || '');
-      engineUpdate = !!running && running !== 'unknown' && !!head
+      let differ = !!running && running !== 'unknown' && !!head
         && !running.startsWith(head.slice(0, 12)) && !head.startsWith(running.slice(0, 12));
+      // Newer only (12-16): the available engine must be committed after the running build was made, as in the banner.
+      if (differ) {
+        const ms = (await chrome.runtime.sendMessage({ type: 'scraper:commit-time', sha: head }))?.ms;
+        const stamp = Number((await (await fetch(chrome.runtime.getURL('build-stamp.txt'))).text()).trim());
+        differ = !!ms && stamp > 0 && ms > stamp;
+      }
+      engineUpdate = differ;
     } catch { engineUpdate = false; }
   }
 
