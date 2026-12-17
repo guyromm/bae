@@ -2175,7 +2175,11 @@ function leaveDataRoom(slug) {
 async function syncDataRooms() {
   if (!discRoom) return;
   const enabled = await refreshEnabledApps();
-  const want = new Set(enabled.map(a => a.app));
+  await loadConsumerScope();   // one _meta read; the scope may have been written at boot after the first load
+  // A SCOPED CONSUMER JOINS ONLY ITS SCOPE'S ROOMS (12-17). Apps it took before its scope was stored stay installed with
+  // their data, but no longer join rooms: one consumer in ~40 rooms made every peer's arrival ~40 simultaneous handshakes,
+  // which its busy page could not answer, so none formed (its forum stayed empty).
+  const want = new Set(enabled.map(a => a.app).filter((slug) => appInConsumerScope(slug)));
   for (const slug of want) joinDataRoom(slug);
   for (const slug of [...dataRooms.keys()]) if (!want.has(slug)) leaveDataRoom(slug);
   await syncZipRooms(enabled);
