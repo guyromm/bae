@@ -13,14 +13,14 @@ const clockAt = () => { let now = 1_000_000; const c = () => now; c.add = (ms) =
 { // the 12-16 flood: 5 catalogs/s from one name → 12 per minute pass, then a penalty
   const c = clockAt(); const b = createBudget(undefined, c); let ok = 0, pen = 0;
   for (let i = 0; i < 300; i++) { const r = b.allow('peer:flood', 'disc', 'engine'); if (r.ok) ok++; if (r.newlyPenalised) pen++; c.add(200); }
-  t('flood: at most 12 in the first minute', ok <= 12, true);
+  t('flood: at most 60 in the first minute', ok <= 60, true);
   t('flood: penalised', pen >= 1, true);
   const s = b.stats().find((x) => x.identity === 'peer:flood');
-  t('flood: counted', s.refused > 250, true);
+  t('flood: counted', s.refused > 200, true);
 }
 { // penalty grows and an hour of quiet forgives
   const c = clockAt(); const b = createBudget({ refuseStrikes: 3 }, c);
-  const flood = () => { for (let i = 0; i < 40; i++) { b.allow('x', 'r', 'engine'); c.add(10); } };
+  const flood = () => { for (let i = 0; i < 100; i++) { b.allow('x', 'r', 'engine'); c.add(10); } };
   flood(); const p1 = b.stats()[0].ignoredForS;
   c.add(61_000); flood(); const p2 = b.stats()[0].ignoredForS;
   t('penalty doubles', p2 > p1, true);
@@ -29,12 +29,12 @@ const clockAt = () => { let now = 1_000_000; const c = () => now; c.add = (ms) =
 { // a crowd of throwaway names cannot pass the room cap
   const c = clockAt(); const b = createBudget(undefined, c); let ok = 0;
   for (let i = 0; i < 1000; i++) { if (b.allow(`peer:n${i}`, 'disc', 'engine').ok) ok++; c.add(10); }
-  t('room cap holds against new names', ok, 120);
+  t('room cap holds against new names', ok, 300);
 }
 { // the public identity gets half, other actions are independent
   const c = clockAt(); const b = createBudget(undefined, c); let ok = 0;
   for (let i = 0; i < 50; i++) if (b.allow('public', 'pub', 'engine').ok) ok++;
-  t('public half budget', ok, 6);
+  t('public half budget', ok, 30);
   t('other action unaffected', b.allow('peer:b', 'disc', 'reqbundle').ok, true);
 }
 { // a refused message costs no budget; prune forgets old identities
@@ -47,6 +47,12 @@ const clockAt = () => { let now = 1_000_000; const c = () => now; c.add = (ms) =
   const c = clockAt(); const b = createBudget(undefined, c); let refused = 0;
   for (let k = 0; k < 120; k++) { for (let i = 0; i < 40; i++) { if (!b.allow('fp:a', `data-app${i}`, 'seeds').ok) refused++; if (!b.allow('fp:a', `data-app${i}`, 'seedwant').ok) refused++; } c.add(30_000); }
   t('one catalog per app room passes', refused, 0);
+}
+{ // 12-17: a rejoin/release burst (20 catalogs in 10 s, then every 30 s) is not refused
+  const c = clockAt(); const b = createBudget(undefined, c); let refused = 0;
+  for (let i = 0; i < 20; i++) { if (!b.allow('fp:g', 'disc', 'engine').ok) refused++; c.add(500); }
+  for (let i = 0; i < 60; i++) { if (!b.allow('fp:g', 'disc', 'engine').ok) refused++; c.add(30_000); }
+  t('release burst passes', refused, 0);
 }
 console.log(`${fail ? 'FAIL' : 'ok'}: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
