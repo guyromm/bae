@@ -102,6 +102,24 @@ fetch_engine_objects() {
 # the running build is not disk HEAD and the tree is clean, rebuild — except during the nightly backup (.backups/STATUS
 # RUNNING) and the 01:30-04:30Z no-build window; then it happens on the first cycle after.
 running_sha() { ./psql -tA "SELECT value FROM _meta WHERE key='running_build_sha'" 2>/dev/null | tr -d '[:space:]'; }
+# RESTART WORKERS WHOSE SCRIPT CHANGED (12-17). A worker is a long-running bash loop that read its script at start;
+# an update that edits tools/<x>.sh leaves the old loop running (app-sync-monitor ran Oct-28 code until 12-17 and
+# missed a filter added 11-28; export-monitor, ext-health, p2p-heal ran pre-12-16 code). After an update, restart
+# every WORKERS[...] entry whose command names a changed tools/*.sh — never this worker itself.
+restart_changed_workers() {
+  local from="$1" to="$2" f base names n
+  for f in $(git diff --name-only "$from" "$to" -- 'tools/*.sh' 2>/dev/null); do
+    base=$(basename "$f")
+    [ "$base" = "engine-autoupdate.sh" ] && continue
+    names=$(grep -oE "^[[:space:]]*WORKERS\[[a-z0-9-]+\]=.*${base}" "$DIR/tmux.sh" 2>/dev/null | sed -E 's/^[[:space:]]*WORKERS\[([a-z0-9-]+)\].*/\1/')
+    for n in $names; do
+      [ "$n" = "engine-autoupdate" ] && continue
+      log "restarting worker $n ($base changed)"
+      ( cd "$DIR" && source ./tmux.sh >/dev/null 2>&1 && stop "$n" >/dev/null 2>&1; start "$n" >/dev/null 2>&1 ) || log "WARN: restart of $n failed"
+    done
+  done
+}
+
 rebuild_if_running_behind() {
   local rs; rs=$(running_sha)
   [ -z "$rs" ] && return 0
@@ -214,6 +232,7 @@ while true; do
   done
   if [ -n "$ok" ]; then
     log "DONE: rebuilt + restarted at @${dbh:0:8}; backend alive."
+    restart_changed_workers "$dkh" "$dbh"
     # Engine migrations ran at boot. A DESTRUCTIVE/HEAVY one waits for consent (scraper:migrate-consent
     # {slug:'engine', id}) and the engine runs on the old schema until then — surface it, never silently.
     blocked=$(node tools/db.mjs -tA "SELECT value FROM _meta WHERE key='engine_migration_blocked'" 2>/dev/null | head -1)
