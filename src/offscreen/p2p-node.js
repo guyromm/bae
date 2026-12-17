@@ -5918,8 +5918,25 @@ async function autoReseedCheckInner() {
     // Get all existing seeds
     const seedResult = await _execWorker('snap:seed-list', {});
     if (seedResult?.error) return;
-    const allSeeds = Array.isArray(seedResult?.seeds) ? seedResult.seeds
+    let allSeeds = Array.isArray(seedResult?.seeds) ? seedResult.seeds
       : Array.isArray(seedResult) ? seedResult : [];
+    // A SEED OF A TABLE THAT NO LONGER EXISTS IS RETIRED (12-17). An app's tables were dropped on 12-15 04:03Z while its
+    // seeds stayed live, so every tick's growth check ran SELECT MAX(rowid) on a missing table (1,062 worker errors in
+    // two days) and peers were still offered a seed that could not be served. One sqlite_master read per tick.
+    {
+      const tr = await _queryWorker(`SELECT name FROM sqlite_master WHERE type IN ('table','view')`, []).catch(() => null);
+      if (tr?.rows?.length) {
+        const have = new Set(tr.rows.map((x) => x.name));
+        const gone = allSeeds.filter((x) => !x.retired_at && !have.has(x.table_name));
+        for (const g of gone) {
+          if (_activating.has(g.id)) continue;
+          try { deactivateSeed(g.id); } catch {}
+          await _execWorker('snap:seed-retire', { seedId: g.id }).catch(() => {});
+          logMsg(`seed #${g.id} ${g.table_name}.${g.flavor} retired: its table no longer exists`);
+        }
+        if (gone.length) allSeeds = allSeeds.filter((x) => have.has(x.table_name));
+      }
+    }
     syncClosedRanges(allSeeds);
     // A TABLE THAT GOT ITS FIRST ROWS AFTER P2P STARTED HAD NO SEED UNTIL A RESTART (#37 e2e, 2026-11-29). First seeds were
     // cut only at P2P start (autoCreateSeeds) or after a P2P ingest, and this check only refreshes EXISTING seeds. So a
