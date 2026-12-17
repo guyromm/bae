@@ -132,7 +132,10 @@ rebuild_if_running_behind() {
   [ $(( now - last_build )) -lt "$MIN_INTERVAL" ] && return 0
   last_build=$now
   alert "rebuild:$dkh" "REBUILD: running build @${rs:0:8} is behind disk HEAD @${dkh:0:8} (a local merge) — ./build.sh"
-  ./build.sh >>"$LOGFILE" 2>&1 || log "WARN: build.sh non-zero exit — check $LOGFILE"
+  # setsid: the build runs in its own session, so stopping THIS worker (tmux kills the pane's process group) can no longer
+  # kill build.sh between its 'stop chrome' and 'start chrome' (12-17 08:04Z, 14:3xZ: Chrome came back outside its pane
+  # via ext-health and capture was down ~9 min). The worker still waits for it.
+  setsid ./build.sh >>"$LOGFILE" 2>&1 || log "WARN: build.sh non-zero exit — check $LOGFILE"
 }
 
 log "watching (poll ${INTERVAL}s, min rebuild gap ${MIN_INTERVAL}s, port='${CfT_PORT:-auto}', log=$LOGFILE)"
@@ -220,7 +223,10 @@ while true; do
   fi
 
   log "build.sh (stops/starts chrome at same profile)…"
-  ./build.sh >>"$LOGFILE" 2>&1 || log "WARN: build.sh non-zero exit — check $LOGFILE"
+  # setsid: the build runs in its own session, so stopping THIS worker (tmux kills the pane's process group) can no longer
+  # kill build.sh between its 'stop chrome' and 'start chrome' (12-17 08:04Z, 14:3xZ: Chrome came back outside its pane
+  # via ext-health and capture was down ~9 min). The worker still waits for it.
+  setsid ./build.sh >>"$LOGFILE" 2>&1 || log "WARN: build.sh non-zero exit — check $LOGFILE"
 
   # VERIFY the rebuild took: chrome must come back and the backend answer. build.sh
   # restarts chrome; give it time, then confirm ./psql responds. If the SW is still on the

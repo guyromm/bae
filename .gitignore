@@ -87,3 +87,4 @@ dist-ff/
 
 # Instance overlay (private repo per instance): code that talks to this instance's central systems (#37/12).
 /overlay/
+.build.lock

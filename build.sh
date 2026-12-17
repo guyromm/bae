@@ -9,6 +9,10 @@
 set -euo pipefail
 DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )"
 cd "$DIR"
+# ONE BUILD AT A TIME (12-17). Two builds interleaving (an agent's and engine-autoupdate's) stop and start Chrome under
+# each other. The lock is held for the whole build; a second build waits for the first.
+exec 9>"$DIR/.build.lock"
+flock 9
 
 # Backup safety: `stop chrome` / `start chrome` (tmux.sh) wait for a running snapshot dump themselves.
 
