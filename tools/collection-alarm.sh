@@ -178,12 +178,17 @@ while true; do
       shout "*** APP WALL *** an app collector stopped at a wall and needs a human (clear the _meta key after looking): $(echo "$AW" | cut -c1-300)"
     fi
     AGEI=${AGE%.*}
+    RX=""; [ "${NEW:-0}" -lt "$NEW_MIN" ] 2>/dev/null && RX="$(rx_targets)"   # reactions-on count, only when it can matter
     if [ "${AGEI:-9999}" -gt "$CAP_MAX_MIN" ] 2>/dev/null; then
       shout "*** CAPTURE DEAD *** nothing captured for ${AGE}min — COLLECTION IS DOWN. | $(bash "$DIR/tools/proxy-cause.sh")"
     elif [ "${C15:-0}" -eq 0 ] 2>/dev/null; then
       # stall-diag: snapshot debugger/offscreen state now; a restart destroys it (2026-10-19 21:07 stall)
       shout "*** CAPTURE STALLED *** 0 captures in 15m (cap_age=${AGE}min). | $(bash "$DIR/tools/proxy-cause.sh") | $(cd "$DIR" && timeout 20 node tools/stall-diag.mjs "${CfT_PORT:-9223}" --line 2>&1 | tail -1)"
-    elif [ "${NEW:-0}" -lt "$NEW_MIN" ] 2>/dev/null && [ "$(rx_targets)" = "0" ]; then
+    elif [ "${NEW:-0}" -lt "$NEW_MIN" ] 2>/dev/null && [ -z "$RX" ]; then
+      # UNKNOWN IS NOT 'ON' (12-17). The reactions-on count failed (DB restarting for an engine update) and the empty
+      # answer fell through to LOW YIELD, although every FB target is posts-only (04:3xZ and 14:3xZ alarms).
+      say "FB reactions on/off unknown (count query failed, DB busy?) — FB yield alarm skipped this cycle"
+    elif [ "${NEW:-0}" -lt "$NEW_MIN" ] 2>/dev/null && [ "$RX" = "0" ]; then
       # FB REACTIONS OFF BY CONFIG (2026-10-20, the maintainer: every FB target posts-only). No target collects reactions, so 0 new
       # reactors is the intended state, not low yield: log it, never escalate. Any target with collect_reactions=1
       # brings the yield alarms back unchanged.
