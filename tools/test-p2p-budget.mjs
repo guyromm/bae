@@ -54,5 +54,12 @@ const clockAt = () => { let now = 1_000_000; const c = () => now; c.add = (ms) =
   for (let i = 0; i < 60; i++) { if (!b.allow('fp:g', 'disc', 'engine').ok) refused++; c.add(30_000); }
   t('release burst passes', refused, 0);
 }
+{ // 12-17: a data-catalog flood in one room penalises that action only; the peer's engine catalogs still pass
+  const c = clockAt(); const b = createBudget(undefined, c);
+  for (let i = 0; i < 200; i++) { b.allow('fp:g', 'data-x', 'seeds'); c.add(50); }
+  t('seeds penalised', b.allow('fp:g', 'data-x', 'seeds').ok, false);
+  t('engine still passes', b.allow('fp:g', 'disc', 'engine').ok, true);
+  t('seeds in another room pass', b.allow('fp:g', 'data-y', 'seeds').ok, true);
+}
 console.log(`${fail ? 'FAIL' : 'ok'}: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
