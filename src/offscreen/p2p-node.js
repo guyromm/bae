@@ -2198,7 +2198,9 @@ async function syncZipRooms(enabledApps = null) {
   for (const [tag, gate] of want) {
     let z = _zipRooms.get(tag);
     if (!z) z = joinZipDisc(gate);
-    const slugs = new Set(enabled.map((a) => a.app).filter((slug) => zipHasApp(gate.entry, slug)));
+    // A scoped consumer's own zips carry only its scope's apps (12-17: a consumer that was parent of two 'apps all' zips
+    // joined a room per installed app for each, ~76 rooms, while its own scope was 2 apps).
+    const slugs = new Set(enabled.map((a) => a.app).filter((slug) => zipHasApp(gate.entry, slug) && appInConsumerScope(slug)));
     for (const slug of slugs) if (!z.data.has(slug)) joinZipData(z, slug);
     for (const slug of [...z.data.keys()]) if (!slugs.has(slug)) { try { z.data.get(slug).room.leave(); } catch {} z.data.delete(slug); }
   }
