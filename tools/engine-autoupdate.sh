@@ -91,6 +91,27 @@ fetch_engine_objects() {
   git fetch p2p://local/engine refs/heads/ext-sqlite 2>&1 | tail -3 | while read -r l; do log "  fetch: $l"; done
 }
 
+# RUNNING BEHIND DISK = REBUILD (guy 12-17: "a failsafe that does not go through an llm"). A merge made on this host
+# (the agent's own commit, a public-copy fast-forward) moves disk HEAD past the running build without any store
+# update, and nothing rebuilt it: the Apps tab showed "out of date" until the agent ran ./build.sh by hand. Whenever
+# the running build is not disk HEAD and the tree is clean, rebuild — except during the nightly backup (.backups/STATUS
+# RUNNING) and the 01:30-04:30Z no-build window; then it happens on the first cycle after.
+running_sha() { ./psql -tA "SELECT value FROM _meta WHERE key='running_build_sha'" 2>/dev/null | tr -d '[:space:]'; }
+rebuild_if_running_behind() {
+  local rs; rs=$(running_sha)
+  [ -z "$rs" ] && return 0
+  case "$dkh" in "$rs"*) return 0;; esac
+  tree_dirty && { log "running @${rs:0:8} behind disk @${dkh:0:8}, but the tree is DIRTY — not rebuilding"; return 0; }
+  grep -q '^RUNNING' "$DIR/.backups/STATUS" 2>/dev/null && { log "running behind disk; backup RUNNING — rebuild after it"; return 0; }
+  local hm; hm=$((10#$(date -u +%H%M)))
+  if [ "$hm" -ge 130 ] && [ "$hm" -lt 430 ]; then log "running behind disk; 01:30-04:30Z no-build window — rebuild after it"; return 0; fi
+  local now; now=$(date +%s)
+  [ $(( now - last_build )) -lt "$MIN_INTERVAL" ] && return 0
+  last_build=$now
+  alert "rebuild:$dkh" "REBUILD: running build @${rs:0:8} is behind disk HEAD @${dkh:0:8} (a local merge) — ./build.sh"
+  ./build.sh >>"$LOGFILE" 2>&1 || log "WARN: build.sh non-zero exit — check $LOGFILE"
+}
+
 log "watching (poll ${INTERVAL}s, min rebuild gap ${MIN_INTERVAL}s, port='${CfT_PORT:-auto}', log=$LOGFILE)"
 
 while true; do
@@ -105,11 +126,11 @@ while true; do
     fi
     continue
   fi
-  [ "$dbh" = "$dkh" ] && { alert_clear; continue; }   # already running the latest — quiet no-op
+  [ "$dbh" = "$dkh" ] && { alert_clear; rebuild_if_running_behind; continue; }   # disk = store head; rebuild if running lags
   # Disk AHEAD of the DB-store head (we pulled/merged newer code by hand; the peer hasn't caught up) is
   # the normal dev state, NOT divergence — quiet no-op. (Used to fall through to a false "diverged" HALT.)
   if git cat-file -e "$dbh" 2>/dev/null && git merge-base --is-ancestor "$dbh" "$dkh" 2>/dev/null; then
-    alert_clear; continue
+    alert_clear; rebuild_if_running_behind; continue
   fi
 
   log "DB-store engine @${dbh:0:8} differs from disk @${dkh:0:8} — evaluating update"
