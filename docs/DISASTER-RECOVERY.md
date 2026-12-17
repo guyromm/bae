@@ -85,6 +85,11 @@ For each item: is it backed up today, and where does it come from on restore?
    has). Verified 2026-10-16: full + incrementals of fb_comments_snapshot restored into a fresh DB matched the
    live table exactly (rows, distinct ids, seen_at range). The same incremental export is in the dashboard:
    Snapshots → Dump → "Incremental" (rows after a rowid, prefilled from the last export).
+   **ORPHAN TABLES ARE ARCHIVED RAW (since 2026-12-17).** A snapshot table no enabled app declares (its app disabled,
+   uninstalled, or the table renamed) cannot go through snap:dump, so each night the backup copies it WHOLE as
+   `<table>.raw.jsonl.gz` (one JSON object per row: every column plus `__rowid`; listed under `rawArchived` in
+   `RANGES.json`). Restore: create the table from the app's schema (or from the column names in the file) and INSERT
+   each row's columns (drop `__rowid`); the newest folder's copy is complete on its own.
 5. Restore `r` (once we back it up): `rImportRun`.
 6. Restore config/target tables + `_meta` config keys (from their new daily backup):
    `node tools/restore-config.mjs .backups/<date>/`. **SECRETS ARE NOT IN `config-backup.json` (since 2026-12-14,

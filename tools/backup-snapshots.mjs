@@ -16,6 +16,7 @@
 
 import { mkdirSync, writeFileSync, appendFileSync, statSync, readFileSync, existsSync, renameSync, rmSync } from 'fs';
 import { resolve, join, dirname, basename } from 'path';
+import { gzipSync } from 'zlib';
 
 // INCREMENTAL CHAIN (2026-10-16). A FULL dump of every snapshot table every night took 2-3 h (one table is
 // 33G / 6.6M rows and grows ~2.7G/day), halved capture for ~2 h and wrote ~40G/day. Now: one FULL dump, then
@@ -159,6 +160,29 @@ async function main() {
     try { return await work; } finally { clearInterval(tick); }
   };
 
+  const rawArchived = [];
+  const rawArchive = async (t) => {
+    const lines = []; let last = 0;
+    for (;;) {
+      const r = await evalPage(conn, `
+        (async () => { try {
+          const r = await chrome.runtime.sendMessage({ type: 'db:query',
+            sql: ${JSON.stringify(`SELECT rowid AS __rowid, * FROM "${t}" WHERE rowid > ? ORDER BY rowid LIMIT 2000`)}, params: [${last}] });
+          return r || {};
+        } catch (e) { return { __error: String(e && e.message || e) }; } })()`);
+      if (r?.error) throw new Error(String(r.error));
+      const rows = r?.rows || [];
+      for (const row of rows) lines.push(JSON.stringify(row));
+      if (rows.length < 2000) break;
+      last = Number(rows[rows.length - 1].__rowid);
+      await new Promise((res) => setTimeout(res, 200));   // yield the single DB connection between pages
+    }
+    const file = join(outDir, `${t}.raw.jsonl.gz`);
+    writeFileSync(file, gzipSync(Buffer.from(lines.length ? lines.join('\n') + '\n' : '')));
+    fileCount++; totalBytes += statSync(file).size;
+    return lines.length;
+  };
+
   const dumpOne = async (t, sinceRowid) => {
     const spec = { table: t, mode: 'all' };
     if (sinceRowid != null) spec.sinceRowid = sinceRowid;
@@ -184,7 +208,19 @@ async function main() {
     }
     if (res?.error) {
       // An unknown/orphan table is EXPECTED and non-fatal; anything else is a real failure.
-      if (/unknown snapshot table/i.test(res.error)) { skipped.push(t); console.error(`  skip ${t} (not in any app's snapshotMap)`); continue; }
+      if (/unknown snapshot table/i.test(res.error)) {
+        // AN ORPHAN TABLE IS STILL BACKED UP, RAW (2026-12-17). A table whose app is disabled, uninstalled or renamed its
+        // table (shops_* after the shops retirement, an old seloger_listings_snapshot) has no declared identity, so
+        // snap:dump refuses it, and it silently dropped out of every nightly set while its rows still lived only in the
+        // live DB and in older chains (which rotate away). Copy it whole, by rowid, as <table>.raw.jsonl.gz: one JSON
+        // object per row, all columns plus __rowid. Restore: INSERT the rows back (docs/DISASTER-RECOVERY.md).
+        try {
+          const n = await rawArchive(t);
+          rawArchived.push(`${t} (${n} rows)`);
+          console.error(`  ${t}: not in any app's snapshotMap -> archived raw (${n} rows)`);
+        } catch (e) { skipped.push(t); console.error(`  skip ${t} (not in any app's snapshotMap; raw archive FAILED: ${e.message})`); }
+        continue;
+      }
       throw new Error(`${t}: ${res.error}`);
     }
     // 3. Stream THIS table's files out IMMEDIATELY. snap:dump CLEARS snap-transfer/ at the start of
@@ -260,18 +296,18 @@ async function main() {
     }
     dumped.push(t);
   }
-  if (!dumped.length) throw new Error('no table could be dumped (all unknown to the extension)');
+  if (!dumped.length && !rawArchived.length) throw new Error('no table could be dumped (all unknown to the extension)');
   conn.close();
   rmSync(progressPath, { force: true });   // a heartbeat, not part of the backup set
 
   // Record what this folder holds, then advance the chain — only now that EVERY table succeeded.
-  writeFileSync(join(outDir, 'RANGES.json'), JSON.stringify({ stamp, kind: fullRun ? 'full' : 'incremental', chainFull: fullRun ? stamp : chain.full, ranges }, null, 1));
+  writeFileSync(join(outDir, 'RANGES.json'), JSON.stringify({ stamp, kind: fullRun ? 'full' : 'incremental', chainFull: fullRun ? stamp : chain.full, ranges, rawArchived }, null, 1));
   if (fullRun) writeFileSync(join(outDir, '.FULL'), '');
   const next = fullRun ? { full: stamp, days: [stamp], tables: {} } : { ...chain, days: [...new Set([...(chain.days || []), stamp])], tables: { ...(chain.tables || {}) } };
   for (const [t, r] of Object.entries(ranges)) next.tables[t] = Number(r.toRowid);
   writeFileSync(chainPath + '.tmp', JSON.stringify(next, null, 1)); renameSync(chainPath + '.tmp', chainPath);
   console.error(`chain: ${fullRun ? 'new full' : 'incremental'} — ${Object.keys(next.tables).length} table cutoffs recorded (chain from ${next.full}, ${next.days.length} day(s))`);
-  console.error(`OK: ${dumped.length} tables (${skipped.length} skipped), ${fileCount} files, ${(totalBytes/1e6).toFixed(1)}MB → ${outDir}`);
+  console.error(`OK: ${dumped.length} tables (${skipped.length} skipped${rawArchived.length ? `, ${rawArchived.length} orphan(s) archived raw` : ''}), ${fileCount} files, ${(totalBytes/1e6).toFixed(1)}MB → ${outDir}`);
   process.exit(0);
 }
 
