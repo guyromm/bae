@@ -166,6 +166,23 @@ const _trackedPCs = new Set();
     P[fn] = function (...a) { _trackedPCs.add(this); return orig.apply(this, a); };
   }
 })();
+// Close only the connections to the given peers (12-17). Every room of one appId shares ONE RTCPeerConnection per peer
+// (Trystero SharedPeerManager), and Trystero reuses it while it is merely stuck (connectionState 'connecting', or a dead
+// channel that never closed), so new rooms with that peer never form. Closing that peer's PC forces a fresh handshake;
+// closing EVERY PC (closeAllPeerConnections) also dropped the healthy links to every other peer, every few minutes.
+function closePeerConnectionsOf(peerIds) {
+  const want = new Set(peerIds), pcs = new Set();
+  const rooms = [discRoom, pubRoom, ...dataRooms.values()];
+  for (const [, z] of _zipRooms) { rooms.push(z.disc); for (const [, d] of z.data) rooms.push(d.room); }
+  for (const r of rooms) {
+    let peers = {};
+    try { peers = r?.getPeers?.() || {}; } catch {}
+    for (const [pid, pc] of Object.entries(peers)) if (want.has(pid) && pc) pcs.add(pc);
+  }
+  let n = 0;
+  for (const pc of pcs) { try { if (pc.connectionState !== 'closed') { pc.close(); n++; } } catch {} _trackedPCs.delete(pc); }
+  return n;
+}
 function closeAllPeerConnections() {
   let n = 0;
   for (const pc of [..._trackedPCs]) {
@@ -1527,7 +1544,19 @@ function roomWatchdogTick() {
   _rw.data = noData.length && dataRooms.size ? _rw.data + 1 : 0;
   if (!noData.length) _rw.back.data = 120e3;
   const iReset = noData.some((pid) => selfId < pid);
-  if (_rw.data >= (iReset ? 3 : 9)) { _rwFire('data', `${noData.map(peerLabel).join(', ')} in the trust room but in no data room for ${_rw.data} min${iReset ? '' : ' (the lower-id side did not reset)'}`, rejoinAllRooms); _rw.data = 0; }
+  // TARGETED (12-17): close only the missing peers' shared connection, then rejoin the data rooms. The all-rooms path
+  // closed every connection to every peer every 3-9 min while one consumer stayed out (a dev host's links to the other
+  // dev host dropped each time); it stays only for when no trusted peer is in any data room at all.
+  const anyInData = [..._trustGroupPeers.keys()].some((pid) => isTrustGroupPeer(pid) && inData.has(pid));
+  const resetMissing = () => {
+    const n = closePeerConnectionsOf(noData);
+    persistP2p('warn', `room watchdog: closed ${n} connection(s) to ${noData.map(peerLabel).join(', ')} only; rejoining data rooms`);
+    for (const slug of [...dataRooms.keys()]) leaveDataRoom(slug);
+    leaveZipRooms();
+    syncDataRooms().catch((e) => logMsg(`data rooms: ${e?.message || e}`));
+    syncTrustRooms().catch(() => {});
+  };
+  if (_rw.data >= (iReset ? 3 : 9)) { _rwFire('data', `${noData.map(peerLabel).join(', ')} in the trust room but in no data room for ${_rw.data} min${iReset ? '' : ' (the lower-id side did not reset)'}`, anyInData ? resetMissing : rejoinAllRooms); _rw.data = 0; }
   // (d) ONE APP ROOM DEAD (2026-11-05). After dev-a's 08:07Z restart dev-b was back in the engine data room and the
   // trust room within ~10 min, but the yad2/instagram/facebook/hulyo/lastminute rooms never re-formed (handshakes timed
   // out at 08:16-08:17Z). (c) didn't fire because the peer WAS in a data room (engine), and (a) didn't because a peer was
