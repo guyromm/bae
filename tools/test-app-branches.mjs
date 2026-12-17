@@ -131,5 +131,21 @@ await seedStore(eAhead, 'engine', [['refs/heads/ext-sqlite', M2], ['HEAD', 'ref:
 await importBundle(eBehind, await exportBundle(eAhead, 'engine'));
 ok(refsOf(eBehind, 'engine')['refs/heads/ext-sqlite'] === M2 && installedOf(eBehind, 'engine') === M2, `engine: a peer ahead fast-forwards ext-sqlite and installed (got ${String(refsOf(eBehind, 'engine')['refs/heads/ext-sqlite']).slice(0, 7)} / ${String(installedOf(eBehind, 'engine')).slice(0, 7)})`);
 
+// 10. ENGINE (12-17): a Chrome stop (./build.sh) in the middle of importing a BEHIND peer's bundle must not leave
+// the peer's refs. Simulated by failing every query once the objects are in and something other than an object/ref INSERT runs.
+const eCrash = mkdb(), eOld = mkdb();
+await seedStore(eCrash, 'engine', [['refs/heads/ext-sqlite', M2], ['refs/heads/master', M2], ['HEAD', 'ref: refs/heads/ext-sqlite']], M2);
+await seedStore(eOld, 'engine', [['refs/heads/ext-sqlite', M1], ['refs/heads/master', M1], ['HEAD', 'ref: refs/heads/ext-sqlite']], M1);
+const bOld = await exportBundle(eOld, 'engine');
+let objsIn = false;
+const crashing = { d: eCrash.d, query: async (sql, params) => {
+  if (/INSERT INTO scraper_git_object/.test(sql)) objsIn = true;
+  else if (objsIn && !/INSERT INTO scraper_git_ref/.test(sql)) throw new Error('Chrome stopped');
+  return eCrash.query(sql, params);
+} };
+try { await importBundle(crashing, bOld); } catch { /* the stop */ }
+ok(objsIn && refsOf(eCrash, 'engine')['refs/heads/ext-sqlite'] === M2 && refsOf(eCrash, 'engine')['refs/heads/master'] === M2,
+  `engine: a stop mid-import of a behind peer leaves our refs at M2 (got ${String(refsOf(eCrash, 'engine')['refs/heads/ext-sqlite']).slice(0, 7)} / ${String(refsOf(eCrash, 'engine')['refs/heads/master']).slice(0, 7)})`);
+
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
