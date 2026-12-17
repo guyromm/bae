@@ -43,5 +43,10 @@ const clockAt = () => { let now = 1_000_000; const c = () => now; c.add = (ms) =
   c.add(60_001); t('budget refills after a minute', b.allow('y', 'r', 'engine').ok, true);
   c.add(25 * 3600_000); b.prune(); t('pruned', b.stats().length, 0);
 }
+{ // 12-17: an honest peer sends one data catalog per app room (~40 rooms) every 30 s: never refused
+  const c = clockAt(); const b = createBudget(undefined, c); let refused = 0;
+  for (let k = 0; k < 120; k++) { for (let i = 0; i < 40; i++) { if (!b.allow('fp:a', `data-app${i}`, 'seeds').ok) refused++; if (!b.allow('fp:a', `data-app${i}`, 'seedwant').ok) refused++; } c.add(30_000); }
+  t('one catalog per app room passes', refused, 0);
+}
 console.log(`${fail ? 'FAIL' : 'ok'}: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
