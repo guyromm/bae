@@ -9,8 +9,10 @@
 //   3. per room and action, all peers together (the cap a crowd of throwaway identities cannot get past).
 // Identity is the caller's choice of key: a verified signed identity (instance key fingerprint) when there is one,
 // else the peer's name in a gated (trust/zip) room, else one shared 'public' key for unauthenticated strangers.
-// Over budget: the message is dropped and counted. An identity refused REFUSE_STRIKES times inside a minute is ignored
-// entirely for a growing period (1 min, doubling to 1 h); an hour without refusals clears its record.
+// Over budget: the message is dropped and counted. An (identity, room, action) refused REFUSE_STRIKES times inside a
+// minute is ignored for a growing period (1 min, doubling to 1 h); an hour without refusals clears its record. The
+// penalty is per action, not per identity (12-17): an honest peer whose connections flapped re-sent its data catalogs,
+// and an identity-wide penalty then also dropped its engine catalogs for minutes after it had recovered.
 // Pure logic (no Trystero, no DB) so the test can drive it with a fake clock: tools/test-p2p-budget.mjs.
 
 const MIN = 60_000;
@@ -45,11 +47,11 @@ function hit(list, now, limit) {
 export function createBudget(limits = DEFAULT_LIMITS, clock = () => Date.now()) {
   const L = { ...DEFAULT_LIMITS, ...limits, perAction: { ...DEFAULT_LIMITS.perAction, ...(limits.perAction || {}) },
               perRoomAction: { ...DEFAULT_LIMITS.perRoomAction, ...(limits.perRoomAction || {}) } };
-  const ids = new Map();      // identity -> { act: Map(action -> times[]), all: times[], refusals: times[], penaltyUntil, penaltyMs, lastRefuseAt, msgs, refused, lastReason }
+  const ids = new Map();      // identity -> { act: Map(room|action -> times[]), all: times[], pen: Map(room|action -> {refusals, until, ms}), lastRefuseAt, msgs, refused, lastReason }
   const rooms = new Map();    // `${room}|${action}` -> times[]
   const idOf = (key) => {
     let e = ids.get(key);
-    if (!e) { e = { act: new Map(), all: [], refusals: [], penaltyUntil: 0, penaltyMs: 0, lastRefuseAt: 0, msgs: 0, refused: 0, lastReason: null }; ids.set(key, e); }
+    if (!e) { e = { act: new Map(), all: [], pen: new Map(), lastRefuseAt: 0, msgs: 0, refused: 0, lastReason: null }; ids.set(key, e); }
     return e;
   };
 
@@ -58,31 +60,31 @@ export function createBudget(limits = DEFAULT_LIMITS, clock = () => Date.now()) 
     const now = clock();
     const e = idOf(identity);
     e.msgs++;
-    if (e.lastRefuseAt && now - e.lastRefuseAt > L.forgiveMs) { e.penaltyMs = 0; e.refusals.length = 0; }
+    const ak = `${room}|${action}`;
+    let p = e.pen.get(ak); if (!p) { p = { refusals: [], until: 0, ms: 0, last: 0 }; e.pen.set(ak, p); }
+    if (p.last && now - p.last > L.forgiveMs) { p.ms = 0; p.refusals.length = 0; }
     const refuse = (reason) => {
-      e.refused++; e.lastReason = reason; e.lastRefuseAt = now;
+      e.refused++; e.lastReason = reason; e.lastRefuseAt = now; p.last = now;
       let newlyPenalised = false;
-      if (!(now < e.penaltyUntil)) {
-        while (e.refusals.length && now - e.refusals[0] >= MIN) e.refusals.shift();
-        e.refusals.push(now);
-        if (e.refusals.length >= L.refuseStrikes) {
-          e.penaltyMs = Math.min(L.penaltyMaxMs, e.penaltyMs ? e.penaltyMs * 2 : L.penaltyMinMs);
-          e.penaltyUntil = now + e.penaltyMs;
-          e.refusals.length = 0;
+      if (!(now < p.until)) {
+        while (p.refusals.length && now - p.refusals[0] >= MIN) p.refusals.shift();
+        p.refusals.push(now);
+        if (p.refusals.length >= L.refuseStrikes) {
+          p.ms = Math.min(L.penaltyMaxMs, p.ms ? p.ms * 2 : L.penaltyMinMs);
+          p.until = now + p.ms;
+          p.refusals.length = 0;
           newlyPenalised = true;
         }
       }
       return { ok: false, reason, newlyPenalised };
     };
-    if (now < e.penaltyUntil) return refuse(`ignored for ${Math.round((e.penaltyUntil - now) / 1000)} s more (flooding)`);
+    if (now < p.until) return refuse(`${action}: ignored for ${Math.round((p.until - now) / 1000)} s more (flooding)`);
     const f = identity === 'public' ? L.publicFactor : 1;
     const perAct = Math.max(1, Math.floor((L.perAction[action] ?? L.perActionDefault) * f));
-    const ak = `${room}|${action}`;
     let a = e.act.get(ak); if (!a) { a = []; e.act.set(ak, a); }
     // Check every limit before recording any, so a refused message costs no budget.
     const trim = (list) => { while (list.length && now - list[0] >= MIN) list.shift(); return list; };
-    const rk = `${room}|${action}`;
-    let r = rooms.get(rk); if (!r) { r = []; rooms.set(rk, r); }
+    let r = rooms.get(ak); if (!r) { r = []; rooms.set(ak, r); }
     if (trim(a).length >= perAct) return refuse(`${action}: over ${perAct}/min for this peer`);
     if (trim(e.all).length >= Math.max(1, Math.floor(L.perIdentity * f))) return refuse(`over ${Math.floor(L.perIdentity * f)} messages/min for this peer`);
     if (trim(r).length >= (L.perRoomAction[action] ?? L.perRoomActionDefault)) return refuse(`${action}: room over ${L.perRoomAction[action] ?? L.perRoomActionDefault}/min (all peers)`);
@@ -95,7 +97,7 @@ export function createBudget(limits = DEFAULT_LIMITS, clock = () => Date.now()) 
     const now = clock();
     return [...ids.entries()].map(([identity, e]) => ({
       identity, msgs: e.msgs, refused: e.refused, lastReason: e.lastReason,
-      ignoredForS: now < e.penaltyUntil ? Math.round((e.penaltyUntil - now) / 1000) : 0,
+      ignoredForS: Math.max(0, ...[...e.pen.values()].map((p) => (now < p.until ? Math.round((p.until - now) / 1000) : 0))),
     }));
   }
 
@@ -103,7 +105,7 @@ export function createBudget(limits = DEFAULT_LIMITS, clock = () => Date.now()) 
   function prune() {
     const now = clock();
     for (const [k, e] of ids) {
-      const last = Math.max(e.all[e.all.length - 1] || 0, e.lastRefuseAt || 0, e.penaltyUntil || 0);
+      const last = Math.max(e.all[e.all.length - 1] || 0, e.lastRefuseAt || 0, ...[...e.pen.values()].map((p) => p.until || 0));
       if (now - last > 24 * 60 * MIN) ids.delete(k);
     }
     for (const [k, r] of rooms) { while (r.length && now - r[0] >= MIN) r.shift(); if (!r.length) rooms.delete(k); }
