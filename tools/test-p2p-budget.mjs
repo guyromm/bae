@@ -61,5 +61,11 @@ const clockAt = () => { let now = 1_000_000; const c = () => now; c.add = (ms) =
   t('engine still passes', b.allow('fp:g', 'disc', 'engine').ok, true);
   t('seeds in another room pass', b.allow('fp:g', 'data-y', 'seeds').ok, true);
 }
+{ // 12-17 05:15Z: after a Chrome restart a peer re-sent ~45 data catalogs in one room inside a minute; not refused
+  const c = clockAt(); const b = createBudget(undefined, c); let refused = 0;
+  for (let i = 0; i < 45; i++) { if (!b.allow('fp:k', 'data-x', 'seeds').ok) refused++; c.add(1000); }
+  for (let i = 0; i < 60; i++) { if (!b.allow('fp:k', 'data-x', 'seeds').ok) refused++; c.add(30_000); }
+  t('seeds restart burst passes', refused, 0);
+}
 console.log(`${fail ? 'FAIL' : 'ok'}: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

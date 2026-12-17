@@ -21,7 +21,7 @@ const MIN = 60_000;
 // tight enough that a flood never reaches the DB.
 export const DEFAULT_LIMITS = {
   perAction: {
-    engine: 60, seeds: 30, zipmembers: 30, seedwant: 60,   // engine: honest bursts on rejoin/releases passed 12 (12-17)
+    engine: 60, seeds: 60, zipmembers: 30, seedwant: 60,   // engine, seeds: honest bursts on rejoin/restart passed 12 and 30 (12-17)
     reqbundle: 30, sendbundle: 30, reqgraph: 30, sendgraph: 60,
     reqlogs: 6, sendlogs: 12,
   },
