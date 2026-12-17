@@ -156,8 +156,11 @@ while true; do
   # 'github' remote exists (an instance that has not switched).
   ehead=$(git rev-parse HEAD)
   if git remote get-url github >/dev/null 2>&1; then oref=github/master; else oref=origin/ext-sqlite; fi
-  oh=$(git rev-parse -q --verify "$oref" 2>/dev/null || echo)
-  [ -n "$oh" ] && ! git merge-base --is-ancestor "$ehead" "$oh" 2>/dev/null && P+=("engine: HEAD ${ehead:0:8} not on $oref (unpushed commits — push it: git push ${oref%%/*} ext-sqlite:${oref#*/}, where this instance may push there)")
+  # Ask the remote itself: the tracking ref moves only on this host's own pushes, so a peer's push of a commit this host
+  # then fast-forwarded to (its public-copy merge) read as "unpushed" here (12-17). The tracking ref is the offline fallback.
+  oh=$(timeout 20 git ls-remote "${oref%%/*}" "refs/heads/${oref#*/}" 2>/dev/null | cut -f1)
+  [ -n "$oh" ] || oh=$(git rev-parse -q --verify "$oref" 2>/dev/null || echo)
+  [ -n "$oh" ] && [ "$oh" != "$ehead" ] && ! git merge-base --is-ancestor "$ehead" "$oh" 2>/dev/null && P+=("engine: HEAD ${ehead:0:8} not on $oref (unpushed commits — push it: git push ${oref%%/*} ext-sqlite:${oref#*/}, where this instance may push there)")
   esh=$(q "SELECT sha FROM scraper_git_ref WHERE scraper_id='engine' AND ref='refs/heads/ext-sqlite'")
   [ -n "$esh" ] && [ "$esh" != "$ehead" ] && P+=("engine: DB engine store at ${esh:0:8} != HEAD ${ehead:0:8} — git push p2p://local/engine ext-sqlite")
   # EMPTY only on a POSITIVE zero (2026-10-08): `dbup` is sampled at the top of the cycle, so a query that
