@@ -700,15 +700,23 @@ export async function importBundle(db, bundle, { sourceKind = 'peer', sourceRef 
   // An app we already run takes only the peer's objects here: its refs move through the merge path (mergeScraper), never
   // by a peer's bundle landing. A row with no installed_sha is an earlier import whose head never arrived: finish it.
   let appRefs = bundle.refs;
-  if (slug !== 'engine') {
+  // ENGINE: decide every ref BEFORE writing any (12-17). The peer's refs used to be written first and ours put
+  // back afterwards in separate statements, so a Chrome stop (./build.sh) between the two left the store on the peer's older
+  // head. Now the objects go in with no refs, the checks below run on the refs as they WOULD be, and only the accepted ones
+  // are written at the end. With no snapshot of our refs (query failed) the bundle's refs are written as before.
+  const engPendingRefs = (slug === 'engine' && engPrevRefs) ? (bundle.refs || []).filter((r) => r?.ref && r?.sha) : null;
+  if (engPendingRefs) appRefs = [];
+  else if (slug !== 'engine') {
     const cur = (await db.query(`SELECT installed_sha FROM scraper WHERE id = $1`, [slug]))?.rows?.[0];
     appRefs = cur?.installed_sha ? [] : peerAppRefs(bundle);
   }
   const { objImported, totalObjects } = await importObjectsAndRefs(db, scraperId, bundle.objects, appRefs);
 
-  let engineNotForward = false;
+  let engineNotForward = false, engRefsAllRejected = false;
   const refsKept = [];   // refs the per-ref check put back (reported in the worker's 'imported bundle' log line)
   let refCheckError = null;
+  const refsReject = new Set();   // engine refs the checks refused: never written
+  const prev0 = new Map((engPrevRefs || []).map((r) => [r.ref, r.sha]));
   // PER-REF FORWARD-ONLY (2026-12-01). The check below compares the peer's head with our installed_sha only. Our own
   // pushes move a branch (ext-sqlite) without moving installed_sha when the store's HEAD names another branch, and a
   // peer's bundle also carries its HEAD symref. So a peer behind us (its head == our stale installed_sha) skipped the
@@ -718,7 +726,9 @@ export async function importBundle(db, bundle, { sourceKind = 'peer', sourceRef 
   if (slug === 'engine' && engPrevRefs) {
     try {
       const prev = new Map(engPrevRefs.map((r) => [r.ref, r.sha]));
-      const nowRefs = (await db.query(`SELECT ref, sha FROM scraper_git_ref WHERE scraper_id = $1`, [scraperId]))?.rows || [];
+      const nowMap = new Map(prev);
+      for (const r of engPendingRefs) nowMap.set(r.ref, r.sha);
+      const nowRefs = [...nowMap].map(([ref, sha]) => ({ ref, sha }));
       // refs/heads/build (#37/11) is not a line of history to fast-forward: it is the built extension FOR one engine sha,
       // sent without its older builds. Kept only when its Engine-Sha trailer names the head this bundle brings; otherwise
       // put back. Never counts as "not forward" (that would block the engine update itself).
@@ -745,8 +755,7 @@ export async function importBundle(db, bundle, { sourceKind = 'peer', sourceRef 
           try { await db.query(`INSERT INTO _meta (key, value) VALUES ('engine_build_for', $1) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, [head]); } catch {}
         }
         if (!ok) {
-          if (prev.has('refs/heads/build')) await db.query(`UPDATE scraper_git_ref SET sha = $2 WHERE scraper_id = $1 AND ref = 'refs/heads/build'`, [scraperId, prev.get('refs/heads/build')]);
-          else await db.query(`DELETE FROM scraper_git_ref WHERE scraper_id = $1 AND ref = 'refs/heads/build'`, [scraperId]);
+          refsReject.add('refs/heads/build');
           refsKept.push(`refs/heads/build kept ${String(prev.get('refs/heads/build') || 'none').slice(0, 8)} (peer's build is not of ${String(head).slice(0, 8)})`);
         }
       }
@@ -761,7 +770,7 @@ export async function importBundle(db, bundle, { sourceKind = 'peer', sourceRef 
           forward = (await ancestorSet(objs, r.sha, grafts)).has(old);
         }
         if (!forward) {
-          await db.query(`UPDATE scraper_git_ref SET sha = $3 WHERE scraper_id = $1 AND ref = $2`, [scraperId, r.ref, old]);
+          refsReject.add(r.ref);
           if (r.ref !== 'HEAD') engineNotForward = true;
           refsKept.push(`${r.ref} kept ${String(old).slice(0, 8)} (peer ${String(r.sha).slice(0, 8)})`);
         }
@@ -770,6 +779,8 @@ export async function importBundle(db, bundle, { sourceKind = 'peer', sourceRef 
       // ancestry unknown → the installed_sha check and the head-closure guard below still apply; but say so (a silent
       // failure here let a behind peer move a ref back, 2026-12-01).
       refCheckError = String(e?.message || e).slice(0, 200);
+      // ancestry unknown → write none of the changed refs (the old code had already written them; erring on keeping ours)
+      for (const r of engPendingRefs) if (prev0.get(r.ref) !== r.sha) refsReject.add(r.ref);
     }
   }
   if (slug === 'engine' && head && engPrevHead && engPrevHead !== head && engPrevRefs) {
@@ -778,12 +789,17 @@ export async function importBundle(db, bundle, { sourceKind = 'peer', sourceRef 
       const ancTheirs = await ancestorSet(allObjs, head, await loadGrafts(db, 'engine'));
       if (!ancTheirs.has(engPrevHead)) {
         engineNotForward = true;   // peer is behind us or diverged → do not move our engine backwards/sideways
-        for (const r of engPrevRefs) {
-          await db.query(`INSERT INTO scraper_git_ref (scraper_id, ref, sha) VALUES ($1, $2, $3)
-                          ON CONFLICT (scraper_id, ref) DO UPDATE SET sha = excluded.sha`, [scraperId, r.ref, r.sha]);
-        }
+        engRefsAllRejected = true;   // none of the peer's refs are written (they were written, then put back, before #13108)
       }
     } catch { /* ancestry unknown (e.g. truncated) → the head-closure guard below still applies */ }
+  }
+  // Write the engine refs the checks accepted, only now (see engPendingRefs above).
+  if (engPendingRefs && !engRefsAllRejected) {
+    for (const r of engPendingRefs) {
+      if (refsReject.has(r.ref) || prev0.get(r.ref) === r.sha) continue;
+      await db.query(`INSERT INTO scraper_git_ref (scraper_id, ref, sha) VALUES ($1, $2, $3)
+                      ON CONFLICT (scraper_id, ref) DO UPDATE SET sha = excluded.sha`, [scraperId, r.ref, r.sha]);
+    }
   }
 
   // HEAD-CLOSURE GUARD (2026-09-28). A P2P bundle can arrive TRUNCATED (a multi-MB engine bundle is one
