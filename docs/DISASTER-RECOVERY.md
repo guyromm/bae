@@ -89,7 +89,7 @@ For each item: is it backed up today, and where does it come from on restore?
    uninstalled, or the table renamed) cannot go through snap:dump, so each night the backup copies it WHOLE as
    `<table>.raw.jsonl.gz` (one JSON object per row: every column plus `__rowid`; listed under `rawArchived` in
    `RANGES.json`). Restore: create the table from the app's schema (or from the column names in the file) and INSERT
-   each row's columns (drop `__rowid`); the newest folder's copy is complete on its own.
+   each row's columns (drop `__rowid`). A table is copied again only on a full run or when it grew, so use the copy in the folder `chain.json` names under `rawTables`; tables above 500k rows are refused with a `SKIP ... NOT BACKED UP` line (fix the app instead).
 5. Restore `r` (once we back it up): `rImportRun`.
 6. Restore config/target tables + `_meta` config keys (from their new daily backup):
    `node tools/restore-config.mjs .backups/<date>/`. **SECRETS ARE NOT IN `config-backup.json` (since 2026-12-14,

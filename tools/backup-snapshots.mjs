@@ -16,7 +16,8 @@
 
 import { mkdirSync, writeFileSync, appendFileSync, statSync, readFileSync, existsSync, renameSync, rmSync } from 'fs';
 import { resolve, join, dirname, basename } from 'path';
-import { gzipSync } from 'zlib';
+import { createGzip } from 'zlib';
+import { createWriteStream } from 'fs';
 
 // INCREMENTAL CHAIN (2026-10-16). A FULL dump of every snapshot table every night took 2-3 h (one table is
 // 33G / 6.6M rows and grows ~2.7G/day), halved capture for ~2 h and wrote ~40G/day. Now: one FULL dump, then
@@ -161,26 +162,43 @@ async function main() {
   };
 
   const rawArchived = [];
+  const rawTablesNow = {};
+  // STREAMED, CAPPED, ONLY WHEN CHANGED (review of 1acf455). Rows go page by page into a gzip stream (never one array:
+  // a 30M-row table would blow the heap after hours on the single connection). A table above RAW_MAX_ROWS is refused
+  // with a loud line (a big table going orphan means its app is off or mid-update: fix that, don't copy GBs a night).
+  // An orphan whose MAX(rowid) is unchanged since its last raw copy in this chain is not copied again; chain.json
+  // keeps that copy's folder (rawTables) so a restore knows where the newest complete copy is.
+  const RAW_MAX_ROWS = Number(process.env.BACKUP_RAW_MAX_ROWS || 500000);
   const rawArchive = async (t) => {
-    const lines = []; let last = 0;
-    for (;;) {
+    const q = async (sql, params = []) => {
       const r = await evalPage(conn, `
         (async () => { try {
-          const r = await chrome.runtime.sendMessage({ type: 'db:query',
-            sql: ${JSON.stringify(`SELECT rowid AS __rowid, * FROM "${t}" WHERE rowid > ? ORDER BY rowid LIMIT 2000`)}, params: [${last}] });
+          const r = await chrome.runtime.sendMessage({ type: 'db:query', sql: ${JSON.stringify(sql)}, params: ${JSON.stringify(params)} });
           return r || {};
         } catch (e) { return { __error: String(e && e.message || e) }; } })()`);
       if (r?.error) throw new Error(String(r.error));
-      const rows = r?.rows || [];
-      for (const row of rows) lines.push(JSON.stringify(row));
+      return r?.rows || [];
+    };
+    const top = Number((await q(`SELECT COALESCE(MAX(rowid), 0) AS m FROM "${t}"`))[0]?.m || 0);
+    const prev = !fullRun ? chain?.rawTables?.[t] : null;
+    if (prev && Number(prev.maxRowid) === top) return { rows: null, unchanged: prev.folder, top };
+    if (top > RAW_MAX_ROWS) throw new Error(`MAX(rowid) ${top} > ${RAW_MAX_ROWS}: too big to archive raw — is its app disabled or mid-update?`);
+    const file = join(outDir, `${t}.raw.jsonl.gz`);
+    const gz = createGzip(), out = createWriteStream(file);
+    const done = new Promise((res, rej) => { out.on('finish', res); out.on('error', rej); gz.on('error', rej); });
+    gz.pipe(out);
+    let last = 0, n = 0;
+    for (;;) {
+      const rows = await q(`SELECT rowid AS __rowid, * FROM "${t}" WHERE rowid > ? AND rowid <= ? ORDER BY rowid LIMIT 2000`, [last, top]);
+      if (rows.length) gz.write(rows.map((row) => JSON.stringify(row)).join('\n') + '\n');
+      n += rows.length;
       if (rows.length < 2000) break;
       last = Number(rows[rows.length - 1].__rowid);
       await new Promise((res) => setTimeout(res, 200));   // yield the single DB connection between pages
     }
-    const file = join(outDir, `${t}.raw.jsonl.gz`);
-    writeFileSync(file, gzipSync(Buffer.from(lines.length ? lines.join('\n') + '\n' : '')));
+    gz.end(); await done;
     fileCount++; totalBytes += statSync(file).size;
-    return lines.length;
+    return { rows: n, top };
   };
 
   const dumpOne = async (t, sinceRowid) => {
@@ -215,10 +233,10 @@ async function main() {
         // live DB and in older chains (which rotate away). Copy it whole, by rowid, as <table>.raw.jsonl.gz: one JSON
         // object per row, all columns plus __rowid. Restore: INSERT the rows back (docs/DISASTER-RECOVERY.md).
         try {
-          const n = await rawArchive(t);
-          rawArchived.push(`${t} (${n} rows)`);
-          console.error(`  ${t}: not in any app's snapshotMap -> archived raw (${n} rows)`);
-        } catch (e) { skipped.push(t); console.error(`  skip ${t} (not in any app's snapshotMap; raw archive FAILED: ${e.message})`); }
+          const a = await rawArchive(t);
+          if (a.unchanged) { rawArchived.push(`${t} (unchanged, copy in ${a.unchanged})`); console.error(`  ${t}: orphan, unchanged since its raw copy in ${a.unchanged}`); }
+          else { rawArchived.push(`${t} (${a.rows} rows)`); rawTablesNow[t] = { maxRowid: a.top, folder: stamp }; console.error(`  ${t}: not in any app's snapshotMap -> archived raw (${a.rows} rows)`); }
+        } catch (e) { skipped.push(t); console.error(`  SKIP ${t} (not in any app's snapshotMap; NOT BACKED UP: ${e.message})`); }
         continue;
       }
       throw new Error(`${t}: ${res.error}`);
@@ -305,6 +323,7 @@ async function main() {
   if (fullRun) writeFileSync(join(outDir, '.FULL'), '');
   const next = fullRun ? { full: stamp, days: [stamp], tables: {} } : { ...chain, days: [...new Set([...(chain.days || []), stamp])], tables: { ...(chain.tables || {}) } };
   for (const [t, r] of Object.entries(ranges)) next.tables[t] = Number(r.toRowid);
+  next.rawTables = { ...(fullRun ? {} : (chain?.rawTables || {})), ...rawTablesNow };
   writeFileSync(chainPath + '.tmp', JSON.stringify(next, null, 1)); renameSync(chainPath + '.tmp', chainPath);
   console.error(`chain: ${fullRun ? 'new full' : 'incremental'} — ${Object.keys(next.tables).length} table cutoffs recorded (chain from ${next.full}, ${next.days.length} day(s))`);
   console.error(`OK: ${dumped.length} tables (${skipped.length} skipped${rawArchived.length ? `, ${rawArchived.length} orphan(s) archived raw` : ''}), ${fileCount} files, ${(totalBytes/1e6).toFixed(1)}MB → ${outDir}`);
