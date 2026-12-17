@@ -4253,11 +4253,13 @@ function computeDownloadQueue() {
     }
   }
 
-  // Sort: boosted first, then largest-first within each group
+  // Sort: boosted first, then SMALLEST first (12-17). Largest-first starved small apps: a consumer catching up on a
+  // peer's Facebook tables (hundreds of seeds, 468k rows in one) pulled them all before the 6-row forum seeds, so its
+  // forum stayed empty for days. Small seeds take seconds; the big ones lose almost nothing by going after them.
   candidates.sort((a, b) => {
     if (a.boosted !== b.boosted) return a.boosted ? -1 : 1;
     if (a.resumable !== b.resumable) return a.resumable ? -1 : 1;   // pieces already on disk: finish those first
-    return b.rows - a.rows;
+    return a.rows - b.rows;
   });
 
   // CLOSED RANGES (catalog v2, CL-7) go AFTER the legacy whole-table/tail candidates: tails carry the newest rows.
@@ -4332,7 +4334,14 @@ function computeDownloadQueue() {
     return !why;
   });
   noteRangeWaits(waits, now);
-  return candidates.filter((c) => !backedOff(c)).concat(rangeCands);
+  // SMALL SEEDS FIRST ACROSS BOTH LISTS (12-17): closed ranges went after every tail, so a 1-row forum range still
+  // waited behind a peer's big Facebook tails. A seed under SMALL_SEED_ROWS rows (either list) goes first; the order
+  // inside each group is kept (stable sort), so the range module's own priorities stand.
+  const SMALL_SEED_ROWS = 5000;
+  const all = candidates.filter((c) => !backedOff(c)).concat(rangeCands);
+  const rowsOf = (c) => c.rows || ((Number(c.seed?.hi) - Number(c.seed?.lo) + 1) || 0);   // a range may carry only lo..hi
+  const small = (c) => (c.boosted || (rowsOf(c) > 0 && rowsOf(c) < SMALL_SEED_ROWS)) ? 0 : 1;
+  return all.map((c, i) => [c, i]).sort((x, y) => (small(x[0]) - small(y[0])) || (x[1] - y[1])).map(([c]) => c);
 }
 
 // One timed-out attempt: no new bytes grows the infohash's backoff, any progress clears it (see NO_DATA_BACKOFF_MAX_MS).
