@@ -88,7 +88,12 @@
     zipping = 'packaging the new version…'; error = '';
     try {
       const r = await buildSelfUpdateZip();
-      zipping = `downloaded ${r.name} (${(r.bytes / 1e6).toFixed(1)} MB): drag it from Downloads onto chrome://extensions — your data stays`;
+      const size = `${(r.bytes / 1e6).toFixed(1)} MB`;
+      zipping = r.exact
+        ? `downloaded ${r.name} (${size}): drag it from Downloads onto chrome://extensions — your data stays`
+        : r.sameAsRunning
+          ? `downloaded ${r.name} (${size}): this is the build you are running; the build of ${String(r.wanted).slice(0, 7)} has not arrived yet (it comes over P2P), so installing this changes nothing`
+          : `downloaded ${r.name} (${size}): the newest build here (engine ${r.sha.slice(0, 7)}), newer than yours; the build of ${String(r.wanted).slice(0, 7)} has not arrived yet. Drag it onto chrome://extensions — your data stays`;
     } catch (e) { error = e.message; zipping = ''; }
   }
   async function doDownloadSelf() {
