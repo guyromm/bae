@@ -241,8 +241,9 @@ export async function buildConsumerZipFromStore({ trigger = true, scope = null }
  * SELF-UPDATE ZIP (#37/11, 12-16): the NEWER engine build this install received over P2P (refs/heads/build of the engine
  * store, matched to the received engine sha by scraper:package-consumer-zip), plus THIS install's own bootstrap.json
  * carried over unchanged, so the update is the same install on newer code (same trust/zip groups, same parent). Dragging
- * it onto chrome://extensions keeps the extension id and therefore the database. Throws when the new build has not arrived
- * (never falls back to re-zipping the running build: that looked like an update and changed nothing).
+ * it onto chrome://extensions keeps the extension id and therefore the database. When the newest engine's build has not
+ * arrived, the zip is the newest build this install holds (12-17: refusing left a consumer with no zip at all); the
+ * result says so (exact false, wanted = the engine whose build is missing, sameAsRunning when it is the running build).
  */
 export async function buildSelfUpdateZip({ trigger = true } = {}) {
   const res = await chrome.runtime.sendMessage({ type: 'scraper:package-consumer-zip', slug: 'engine' });
@@ -254,7 +255,10 @@ export async function buildSelfUpdateZip({ trigger = true } = {}) {
   const blob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
   const name = `scraper-engine-${String(res.sha).slice(0, 7)}.zip`;
   if (trigger) triggerDownload(blob, name);
-  return { blob, sha: res.sha, fileCount: res.files.length, name, bytes: blob.size };
+  let running = null;
+  try { const t = await fetch(chrome.runtime.getURL('build-stamp.txt')); if (t.ok) running = Number(String(await t.text()).trim()) || null; } catch {}
+  return { blob, sha: res.sha, fileCount: res.files.length, name, bytes: blob.size,
+           exact: res.exact !== false, wanted: res.wanted || null, sameAsRunning: !!(res.stamp && running && res.stamp === running) };
 }
 
 const _H2B = (() => { const m = {}; for (let i = 0; i < 256; i++) m[i.toString(16).padStart(2, '0')] = i; return m; })();

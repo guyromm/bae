@@ -1630,14 +1630,17 @@ self.onmessage = async (e) => {
         // THE BUILD BRANCH (#37/11, 12-16): the engine's source branch has no dist/ any more; the built extension for an
         // engine sha is the commit on refs/heads/build whose "Engine-Sha:" names it (tools/publish-build.sh). Package that
         // build of the NEWEST engine this install holds (installed_sha advances when a newer engine arrives over P2P).
-        // No match = the new build has not arrived: say so, never fall back to re-zipping what is already running.
-        let oid = payload.oid || null, builtFor = null;
+        // NO MATCH = PACKAGE THE NEWEST BUILD THAT IS HERE (12-17). Refusing left a consumer with no way to make any zip
+        // for a day: it held engine X but never received X's build, and every download said "has not reached this install
+        // yet". Now the zip is the newest build this install holds (it says which engine that is, and that X's build is
+        // still missing); only a store with no build at all is refused.
+        let oid = payload.oid || null, builtFor = null, stamp = null, wanted = null;
         if (!oid && (payload.slug || 'engine') === 'engine') {
-          const eng = (await db.query(`SELECT installed_sha FROM scraper WHERE id = 'engine'`)).rows?.[0]?.installed_sha || null;
-          const br = await engineBuildRef(db, 'engine', eng);
-          builtFor = br.builtFor;
-          if (br.sha && builtFor && builtFor === eng) oid = br.sha;
-          if (!oid) throw new Error(`the build of engine ${String(eng || '?').slice(0, 7)} has not reached this install yet${builtFor ? ` (it holds the build of ${builtFor.slice(0, 7)})` : ''}; it comes over P2P with the engine from a peer that published it`);
+          wanted = (await db.query(`SELECT installed_sha FROM scraper WHERE id = 'engine'`)).rows?.[0]?.installed_sha || null;
+          let br = await engineBuildRef(db, 'engine', wanted);
+          if (!(br.sha && br.builtFor)) br = await engineBuildRef(db, 'engine');
+          if (br.sha && br.builtFor) { oid = br.sha; builtFor = br.builtFor; stamp = br.stamp || null; }
+          if (!oid) throw new Error('this install holds no published build of the engine yet; one comes over P2P with the engine from a peer that published it');
         }
         const co = await checkoutScraper(db, payload.slug || 'engine', oid);
         const _HEX = [];
@@ -1649,7 +1652,8 @@ self.onmessage = async (e) => {
           files.push({ path: path.slice('dist/'.length), hex: toHex(bytes) });
         }
         if (!files.length) throw new Error(`engine repo @${String(co.sha).slice(0, 8)} has no dist/ — commit the built dist into the engine repo (./build.sh then git add -A) before packaging`);
-        result = { sha: builtFor || co.sha, buildSha: co.sha, files };
+        result = { sha: builtFor || co.sha, buildSha: co.sha, files, stamp,
+                   wanted, exact: !wanted || builtFor === wanted };
         break;
       }
 
