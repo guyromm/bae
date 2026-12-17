@@ -59,6 +59,25 @@ const mg = (g, e) => git(['-C', mirror], g, e);
 mg(['fetch', '-q', '--no-tags', cfg.url, '+refs/heads/master:refs/heads/master'], { env: sshEnv });
 const tip = mg(['rev-parse', 'refs/heads/master']);
 
+// THE PUBLIC TIP MUST ALREADY BE IN THE REF (12-17). The new commit takes the ref's tree whole, so anything on the public
+// master the ref lacks is silently reverted: a peer's merge pushed to GitHub between our fetch and this sync was undone
+// (974925f dropped 5d1e72c's seed fixes). The tip counts as contained when it is an ancestor of the ref (the public
+// master shares history with the engine branch), or when it is a sync commit whose .public-export.json source_tip is.
+{
+  const inRef = (c) => { try { main(['merge-base', '--is-ancestor', c, sha]); return true; } catch { return false; } };
+  let have = false;
+  try { main(['cat-file', '-e', tip + '^{commit}']); have = true; } catch {}
+  if (!have) { try { main(['fetch', '-q', '--no-tags', cfg.url, tip], { env: sshEnv }); have = true; } catch {} }
+  // A sync commit is one that CHANGES source_tip: a merge of a sync commit into the engine branch inherits the file, and
+  // its stale source_tip must not vouch for work merged after it.
+  const srcOf = (c) => { try { return JSON.parse(mg(['show', c + ':.public-export.json'])).source_tip || null; } catch { return null; } };
+  let src = srcOf(tip);
+  if (src && src === srcOf(tip + '^')) src = null;
+  const ok = (have && inRef(tip)) || (src && (() => { try { main(['cat-file', '-e', src + '^{commit}']); return inRef(src); } catch { return false; } })());
+  if (!ok) die(`public master ${tip.slice(0, 7)} has work that ${REF} (${sha.slice(0, 7)}) lacks; merge it first `
+    + `(git fetch github && git merge github/master), build, then sync again. Nothing published.`);
+}
+
 // Public build of the ref.
 const out = fs.mkdtempSync(path.join(os.tmpdir(), 'github-sync-'));
 const cleanup = () => fs.rmSync(out, { recursive: true, force: true });
