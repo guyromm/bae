@@ -1025,6 +1025,7 @@ const _bundleServing = new Set();// "peerId:slug" bundles being sent right now (
 // genealogy) are listed — a disabled app is invisible (neither code here nor data on any room).
 let _lastCatalogSig = null;   // declared above its use: `let` is not hoisted (TDZ)
 async function refreshEngineCatalog() {
+  if (!_consumerScope.loaded) await loadConsumerScope();   // the catalog must not advertise outside a consumer's scope
   let scrapers = [];
   // SHARE DISABLED APPS' CODE TOO, WHEN ASKED (2026-08-04). `_meta.p2p_share_disabled_apps = '1'`
   // widens this catalog to every app repo, enabled or not.
@@ -1048,7 +1049,9 @@ async function refreshEngineCatalog() {
   } catch { shareDisabled = false; }   // unreadable DB => keep the narrow, safe default
   try {
     const sres = await _execWorker('scraper:list-summaries', {});
-    scrapers = (sres?.scrapers || []).filter(s => s.isEngine || s.enabled || shareDisabled);
+    // A scoped consumer advertises only its scope's apps (12-17): it took 36 others before its scope was stored, and
+    // their stale heads made a dev host's app-sync monitor try to merge from it. They stay installed, unadvertised.
+    scrapers = (sres?.scrapers || []).filter(s => (s.isEngine || s.enabled || shareDisabled) && (s.isEngine || appInConsumerScope(s.slug || s.id)));
   } catch { /* older worker / no scrapers — advertise none */ }
   // Log the count ONLY when it changes: this runs on every heartbeat, so logging unconditionally
   // would bury the log. A change here is exactly what you want to see after flipping the flag or
@@ -5283,13 +5286,14 @@ async function loadAutoPullConfig() {
 // EVERY peer: an app outside scope.apps is never pulled or installed, and a table outside scope.tables (or, with no
 // table list, outside the in-scope apps' table prefixes) is never auto-downloaded. No scope = no limit (dev
 // instances and unscoped zips are unchanged). The engine repo is not an app and is never limited by it.
-const _consumerScope = { apps: null, tables: null, prefixes: [], allPrefixes: [] };
+const _consumerScope = { apps: null, tables: null, prefixes: [], allPrefixes: [], loaded: false };
 async function loadConsumerScope() {
   try {
     const r = await _queryWorker(`SELECT value FROM _meta WHERE key = 'p2p_consumer_scope'`, []);
     const v = r?.rows?.[0]?.value ? JSON.parse(r.rows[0].value) : null;
     _consumerScope.apps = Array.isArray(v?.apps) ? v.apps.filter((x) => typeof x === 'string' && x) : null;
     _consumerScope.tables = Array.isArray(v?.tables) ? v.tables.filter((x) => typeof x === 'string' && x) : null;
+    _consumerScope.loaded = true;
     _consumerScope.prefixes = []; _consumerScope.allPrefixes = [];
     if (_consumerScope.apps?.length && !_consumerScope.tables) {
       const p = await _queryWorker(`SELECT id, table_prefix FROM scraper WHERE id <> 'engine'`, []);
