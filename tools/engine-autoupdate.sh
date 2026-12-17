@@ -136,6 +136,9 @@ rebuild_if_running_behind() {
   # kill build.sh between its 'stop chrome' and 'start chrome' (12-17 08:04Z, 14:3xZ: Chrome came back outside its pane
   # via ext-health and capture was down ~9 min). The worker still waits for it.
   setsid -w ./build.sh >>"$LOGFILE" 2>&1 || log "WARN: build.sh non-zero exit — check $LOGFILE"
+  # A local merge can change tools/*.sh too (12-17: a backup-monitor fix kept running the old loop after this rebuild).
+  restart_changed_workers "$rs" "$dkh"
+  log "DONE: rebuilt @${dkh:0:8} (was @${rs:0:8})"
 }
 
 log "watching (poll ${INTERVAL}s, min rebuild gap ${MIN_INTERVAL}s, port='${CfT_PORT:-auto}', log=$LOGFILE)"
