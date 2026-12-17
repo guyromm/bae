@@ -2958,10 +2958,17 @@ async function activateSeedInner(seedId, prefetchedMeta, opts = {}) {
   // Seed the torrent — skip cache wrapper (data is already in memory)
   // The parsed torrent with its embedded tracker list replaced by the one tracker for its infohash (the infohash does
   // not depend on the list). Passing announce in the options would ADD to the embedded list, not replace it.
+  // A SEED SENDS NO WebRTC OFFERS (numwant 0). Each offer is a live RTCPeerConnection for up to 50 s, and with ~340 seeds
+  // announcing (all at once after a restart or a tracker reconnect) the offscreen page hit Chrome's per-page cap:
+  // "Failed to construct 'RTCPeerConnection': Cannot create so many PeerConnections", after which the trust rooms
+  // could not connect either and the peer looked absent until Chrome restarted (12-17 01:29Z, the P2P HEAL).
+  // A seeder needs no offers of its own: a downloader announces with its offer and the tracker forwards it to the
+  // seeders in the swarm, which answer it. Downloads keep the client-wide numwant 1.
   const torrent = wtClient.add({ ...parsed, announce: [trackerForInfoHash(parsed.infoHash)] }, {
     skipVerify: true,
     preloadedStore: store,
     storeCacheSlots: 0,
+    getAnnounceOpts: () => ({ numwant: 0 }),
   });
   watchTrackerWarnings(torrent, `seed #${seedId} ${shortTable(table)}.${flavor}`);
 
