@@ -5909,6 +5909,7 @@ function serializeSeedPlan(fn) {
   _seedPlanChain = run.catch(() => {});
   return run;
 }
+const _tableGoneSince = new Map();   // table -> first tick it was missing (autoReseedCheckInner)
 function autoReseedCheck() { return serializeSeedPlan(autoReseedCheckInner); }
 async function autoReseedCheckInner() {
   if (AUTO_RESEED_DISABLED) return;   // kill-switch: skip the per-seed COUNT that wedged the DB (#97)
@@ -5922,13 +5923,18 @@ async function autoReseedCheckInner() {
       : Array.isArray(seedResult) ? seedResult : [];
     // A SEED OF A TABLE THAT NO LONGER EXISTS IS RETIRED (12-17). An app's tables were dropped on 12-15 04:03Z while its
     // seeds stayed live, so every tick's growth check ran SELECT MAX(rowid) on a missing table (1,062 worker errors in
-    // two days) and peers were still offered a seed that could not be served. One sqlite_master read per tick.
+    // two days) and peers were still offered a seed that could not be served. One sqlite_master read per tick. A table
+    // must be missing for 10 min first: a migration that rebuilds a table drops it for a moment, and retiring its seeds
+    // then would force a full re-cut.
     {
       const tr = await _queryWorker(`SELECT name FROM sqlite_master WHERE type IN ('table','view')`, []).catch(() => null);
       if (tr?.rows?.length) {
         const have = new Set(tr.rows.map((x) => x.name));
         const gone = allSeeds.filter((x) => !x.retired_at && !have.has(x.table_name));
+        for (const t of [..._tableGoneSince.keys()]) if (have.has(t)) _tableGoneSince.delete(t);
         for (const g of gone) {
+          if (!_tableGoneSince.has(g.table_name)) _tableGoneSince.set(g.table_name, Date.now());
+          if (Date.now() - _tableGoneSince.get(g.table_name) < 10 * 60_000) continue;
           if (_activating.has(g.id)) continue;
           try { deactivateSeed(g.id); } catch {}
           await _execWorker('snap:seed-retire', { seedId: g.id }).catch(() => {});
