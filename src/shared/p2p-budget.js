@@ -3,7 +3,8 @@
 // Why: on 12-16 one honest peer whose connections kept re-forming re-sent its catalog ~5 a second, each with a fresh
 // peer id, and every catalog ran DB-backed checks: capture died for 52 min. A malicious peer could do the same on
 // purpose, on any action. So every inbound P2P message passes a budget BEFORE its handler (and so before any DB work):
-//   1. per identity and action (e.g. 12 code catalogs a minute from one peer),
+//   1. per identity, room and action (e.g. 12 code catalogs a minute from one peer in one room; a peer sends one data
+//      catalog per app room, ~35 rooms, so a limit across rooms refused an honest peer on 12-17),
 //   2. per identity, all actions together,
 //   3. per room and action, all peers together (the cap a crowd of throwaway identities cannot get past).
 // Identity is the caller's choice of key: a verified signed identity (instance key fingerprint) when there is one,
@@ -23,7 +24,7 @@ export const DEFAULT_LIMITS = {
     reqlogs: 6, sendlogs: 12,
   },
   perActionDefault: 60,
-  perIdentity: 300,
+  perIdentity: 2400,         // all rooms and actions together (35+ app rooms x catalog + want + requests)
   perRoomAction: { engine: 120, seeds: 240, zipmembers: 120 },
   perRoomActionDefault: 600,
   publicFactor: 0.5,          // the shared 'public' identity gets half of each per-identity limit
@@ -76,7 +77,8 @@ export function createBudget(limits = DEFAULT_LIMITS, clock = () => Date.now()) 
     if (now < e.penaltyUntil) return refuse(`ignored for ${Math.round((e.penaltyUntil - now) / 1000)} s more (flooding)`);
     const f = identity === 'public' ? L.publicFactor : 1;
     const perAct = Math.max(1, Math.floor((L.perAction[action] ?? L.perActionDefault) * f));
-    let a = e.act.get(action); if (!a) { a = []; e.act.set(action, a); }
+    const ak = `${room}|${action}`;
+    let a = e.act.get(ak); if (!a) { a = []; e.act.set(ak, a); }
     // Check every limit before recording any, so a refused message costs no budget.
     const trim = (list) => { while (list.length && now - list[0] >= MIN) list.shift(); return list; };
     const rk = `${room}|${action}`;
