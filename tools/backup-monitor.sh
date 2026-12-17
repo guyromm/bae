@@ -67,6 +67,13 @@ snapcheck() {
     elif [ "$st" != "OK" ]; then P+=("${LBL}snapshot backup LAST RUN FAILED ($(cat "$BD/STATUS"))"); fi
     sage=$(( ( $(date +%s) - $(date -d "$sday $stime" +%s 2>/dev/null || echo 0) ) / 3600 ))
     [ "$sage" -gt "$SNAP_MAX_H" ] && P+=("${LBL}snapshot backup STALE: last OK ${sage}h ago ($sday $stime) — the daily backup is not running")
+    # A TABLE LEFT OUT OF THE LAST SET (2026-12-17). An orphan table (no enabled app declares it) is archived raw by
+    # backup-snapshots.mjs; one it refuses (too big, or the copy failed) is logged 'SKIP <t> (... NOT BACKED UP ...)'
+    # and the run still ends OK. Read the last run's section of backup.log (back to its FULL/INCREMENTAL header).
+    if [ "$st" = "OK" ] && [ -f "$BD/backup.log" ]; then
+      local nb; nb=$(tac "$BD/backup.log" | sed '/FULL backup\|INCREMENTAL backup/q' | grep 'NOT BACKED UP' | sed 's/^ *SKIP \([^ ]*\).*/\1/' | tr '\n' ' ')
+      [ -n "$nb" ] && P+=("${LBL}snapshot backup left table(s) OUT of the last set (NOT BACKED UP): ${nb}— see backup.log; their app is probably disabled or mid-update")
+    fi
   fi
   newest=$(ls -d "$BD"/20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]/ 2>/dev/null | sort | tail -1)
   # The in-progress run's folder has no config yet — judge the newest COMPLETED set instead.
