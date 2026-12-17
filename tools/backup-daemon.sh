@@ -17,7 +17,8 @@ RUN_HOUR="${RUN_HOUR:-4}"            # local hour to run (04:00 — quiet time f
 # 33G real-estate table and froze the DB under host load (collection down until it was killed at 13:01).
 # A failed night now waits for the next night's window; backup-monitor still reports the FAIL loudly.
 RUN_HOUR_END="${RUN_HOUR_END:-9}"
-mkdir -p "$BACKUP_DIR"
+source "$DIR/tools/lib-backup-mount.sh"
+backup_mount_ok && mkdir -p "$BACKUP_DIR"   # unmounted: daily-backup.sh refuses each night and the FAIL is alarmed
 
 say() { echo "[backup-daemon $(date +%F\ %H:%M:%S)] $*"; }
 say "started — will run daily at ${RUN_HOUR}:00 (BACKUP_DIR=$BACKUP_DIR)"

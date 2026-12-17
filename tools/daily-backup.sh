@@ -21,6 +21,7 @@ STAMP="$(date +%F)"
 DEST="$BACKUP_DIR/$STAMP"
 LOG="$BACKUP_DIR/backup.log"
 
+source "$DIR/tools/lib-backup-mount.sh"; backup_mount_ok || exit 3   # backup drive must be mounted
 mkdir -p "$DEST" || { echo "FATAL: cannot create $DEST"; exit 2; }
 say() { echo "[$(date +%H:%M:%S)] $*" | tee -a "$LOG"; }
 
