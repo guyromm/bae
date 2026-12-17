@@ -91,7 +91,7 @@ fetch_engine_objects() {
   git fetch p2p://local/engine refs/heads/ext-sqlite 2>&1 | tail -3 | while read -r l; do log "  fetch: $l"; done
 }
 
-# RUNNING BEHIND DISK = REBUILD (guy 12-17: "a failsafe that does not go through an llm"). A merge made on this host
+# RUNNING BEHIND DISK = REBUILD (the maintainer, 12-17: "a failsafe that does not go through an llm"). A merge made on this host
 # (the agent's own commit, a public-copy fast-forward) moves disk HEAD past the running build without any store
 # update, and nothing rebuilt it: the Apps tab showed "out of date" until the agent ran ./build.sh by hand. Whenever
 # the running build is not disk HEAD and the tree is clean, rebuild — except during the nightly backup (.backups/STATUS
