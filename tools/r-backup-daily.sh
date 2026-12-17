@@ -20,6 +20,7 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BACKUP_DIR="${BACKUP_DIR:-$DIR/.backups}"
 RDIR="$BACKUP_DIR/r"
 WM="$RDIR/watermark"
+source "$DIR/tools/lib-backup-mount.sh"; backup_mount_ok || exit 3   # backup drive must be mounted
 mkdir -p "$RDIR"
 say() { echo "[$(date +%H:%M:%S)] r-backup: $*"; }
 
