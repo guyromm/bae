@@ -3,7 +3,7 @@
 // Why: on 12-16 one honest peer whose connections kept re-forming re-sent its catalog ~5 a second, each with a fresh
 // peer id, and every catalog ran DB-backed checks: capture died for 52 min. A malicious peer could do the same on
 // purpose, on any action. So every inbound P2P message passes a budget BEFORE its handler (and so before any DB work):
-//   1. per identity, room and action (e.g. 12 code catalogs a minute from one peer in one room; a peer sends one data
+//   1. per identity, room and action (e.g. 60 code catalogs a minute from one peer in one room; a peer sends one data
 //      catalog per app room, ~35 rooms, so a limit across rooms refused an honest peer on 12-17),
 //   2. per identity, all actions together,
 //   3. per room and action, all peers together (the cap a crowd of throwaway identities cannot get past).
@@ -19,13 +19,13 @@ const MIN = 60_000;
 // tight enough that a flood never reaches the DB.
 export const DEFAULT_LIMITS = {
   perAction: {
-    engine: 12, seeds: 30, zipmembers: 12, seedwant: 60,
+    engine: 60, seeds: 30, zipmembers: 30, seedwant: 60,   // engine: honest bursts on rejoin/releases passed 12 (12-17)
     reqbundle: 30, sendbundle: 30, reqgraph: 30, sendgraph: 60,
     reqlogs: 6, sendlogs: 12,
   },
   perActionDefault: 60,
   perIdentity: 2400,         // all rooms and actions together (35+ app rooms x catalog + want + requests)
-  perRoomAction: { engine: 120, seeds: 240, zipmembers: 120 },
+  perRoomAction: { engine: 300, seeds: 240, zipmembers: 300 },
   perRoomActionDefault: 600,
   publicFactor: 0.5,          // the shared 'public' identity gets half of each per-identity limit
   refuseStrikes: 20,          // refusals inside a minute that put an identity in the penalty box
