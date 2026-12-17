@@ -70,7 +70,12 @@ export PATH="$_helperdir:$PATH"
 export CfT_PORT="${CfT_PORT:-}"
 
 # ---- State probes ----
-db_head()   { ./psql -tA "SELECT installed_sha FROM scraper WHERE id='engine'" 2>/dev/null | tr -d '[:space:]'; }
+# The STORE's ext-sqlite ref, not scraper.installed_sha (12-17): a peer's public-copy commit lands as that ref while
+# installed_sha stays put ("stored refs/heads/ext-sqlite … not the installed branch"), so 305906b and ead9fb2 sat
+# unapplied for up to an hour. installed_sha remains the fallback when the store can't be listed.
+db_head()   { local h; h=$(timeout 60 git ls-remote p2p://local/engine refs/heads/ext-sqlite 2>/dev/null | cut -f1 | head -1)
+              [ -n "$h" ] && { echo "$h"; return; }
+              ./psql -tA "SELECT installed_sha FROM scraper WHERE id='engine'" 2>/dev/null | tr -d '[:space:]'; }
 disk_head() { git rev-parse HEAD 2>/dev/null; }
 tree_dirty(){ [ -n "$(git status --porcelain 2>/dev/null)" ]; }
 # The extension id (running SW) — used to verify a rebuild actually took effect.
