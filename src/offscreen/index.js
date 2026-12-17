@@ -1315,6 +1315,23 @@ async function applyBootstrapConfig() {
 async function deriveLegacyConsumerScope() {
   const meta = async (k) => (await execWorker('db:query', { sql: `SELECT value FROM _meta WHERE key = ?`, params: [k] }))?.rows?.[0]?.value ?? null;
   if (await meta('p2p_consumer_scope')) return;
+  // THE PACKAGED bootstrap.json STATES THE SCOPE (12-17): prefer it to any guess. A consumer bootstrapped on 12-15 by a
+  // build that stored no scope had a zip scoped to 2 apps, yet took all 38 apps from the trust group's other peers
+  // (the deny rows only name the zip's producer), so its DB wedged and its rooms never formed. The guess below would
+  // have frozen those 38 in as its scope.
+  try {
+    const res = await fetch(chrome.runtime.getURL('bootstrap.json'));
+    const b = res.ok ? await res.json() : null;
+    const s = b?.scope;
+    if (s && Array.isArray(s.apps) && s.apps.length) {
+      await execWorker('db:exec', {
+        sql: `INSERT INTO _meta (key, value) VALUES ('p2p_consumer_scope', ?) ON CONFLICT (key) DO NOTHING`,
+        params: [JSON.stringify({ apps: s.apps, tables: Array.isArray(s.tables) && s.tables.length ? s.tables : null, fromBootstrap: true })],
+      });
+      console.log(`[offscreen] consumer scope restored from bootstrap.json: apps=[${s.apps}]`);
+      return;
+    }
+  } catch { /* no packaged bootstrap: fall through to the derived scope */ }
   if ((await meta('bootstrap_applied')) == null || (await meta('consumer_collect')) == null) return;   // not a scoped consumer
   let dl = {};
   try { dl = JSON.parse((await meta('p2p_auto_download')) || '{}') || {}; } catch {}
