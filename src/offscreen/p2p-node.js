@@ -3812,6 +3812,38 @@ async function ingestFileBatched(fileName, opts, provenance) {
 // (seen on a fresh consumer 11-14 04:46: posts .data "ingesting..." at :11, then "left over ... ingesting it now" at :39).
 // Every analyze/ingest registers its file here for its whole run: get-state reports it (phase analyzing/ingesting),
 // and neither the recovery sweep nor a second caller starts the same file again.
+// POST-INGEST RE-SEED RUNS OUTSIDE THE INGEST SLOT (12-17). It ran inside runAnalyzeOnce, so the download slot stayed
+// 'ingesting' until every new seed was cut and activated: on a dev host a 1.46M-row marketplace re-cut after a 1,591-row
+// ingest held both slots for 80+ min with 68 downloads queued and nothing ingested. Now the slot is freed when the rows
+// are in; the re-seed runs in the background, one at a time (a request while one runs makes it run once more after).
+let _postIngestReseed = null, _postIngestAgain = false;
+function schedulePostIngestReseed(dlTag) {
+  if (_postIngestReseed) { _postIngestAgain = true; return; }
+  _postIngestReseed = (async () => {
+    do {
+      _postIngestAgain = false;
+      try {
+        const newIds = await autoCreateSeeds();
+        // Smallest first, like boot activation: each build streams its whole table, so a 7M-row yad2 seed
+        // must not hold back the small FB/IG ones (2026-10-29: the timeline re-cut waited 3+ h).
+        const rowsOf = new Map();
+        try {
+          const lr = await _execWorker('snap:seed-list', {});
+          for (const s of (Array.isArray(lr?.seeds) ? lr.seeds : [])) rowsOf.set(s.id, Number(s.row_count) || 0);
+        } catch {}
+        newIds.sort((a, b) => (rowsOf.get(a) ?? Infinity) - (rowsOf.get(b) ?? Infinity));
+        for (const id of newIds) {
+          if (!activeTorrents.has(id)) {
+            try { await activateSeed(id); } catch (e) { logMsg(`↑ failed to activate seed #${id}: ${e.message}`); }
+          }
+        }
+      } catch (e) {
+        logMsg(`${dlTag}: post-ingest seed creation failed: ${e.message}`);
+      }
+    } while (_postIngestAgain);
+  })().finally(() => { _postIngestReseed = null; });
+}
+
 async function runAnalyze(dlKey, fileName) {
   if (stagedInUse.has(fileName)) { logMsg(`staged ${fileName}: already being ${stagedInUse.get(fileName).phase} — not started twice`); return; }
   const fm = parseTransferName(fileName);
@@ -3982,26 +4014,7 @@ async function runAnalyzeOnce(dlKey, fileName) {
         // Re-create seeds so this node can seed the newly-ingested data — ONLY if
         // rows actually landed. A 0-inserted ingest (everything already present)
         // must not trigger any follow-on work.
-        if (inserted > 0) {
-          try {
-            const newIds = await autoCreateSeeds();
-            // Smallest first, like boot activation: each build streams its whole table, so a 7M-row yad2 seed
-            // must not hold back the small FB/IG ones (2026-10-29: the timeline re-cut waited 3+ h).
-            const rowsOf = new Map();
-            try {
-              const lr = await _execWorker('snap:seed-list', {});
-              for (const s of (Array.isArray(lr?.seeds) ? lr.seeds : [])) rowsOf.set(s.id, Number(s.row_count) || 0);
-            } catch {}
-            newIds.sort((a, b) => (rowsOf.get(a) ?? Infinity) - (rowsOf.get(b) ?? Infinity));
-            for (const id of newIds) {
-              if (!activeTorrents.has(id)) {
-                try { await activateSeed(id); } catch (e) { logMsg(`↑ failed to activate seed #${id}: ${e.message}`); }
-              }
-            }
-          } catch (e) {
-            logMsg(`${dlTag}: post-ingest seed creation failed: ${e.message}`);
-          }
-        }
+        if (inserted > 0) schedulePostIngestReseed(dlTag);   // detached: the slot is released now (12-17)
       }
 
       saveAnalyzeResults().catch(() => {});
