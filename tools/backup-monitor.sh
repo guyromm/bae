@@ -160,6 +160,9 @@ while true; do
   # then fast-forwarded to (its public-copy merge) read as "unpushed" here (12-17). The tracking ref is the offline fallback.
   oh=$(timeout 20 git ls-remote "${oref%%/*}" "refs/heads/${oref#*/}" 2>/dev/null | cut -f1)
   [ -n "$oh" ] || oh=$(git rev-parse -q --verify "$oref" 2>/dev/null || echo)
+  # A remote head this repo doesn't have yet is a peer's newer public copy (it arrives over P2P and is checked then);
+  # the ancestry test can't run on it, and "unpushed" would be wrong (12-18).
+  git cat-file -e "${oh}^{commit}" 2>/dev/null || oh=""
   [ -n "$oh" ] && [ "$oh" != "$ehead" ] && ! git merge-base --is-ancestor "$ehead" "$oh" 2>/dev/null && P+=("engine: HEAD ${ehead:0:8} not on $oref (unpushed commits — push it: git push ${oref%%/*} ext-sqlite:${oref#*/}, where this instance may push there)")
   esh=$(q "SELECT sha FROM scraper_git_ref WHERE scraper_id='engine' AND ref='refs/heads/ext-sqlite'")
   [ -n "$esh" ] && [ "$esh" != "$ehead" ] && P+=("engine: DB engine store at ${esh:0:8} != HEAD ${ehead:0:8} — git push p2p://local/engine ext-sqlite")
