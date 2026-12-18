@@ -48,6 +48,9 @@ fi
 
 while true; do
   touch "$HB"
+  # The staging dir is made again on every pass (12-18): it vanished mid-run, every `ln` into it failed, the count of
+  # staged files read 0, and this loop logged "nothing to offload" while 248 segments waited past their keep-local age.
+  mkdir -p "$STAGING"
   # 1+2: stage eligible segments as prefixed hardlinks
   n=0
   while IFS= read -r -d '' f; do
