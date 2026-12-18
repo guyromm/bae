@@ -208,6 +208,9 @@ while true; do
       out=$(hb_run rclone copy "$DIR/$bdir" "$DEST/$rdir" --bwlimit "$BWLIMIT" --transfers 2 --retries 3 \
               --max-duration "$COPY_SLICE" --cutoff-mode soft 2>&1); rc=$?
       if [ "$rc" = 10 ]; then r="partial"; break; fi          # slice used up: not done, not failed; next cycle goes on
+      # rclone does not always exit 10 when the slice runs out (12-18 18:51: with --retries the retry pass ends on the
+      # same cutoff and exits non-zero with "max transfer duration reached"). That is the same partial slice.
+      if [ "$rc" != 0 ] && echo "$out" | grep -q "max transfer duration reached"; then r="partial"; break; fi
       if [ "$rc" = 0 ]; then
         r=$(hb_run md5_check "$DIR/$bdir" "$DEST/$rdir"); [ "$r" = ok ] && break
       else r="upload: $(echo "$out" | tail -1 | cut -c1-160)"; fi
