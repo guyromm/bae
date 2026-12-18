@@ -100,9 +100,15 @@ async function findDebugTarget() {
         // also matches 'dashboard' and is often listed FIRST — it has no chrome.runtime, so every query
         // hung to the timeout and the monitors raised PROBE-FAIL "DB unreachable" while the DB answered
         // a host.html db:query in 656 ms.
+        // The offscreen document first (12-18): it lives as long as the extension, and every monitor already
+        // queries through it when no dashboard is open. A dashboard tab may be a one-shot one (ext-msg, p2p-msg
+        // open one and close it seconds later); a query that picked it died with "CDP socket closed (1006)"
+        // (ext-health restarted Chrome on it 3 times, the parity scan aborted twice).
+        const offscreen = targets.find(t => t.url?.startsWith('chrome-extension://') &&
+          t.url?.includes('/offscreen/offscreen.html') && (t.type === 'background_page' || t.type === 'page'));
         const dash = targets.find(t => t.type === 'page' &&
           t.url?.startsWith('chrome-extension://') && t.url?.includes('dashboard'));
-        const ext = dash || targets.find(t =>
+        const ext = offscreen || dash || targets.find(t =>
           t.url?.startsWith('chrome-extension://') &&
           (t.type === 'page' || t.type === 'background_page'));
         if (ext) return { wsUrl: ext.webSocketDebuggerUrl, needsIsolatedWorld: false };
