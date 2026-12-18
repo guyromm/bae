@@ -186,13 +186,15 @@ while true; do
     esac
     # A LOGGED-OUT session is a checkpoint even when the worker tab KEEPS its marker (11-11: after a Chrome restart the
     # IG worker tab relaunched with #_igw= into a logged-out session; the collector then idles on its own guard).
-    if [[ "$CP" == "LOGGED OUT"* ]]; then
+    # The same for a checkpoint (12-18): the collector reloads its own tab with the marker kept, so a checkpointed tab
+    # carrying the marker went unrecorded and login health read OVERDUE instead of FAILING.
+    if [[ "$CP" == "LOGGED OUT"* ]] || { [ -n "$CP" ] && echo "$TABS" | grep -q -- "$MARK"; }; then
       MISSING_STREAK[$app]=0
       CHECKPOINT_STREAK[$app]=$(( ${CHECKPOINT_STREAK[$app]:-0} + 1 ))
       # Recorded with login_record (the instance overlay decides where it goes); this pane keeps a note. A HUMAN must log in in that
       # tab; never relaunch the worker tab into a logged-out session.
-      login_record "$app" fail "${CP:0:200} (x${CHECKPOINT_STREAK[$app]}): ${app} collection is down until a human logs in in that tab"
-      say "note: ${app} logged out (x${CHECKPOINT_STREAK[$app]}) — recorded (login_record), waiting on a human"
+      login_record "$app" fail "${CP:0:200} (x${CHECKPOINT_STREAK[$app]}): ${app} collection is down until a human logs in or clears it in that tab"
+      say "note: ${app} logged out or checkpoint (x${CHECKPOINT_STREAK[$app]}) — recorded (login_record), waiting on a human"
     elif echo "$TABS" | grep -q -- "$MARK"; then
       MISSING_STREAK[$app]=0; CHECKPOINT_STREAK[$app]=0
     elif [ -n "$CP" ] && ! collector_alive "$app"; then
@@ -240,7 +242,7 @@ while true; do
     if [ "$(node "$DIR/tools/cdp-has-cookie.mjs" "$cdom" "$ccook" 2>/dev/null </dev/null)" = no ]; then
       CHECKPOINT_STREAK[$app]=$(( ${CHECKPOINT_STREAK[$app]:-0} + 1 ))
       login_record "$app" fail "no ${cdom} ${ccook} cookie (x${CHECKPOINT_STREAK[$app]}): ${app} collection runs without its account until a human logs in in the collector's browser"
-      say "note: ${app} logged out (x${CHECKPOINT_STREAK[$app]}) — recorded (login_record), waiting on a human"
+      say "note: ${app} logged out or checkpoint (x${CHECKPOINT_STREAK[$app]}) — recorded (login_record), waiting on a human"
     else
       CHECKPOINT_STREAK[$app]=0
       login_record "$app" ok "session cookie present while collecting"
