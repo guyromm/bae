@@ -12,3 +12,16 @@ backup_mount_ok() {
   echo "FATAL: backup drive $m is not mounted; not writing backups to the root disk"
   return 1
 }
+
+# profile_mount_ok: the same guard for the browser profile (the DB). .dev-instance.json "profileMount" names the mount
+# point the profile lives on. Unmounted, a Chrome start would create an EMPTY profile there (or on the root disk), which
+# looks exactly like a wiped DB. Sourced by the chrome worker in tmux.sh before every launch.
+profile_mount_ok() {
+  local root m
+  root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+  m="$(node -e 'try{const v=require(process.argv[1]).profileMount;if(v)console.log(v)}catch{}' "$root/.dev-instance.json" 2>/dev/null)"
+  [ -z "$m" ] && return 0
+  mountpoint -q "$m" && return 0
+  echo "FATAL: profile drive $m is not mounted; not starting Chrome (it would open an empty profile = an empty DB)"
+  return 1
+}
