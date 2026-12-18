@@ -241,6 +241,13 @@ while true; do
   sleep 30
   check_backups   # hourly-throttled backup-freshness watchdog (see check_backups above)
   out=$(timeout 40 ./psql "SELECT 1" 2>&1); rc=$?
+  # A CLOSED PAGE IS NOT A DOWN EXTENSION (12-18). db.mjs prefers a dashboard page as its CDP target, and the dev tools
+  # that send one message through a dashboard page (ext-msg, p2p-msg) close it again seconds later. A probe that picked
+  # that page gets "CDP socket closed (code 1006)" and used to restart Chrome (3 times on 12-18). With Chrome up and
+  # extension pages present, probe once more: the retry picks a page that still exists. SELECT 1 is safe to repeat.
+  if [ $rc -ne 0 ] && echo "$out" | grep -q "socket closed" && chrome_up && [ "$(ext_targets)" != "0" ]; then
+    sleep 3; out=$(timeout 40 ./psql "SELECT 1" 2>&1); rc=$?
+  fi
 
   # PLANNED BUILD RESTART, NOT AN OUTAGE (2026-09-30). ./build.sh stops Chrome, builds, relaunches; the
   # extension then needs ~30-60s to load. A probe landing in that window used to be treated as a crash:
