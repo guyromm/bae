@@ -188,17 +188,21 @@ while true; do
   # line every 10 min for a day — noise that buries a real change. Escalate on the first crossing, then
   # again only when free space has dropped another DISK_REALERT_GB since the last alert, or every
   # DISK_REALERT_H hours. Never silenced: each cycle still logs it here, and recovery resets the state.
+  # The state survives a restart (12-18): engine-autoupdate restarts this monitor whenever its script changes, and
+  # each restart re-sent the unchanged disk line (three times that day at 226-256G).
+  dstate="$DIR/.monitor-heartbeats/.backup-monitor-disk-alert"
+  [ -z "${DISK_ALERT_GB:-}" ] && [ -s "$dstate" ] && read -r DISK_ALERT_GB DISK_ALERT_AT < "$dstate"
   if [ "$freep" -lt "$DISK_MIN_PCT" ]; then
     freegb=$(df -BG --output=avail "$DIR" | tail -1 | tr -dc '0-9'); now_s=$(date +%s)
     if [ -z "${DISK_ALERT_GB:-}" ] || [ "$freegb" -le $(( DISK_ALERT_GB - ${DISK_REALERT_GB:-10} )) ] \
        || [ $(( now_s - ${DISK_ALERT_AT:-0} )) -ge $(( ${DISK_REALERT_H:-6} * 3600 )) ]; then
       P+=("DISK only ${freep}% free (${freegb}G) — a full disk evicts OPFS (= DB WIPE)")
-      DISK_ALERT_GB=$freegb; DISK_ALERT_AT=$now_s
+      DISK_ALERT_GB=$freegb; DISK_ALERT_AT=$now_s; echo "$DISK_ALERT_GB $DISK_ALERT_AT" > "$dstate"
     else
       say "disk ${freep}% free (${freegb}G) — unchanged since alert at ${DISK_ALERT_GB}G; re-alert at <=$(( DISK_ALERT_GB - ${DISK_REALERT_GB:-10} ))G"
     fi
   else
-    DISK_ALERT_GB=; DISK_ALERT_AT=
+    DISK_ALERT_GB=; DISK_ALERT_AT=; rm -f "$dstate"
   fi
 
   if [ "${#P[@]}" -gt 0 ]; then
