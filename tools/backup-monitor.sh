@@ -97,6 +97,10 @@ snapcheck() {
     fi
     # --- config ---
     cfg="$newest/config-backup.json"
+    # A long full run (12-18: 8 h+) leaves the completed set's config a day old; a config written into the running
+    # set's folder (the run's own step, or a by-hand backup-config.mjs) is the current one.
+    cur=$(ls -d "$BD"/20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]/ 2>/dev/null | sort | tail -1)
+    [ -s "$cur/config-backup.json" ] && cfg="$cur/config-backup.json"
     if [ ! -s "$cfg" ]; then P+=("${LBL}config backup MISSING in $(basename "$newest")")
     elif [ "$(age_h "$cfg")" -gt "$SNAP_MAX_H" ]; then P+=("${LBL}config backup STALE ($(age_h "$cfg")h)"); fi
   else P+=("${LBL}snapshot backup: NO backup directories at all in $BD"); fi
