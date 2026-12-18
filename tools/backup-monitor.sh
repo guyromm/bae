@@ -169,7 +169,9 @@ while true; do
   git cat-file -e "${oh}^{commit}" 2>/dev/null || oh=""
   [ -n "$oh" ] && [ "$oh" != "$ehead" ] && ! git merge-base --is-ancestor "$ehead" "$oh" 2>/dev/null && P+=("engine: HEAD ${ehead:0:8} not on $oref (unpushed commits — push it: git push ${oref%%/*} ext-sqlite:${oref#*/}, where this instance may push there)")
   esh=$(q "SELECT sha FROM scraper_git_ref WHERE scraper_id='engine' AND ref='refs/heads/ext-sqlite'")
-  [ -n "$esh" ] && [ "$esh" != "$ehead" ] && P+=("engine: DB engine store at ${esh:0:8} != HEAD ${ehead:0:8} — git push p2p://local/engine ext-sqlite")
+  # A store ahead of HEAD is a peer's newer rev waiting for engine-autoupdate (it holds updates while a backup runs),
+  # not unpushed work: alarm only when HEAD is missing from the store's history (12-18).
+  [ -n "$esh" ] && [ "$esh" != "$ehead" ] && ! git merge-base --is-ancestor "$ehead" "$esh" 2>/dev/null && P+=("engine: DB engine store at ${esh:0:8} != HEAD ${ehead:0:8} — git push p2p://local/engine ext-sqlite")
   # EMPTY only on a POSITIVE zero (2026-10-08): `dbup` is sampled at the top of the cycle, so a query that
   # fails mid-cycle (Chrome restarting) returned "" and was reported as an EMPTY store — a false wipe alarm.
   if [ "$dbup" = 1 ] && [ -z "$esh" ]; then
