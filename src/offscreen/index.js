@@ -47,6 +47,14 @@ const loQueue = []; // low priority: other exec work
 const capQueue = [];
 let _capInARow = 0;
 const CAP_BURST = 16;
+// CALLERS BEFORE BOOKKEEPING (#955, 12-18): a high-priority message that came in over the SW port (a dashboard, local or
+// relayed through scraper.webgma.co.il; a collector; a health check) has its own line, served ahead of this document's
+// own high-priority work (P2P analyze/seed/ingest bookkeeping). Measured 12-18 17:38Z: P2P's queries kept hiQueue full,
+// every message waited 3-19 s, and scraper:list-summaries (the app list) took 4-51 s to answer. Bounded bursts, like
+// capture, so P2P still moves under a steady stream of callers.
+const portQueue = [];
+let _portInARow = 0;
+const PORT_BURST = 8;
 let workerBusy = false;
 
 // DETACHED OPS (2026-10-09). snap:dump / snap:ingest / snap:ingest-batch run for MINUTES as ONE message,
@@ -82,6 +90,8 @@ function enqueue(msg, meta) {
                       || msg.type.startsWith('log:'));
   if (meta?.capture) {
     capQueue.push({ msg, meta });
+  } else if (isHighPriority && meta?.port) {
+    portQueue.push({ msg, meta });
   } else if (isHighPriority) {
     hiQueue.push({ msg, meta });
   } else {
@@ -95,9 +105,11 @@ function drain() {
 
   let next;
   const takeNext = () => {
-    if (capQueue.length && (_capInARow < CAP_BURST || (!hiQueue.length && !loQueue.length))) { _capInARow++; return capQueue.shift(); }
+    if (capQueue.length && (_capInARow < CAP_BURST || (!portQueue.length && !hiQueue.length && !loQueue.length))) { _capInARow++; return capQueue.shift(); }
     _capInARow = 0;
-    return hiQueue.shift() || loQueue.shift() || capQueue.shift();
+    if (portQueue.length && (_portInARow < PORT_BURST || !hiQueue.length)) { _portInARow++; return portQueue.shift(); }
+    _portInARow = 0;
+    return hiQueue.shift() || portQueue.shift() || loQueue.shift() || capQueue.shift();
   };
   while ((next = takeNext())) {
     // If the caller already gave up (timeout fired while waiting in queue), skip.
