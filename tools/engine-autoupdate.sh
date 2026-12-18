@@ -196,6 +196,12 @@ while true; do
   fi
   log "migration check ok for @${dbh:0:8}: $(echo "$mig_out" | grep -E '✓' | head -1)"
 
+  # A BUILD STOPS CHROME, SO IT WAITS FOR A RUNNING BACKUP AND THE NO-BUILD WINDOW (12-18): the update path had neither
+  # check (only the local-merge rebuild did), and a peer rev at 09:07Z rebuilt in the middle of the weekly full dump.
+  if grep -q '^RUNNING' "$DIR/.backups/STATUS" 2>/dev/null; then log "newer engine @${dbh:0:8}; backup RUNNING — update after it"; continue; fi
+  hm=$((10#$(date -u +%H%M)))
+  if [ "$hm" -ge 130 ] && [ "$hm" -lt 430 ]; then log "newer engine @${dbh:0:8}; 01:30-04:30Z no-build window — update after it"; continue; fi
+
   # Debounce.
   now=$(date +%s)
   if [ $(( now - last_build )) -lt "$MIN_INTERVAL" ]; then
