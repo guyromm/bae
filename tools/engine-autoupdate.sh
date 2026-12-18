@@ -114,6 +114,9 @@ restart_changed_workers() {
     names=$(grep -oE "^[[:space:]]*WORKERS\[[a-z0-9-]+\]=.*${base}" "$DIR/tmux.sh" 2>/dev/null | sed -E 's/^[[:space:]]*WORKERS\[([a-z0-9-]+)\].*/\1/')
     for n in $names; do
       [ "$n" = "engine-autoupdate" ] && continue
+      # build.sh (always run just before this) already restarted Chrome on the new code; a second restart cost capture
+      # another minute (12-18).
+      [ "$n" = "chrome" ] && continue
       log "restarting worker $n ($base changed)"
       ( cd "$DIR" && source ./tmux.sh >/dev/null 2>&1 && stop "$n" >/dev/null 2>&1; start "$n" >/dev/null 2>&1 ) || log "WARN: restart of $n failed"
     done
