@@ -80,6 +80,13 @@ while true; do
       PROBLEMS="$PROBLEMS ${w}(PANE-MISSING)"
     elif ! pgrep -P "$pid" >/dev/null 2>&1; then
       # Pane exists but its shell has NO CHILD — the worker loop exited (the `Terminated` case).
+      # Except chrome while ./build.sh runs: the build stops the chrome worker and starts it again at its end, so every
+      # build raised MONITOR DOWN (12-18). Proof of a build: its lock is held AND its stamp is under 15 min old, so a
+      # hung build still alarms.
+      if [ "$w" = chrome ] && ! flock -n "$DIR/.build.lock" true 2>/dev/null \
+         && [ $(( $(date +%s) - $(cat "$DIR/.build-running" 2>/dev/null || echo 0) )) -lt 900 ]; then
+        continue
+      fi
       PROBLEMS="$PROBLEMS ${w}(PANE-IDLE-worker-dead)"
     fi
   done
