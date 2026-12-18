@@ -88,6 +88,7 @@ function enqueue(msg, meta) {
                       // log: is buffered in-memory worker-side and answers instantly; queueing it
                       // behind a multi-minute ingest would strand the caller's response.
                       || msg.type.startsWith('log:'));
+  if (meta) meta._queuedAt = Date.now();
   if (meta?.capture) {
     capQueue.push({ msg, meta });
   } else if (isHighPriority && meta?.port) {
@@ -129,6 +130,11 @@ function drain() {
   // when the timeout should start, not when the message entered the queue.
   if (next.meta.onDispatch) next.meta.onDispatch();
 
+  // A caller's wait, made visible (#955): how long a SW-port message (dashboard, collector, health check) sat in line,
+  // and what ran just before it. queryWorker/execWorker log their own waits below.
+  const portWait = next.meta.port && next.meta._queuedAt ? Date.now() - next.meta._queuedAt : 0;
+  if (portWait > 2000) console.log(`[offscreen] port ${next.msg.type} waited ${(portWait/1000).toFixed(1)}s in queue (after ${_lastDispatchType || '?'})`);
+
   _lastDispatchAt = Date.now();
   _lastDispatchId = id;
   const msg = { id, ...next.msg };
@@ -137,6 +143,7 @@ function drain() {
     console.log(`[offscreen] dispatching ${msg.type} id=${id} to worker`);
   }
   _dispatchTypes.set(id, msg.type);
+  _lastDispatchType = msg.type;
   // Decode base64 restore payload → ArrayBuffer for the worker
   if (msg.type === 'db:restore' && typeof msg.dump === 'string') {
     const bin = atob(msg.dump);
@@ -154,6 +161,7 @@ let _dispatchTypes = new Map(); // id → type (for debug logging)
 let _lastWorkerMsg = 0;
 let _lastDispatchAt = 0;       // when we last dispatched to worker
 let _lastDispatchId = 0;       // the id of the last dispatched message
+let _lastDispatchType = '';    // its type (kept after it finishes, for the port-wait log)
 
 // Watchdog: if workerBusy is true for >45s without a response, force-reset.
 // This recovers from messages lost between worker.postMessage and worker.onmessage.
