@@ -115,7 +115,9 @@ while true; do
   # --- snapshots + config, per backup folder: the main one, and a side instance's own (.backups-tiktok/,
   # WORKERS[backup-tiktok]) when this host runs one. Liveness per folder: its daily-backup.sh holds that folder's lock.
   snapcheck "$BACKUP_DIR" ""
-  { [ "${TIKTOK_INSTANCE:-0}" = 1 ] || [ -d "$DIR/.backups-tiktok" ]; } && snapcheck "$DIR/.backups-tiktok" "tiktok "
+  # Only while the side instance runs: a host that folded TikTok back into the main Chrome keeps the old folder as the
+  # archived instance's last backup, and its age is no outage (12-18: "STALE 31h" a day after the move).
+  [ "${TIKTOK_INSTANCE:-0}" = 1 ] && snapcheck "$DIR/.backups-tiktok" "tiktok "
 
   # --- raw r ---
   # Local segments OR the newest one rbackup-offload moved off verified (.rbackup-newest-offloaded carries its mtime):
