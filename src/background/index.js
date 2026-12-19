@@ -2527,6 +2527,9 @@ function handleRuntimeMessage(msg, sender, sendResponse) {
         const host = (() => { try { return new URL(sender?.tab?.url || sender?.url || '').host || 'ext'; } catch { return '?'; } })();
         const tag = (msg.sql && msg.sql.includes('Depth1CommentsListPaginationQuery')) ? host + '#cmtThrottle' : host;
         _relayInflight.set(id, { t0: Date.now(), host: tag, type: msg.type });
+        // A PERSON IS WAITING (#955, 12-19): a request from an extension page that is not a site tab (the dashboard, or
+        // the offscreen document relaying scraper.webgma.co.il's remote dashboard) goes ahead of collector traffic.
+        const ui = !/^https?:/.test(sender?.tab?.url || '') && String(sender?.url || '').startsWith(chrome.runtime.getURL(''));
         _relayStat(tag).sent++;
         portPending.set(id, (resp) => {
           const st = _relayInflight.get(id);
@@ -2538,7 +2541,7 @@ function handleRuntimeMessage(msg, sender, sendResponse) {
           }
           cb(resp);
         });
-        port.postMessage({ _portMsgId: id, ...msg });
+        port.postMessage(ui ? { _portMsgId: id, _ui: 1, ...msg } : { _portMsgId: id, ...msg });
       } catch (err) {
         console.log(`[bg:relay] error: ${err.message}`);
         sendResponse({ error: String(err) });

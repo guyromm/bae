@@ -55,6 +55,14 @@ const CAP_BURST = 16;
 const portQueue = [];
 let _portInARow = 0;
 const PORT_BURST = 8;
+// A PERSON FIRST (#955, 12-19): inside that line, requests from an extension page (the dashboard, local or remote; the SW
+// tags them _ui) go ahead of collectors' db:query/db:exec. Measured 12-18 after the port lane: scraper:list-summaries still
+// waited ~4.9 s (max 7.1 s) behind collector traffic, which is ~90% of the port lane. Taken from the front of portQueue,
+// so they share its burst limit and P2P/capture keep their turns.
+function takePort() {
+  const i = portQueue.findIndex((x) => x.meta.ui);
+  return i > 0 ? portQueue.splice(i, 1)[0] : portQueue.shift();
+}
 let workerBusy = false;
 
 // DETACHED OPS (2026-10-09). snap:dump / snap:ingest / snap:ingest-batch run for MINUTES as ONE message,
@@ -108,9 +116,9 @@ function drain() {
   const takeNext = () => {
     if (capQueue.length && (_capInARow < CAP_BURST || (!portQueue.length && !hiQueue.length && !loQueue.length))) { _capInARow++; return capQueue.shift(); }
     _capInARow = 0;
-    if (portQueue.length && (_portInARow < PORT_BURST || !hiQueue.length)) { _portInARow++; return portQueue.shift(); }
+    if (portQueue.length && (_portInARow < PORT_BURST || !hiQueue.length)) { _portInARow++; return takePort(); }
     _portInARow = 0;
-    return hiQueue.shift() || portQueue.shift() || loQueue.shift() || capQueue.shift();
+    return hiQueue.shift() || takePort() || loQueue.shift() || capQueue.shift();
   };
   while ((next = takeNext())) {
     // If the caller already gave up (timeout fired while waiting in queue), skip.
@@ -133,7 +141,7 @@ function drain() {
   // A caller's wait, made visible (#955): how long a SW-port message (dashboard, collector, health check) sat in line,
   // and what ran just before it. queryWorker/execWorker log their own waits below.
   const portWait = next.meta.port && next.meta._queuedAt ? Date.now() - next.meta._queuedAt : 0;
-  if (portWait > 2000) console.log(`[offscreen] port ${next.msg.type} waited ${(portWait/1000).toFixed(1)}s in queue (after ${_lastDispatchType || '?'})`);
+  if (portWait > 2000) console.log(`[offscreen] port ${next.meta.ui ? 'ui ' : ''}${next.msg.type} waited ${(portWait/1000).toFixed(1)}s in queue (after ${_lastDispatchType || '?'})`);
 
   _lastDispatchAt = Date.now();
   _lastDispatchId = id;
@@ -520,8 +528,8 @@ function connectPort() {
       return;
     }
 
-    const { _portMsgId, ...rest } = msg;
-    enqueue(rest, { portMsgId: _portMsgId, port });
+    const { _portMsgId, _ui, ...rest } = msg;
+    enqueue(rest, { portMsgId: _portMsgId, port, ui: !!_ui });
   });
 
   port.onDisconnect.addListener(() => {
