@@ -55,15 +55,9 @@ export function createBudget(limits = DEFAULT_LIMITS, clock = () => Date.now()) 
     return e;
   };
 
-  /** Should the message be handled? → { ok, reason, newlyPenalised } */
-  function allow(identity, room, action) {
-    const now = clock();
-    const e = idOf(identity);
-    e.msgs++;
-    const ak = `${room}|${action}`;
-    let p = e.pen.get(ak); if (!p) { p = { refusals: [], until: 0, ms: 0, last: 0 }; e.pen.set(ak, p); }
-    if (p.last && now - p.last > L.forgiveMs) { p.ms = 0; p.refusals.length = 0; }
-    const refuse = (reason) => {
+  // The refusal path, shared by allow() and strike(): count it, and REFUSE_STRIKES inside a minute open the penalty box.
+  function refuser(e, p, now) {
+    return (reason) => {
       e.refused++; e.lastReason = reason; e.lastRefuseAt = now; p.last = now;
       let newlyPenalised = false;
       if (!(now < p.until)) {
@@ -78,6 +72,21 @@ export function createBudget(limits = DEFAULT_LIMITS, clock = () => Date.now()) 
       }
       return { ok: false, reason, newlyPenalised };
     };
+  }
+  function penOf(e, ak, now) {
+    let p = e.pen.get(ak); if (!p) { p = { refusals: [], until: 0, ms: 0, last: 0 }; e.pen.set(ak, p); }
+    if (p.last && now - p.last > L.forgiveMs) { p.ms = 0; p.refusals.length = 0; }
+    return p;
+  }
+
+  /** Should the message be handled? → { ok, reason, newlyPenalised } */
+  function allow(identity, room, action) {
+    const now = clock();
+    const e = idOf(identity);
+    e.msgs++;
+    const ak = `${room}|${action}`;
+    const p = penOf(e, ak, now);
+    const refuse = refuser(e, p, now);
     if (now < p.until) return refuse(`${action}: ignored for ${Math.round((p.until - now) / 1000)} s more (flooding)`);
     const f = identity === 'public' ? L.publicFactor : 1;
     const perAct = Math.max(1, Math.floor((L.perAction[action] ?? L.perActionDefault) * f));
@@ -90,6 +99,14 @@ export function createBudget(limits = DEFAULT_LIMITS, clock = () => Date.now()) 
     if (trim(r).length >= (L.perRoomAction[action] ?? L.perRoomActionDefault)) return refuse(`${action}: room over ${L.perRoomAction[action] ?? L.perRoomActionDefault}/min (all peers)`);
     hit(a, now, Infinity); hit(e.all, now, Infinity); hit(r, now, Infinity);
     return { ok: true };
+  }
+
+  /** A message that passed allow() but failed validation (#1102 item 3): a refusal like any other, so a peer that keeps
+   *  sending malformed messages lands in the penalty box too. → { ok: false, reason, newlyPenalised } */
+  function strike(identity, room, action, reason) {
+    const now = clock();
+    const e = idOf(identity);
+    return refuser(e, penOf(e, `${room}|${action}`, now), now)(reason);
   }
 
   /** Per identity, for the P2P view and the cost alarm (item 6). */
@@ -111,5 +128,5 @@ export function createBudget(limits = DEFAULT_LIMITS, clock = () => Date.now()) 
     for (const [k, r] of rooms) { while (r.length && now - r[0] >= MIN) r.shift(); if (!r.length) rooms.delete(k); }
   }
 
-  return { allow, stats, prune };
+  return { allow, strike, stats, prune };
 }

@@ -16,6 +16,7 @@ import { fingerprint as ikFingerprint, verifyObject as ikVerify } from '../share
 
 import { joinRoom as joinRoomRaw, selfId, getRelaySockets } from 'trystero/nostr';
 import { createBudget } from '../shared/p2p-budget.js';
+import { validateInbound } from '../shared/p2p-validate.js';
 import WebTorrent from 'webtorrent';
 import parseTorrent from 'parse-torrent';
 import { zstdReady, zDecompress } from '../shared/zstd-codec.js';
@@ -1119,7 +1120,13 @@ function budgetedAction(action, room, type, gated) {
       handler = fn;
       action.onMessage = fn ? (data, context) => {
         const key = budgetKey(context?.peerId || '', gated, data);
-        const r = _budget.allow(key, room, type);
+        let r = _budget.allow(key, room, type);
+        // #1102 item 3: shape and size checks before the handler (src/shared/p2p-validate.js); a malformed message is a
+        // refusal against the sender's budget, so a peer that keeps sending garbage is ignored for a while.
+        if (r.ok) {
+          const bad = validateInbound(type, data);
+          if (bad) r = _budget.strike(key, room, type, `${type}: malformed (${bad})`);
+        }
         if (!r.ok) {
           const last = _budgetNoted.get(key) || 0;
           if (r.newlyPenalised || Date.now() - last > 60_000) {
