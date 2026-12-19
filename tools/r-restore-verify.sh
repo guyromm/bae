@@ -17,7 +17,9 @@ q() { node tools/db.mjs -tA "$1" 2>&1; }
 REMOTE="$(node -e 'try{const v=require(process.argv[1]).rbackupRemote;if(v)console.log(v)}catch{}' "$DIR/.dev-instance.json")"
 [ -n "$REMOTE" ] || { say "FAIL: no rbackupRemote on this host"; exit 3; }
 W="$(mktemp -d "${TMPDIR:-/tmp}/r-restore-verify.XXXXXX")"; trap 'rm -rf "$W"' EXIT
-q "SELECT id_from||' '||id_to||' '||rows_verified FROM r_retirement WHERE mode='backup' AND status='done' AND id_to > $LO AND id_from < $HI ORDER BY id_from" > "$W/recs"
+# A record (id_from, id_to] holds ids id_from+1..id_to, so it overlaps [LO, HI) when id_to >= LO (12-19: 'id_to > LO' left
+# out the one-row record (3491971,3491972] and the restore came up one row short of live).
+q "SELECT id_from||' '||id_to||' '||rows_verified FROM r_retirement WHERE mode='backup' AND status='done' AND id_to >= $LO AND id_from < $HI ORDER BY id_from" > "$W/recs"
 grep -qE '^[0-9]+ [0-9]+ [0-9]+$' "$W/recs" || { say "FAIL: could not read backup records ($(head -c 120 "$W/recs"))"; exit 4; }
 # the box names a record (id_from, id_to] as ...-from<id_from+1>-to<id_to>.jsonl[ (n)].zst
 timeout 600 rclone lsf "$REMOTE" --include '*-r-backup-*-from*-to*.zst' > "$W/box" 2>/dev/null || { say "FAIL: cannot list $REMOTE"; exit 5; }
