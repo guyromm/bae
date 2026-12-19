@@ -723,6 +723,7 @@ const STABILIZE_MODE = false;
 // analysis showing >= minDiffRows new/newer rows (computeDownloadQueue), so it is never a blind full copy.
 // A CODE default, not a _meta setting, so it survives a DB wipe by construction; _meta.p2p_auto_download
 // can still narrow it per table.
+const SMALL_DIFF_SEED_ROWS = 200_000;   // a seed this small is pulled on any new/newer row (see the minDiffRows gate)
 const AUTO_DL_TABLE_DEFAULTS = { enabled: true, flavors: ['ids', 'data'], minDiffRows: 200, minIntervalMs: 120 * 60 * 1000 };
 let autoDownloadConfig = {};  // populated from _meta on init
 
@@ -4298,7 +4299,11 @@ function computeDownloadQueue() {
         // pulled. Copying a seed that small is cheap, so any diff is worth it.
         // 12-15: min(minDiffRows, s.rows) still asked for EVERY row of a small seed to be new: one host's 76-row
         // barby_shows_snapshot analysed new=75 (one row not new) from 12-14 20:42Z on, and was never pulled. Any diff.
-        const minDiff = s.rows > 0 && s.rows < tableCfg.minDiffRows ? 1 : tableCfg.minDiffRows;
+        // 12-19 (#393/2): a mid-sized seed with a small diff was never pulled either: a peer's 19,536-row daka90 seed analysed
+        // new=14 five times in a day and its data seed was never fetched, so 12-15/12-17 rows stayed missing for days (same
+        // for lastminute 105k, fb_group_posts 74k). Ingesting a seed of up to SMALL_DIFF_SEED_ROWS takes seconds and
+        // mostly skips rows already held, so any diff pulls it; the 200-row floor stays for the big seeds it exists for.
+        const minDiff = s.rows > 0 && s.rows <= SMALL_DIFF_SEED_ROWS ? 1 : tableCfg.minDiffRows;
         if (tableDiff(t, { missing: rule2SpaceOk() }) < minDiff) continue;   // new + ingestable newer (keepsOneRowPerKey) + missing sightings (rule 2)
       }
 
