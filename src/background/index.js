@@ -2529,7 +2529,9 @@ function handleRuntimeMessage(msg, sender, sendResponse) {
         _relayInflight.set(id, { t0: Date.now(), host: tag, type: msg.type });
         // A PERSON IS WAITING (#955, 12-19): a request from an extension page that is not a site tab (the dashboard, or
         // the offscreen document relaying scraper.webgma.co.il's remote dashboard) goes ahead of collector traffic.
-        const ui = !/^https?:/.test(sender?.tab?.url || '') && String(sender?.url || '').startsWith(chrome.runtime.getURL(''));
+        // tools/db.mjs sends from the offscreen document too, so it marks itself _dev and stays in the collectors' line.
+        const ui = !msg._dev && !/^https?:/.test(sender?.tab?.url || '') && String(sender?.url || '').startsWith(chrome.runtime.getURL(''));
+        delete msg._dev;
         _relayStat(tag).sent++;
         portPending.set(id, (resp) => {
           const st = _relayInflight.get(id);

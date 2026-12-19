@@ -186,6 +186,7 @@ async function dbQuery(conn, sql, params = []) {
   const expr = `
     chrome.runtime.sendMessage({
       type: 'db:query',
+      _dev: 1,   // a developer tool, not a person waiting: the SW must not put it in the dashboard's line (#955)
       sql: ${JSON.stringify(sql)},
       params: ${JSON.stringify(params)},
     })
