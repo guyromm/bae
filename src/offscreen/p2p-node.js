@@ -17,6 +17,7 @@ import { fingerprint as ikFingerprint, verifyObject as ikVerify } from '../share
 import { joinRoom as joinRoomRaw, selfId, getRelaySockets } from 'trystero/nostr';
 import { createBudget } from '../shared/p2p-budget.js';
 import { validateInbound } from '../shared/p2p-validate.js';
+import { createBackoff, jittered } from '../shared/p2p-backoff.js';
 import WebTorrent from 'webtorrent';
 import parseTorrent from 'parse-torrent';
 import { zstdReady, zDecompress } from '../shared/zstd-codec.js';
@@ -1469,7 +1470,7 @@ function _rwFire(kind, why, fn) {
   try { persistP2p('warn', `room watchdog (${kind}): ${relayProbeSummary()}`); } catch {}
   persistP2p('warn', `room watchdog: rejoining ${kind} — ${why} (next allowed in ${Math.round(_rw.back[kind] / 60e3)} min)`);
   logMsg(`room watchdog: rejoining ${kind} — ${why}`);
-  _rw.next[kind] = now + _rw.back[kind];
+  _rw.next[kind] = now + jittered(_rw.back[kind]);   // +-20% so two hosts that lost each other don't rejoin in step (#1102 item 4)
   _rw.back[kind] = Math.min(_rw.back[kind] * 2, 30 * 60e3);
   try { fn(); } catch (e) { persistP2p('error', `room watchdog: rejoin ${kind} failed — ${e.message}`); }
   // ANNOUNCE AFTER A REJOIN (2026-10-20 03:47Z): our throttle patch makes rooms re-announce only every 30 min, so a
@@ -1592,7 +1593,7 @@ function roomWatchdogTick() {
     if (st.n >= (iFirst ? 3 : 9) && now >= st.next) {
       persistP2p('warn', `room watchdog: rejoining data(${slug}): ${missing.map(peerLabel).join(', ')} in other data rooms but not in ${slug} for ${st.n} min`);
       try { leaveDataRoom(slug); joinDataRoom(slug); } catch (e) { logMsg(`rejoin data(${slug}): ${e.message}`); }
-      st.n = 0; st.next = now + 5 * 60e3;
+      st.n = 0; st.next = now + jittered(5 * 60e3);
     }
     _rwApp.set(slug, st);
   }
@@ -4408,9 +4409,10 @@ function noteNoDataAttempt(infoHash, progressed, dlLabel) {
   if (!ih) return;
   if (progressed) { noDataStreak.delete(ih); return; }
   const n = (noDataStreak.get(ih)?.n || 0) + 1;
-  const waitMs = Math.min(TRANSIENT_RETRY_MS * 2 ** (n - 1), NO_DATA_BACKOFF_MAX_MS);
+  const capped = TRANSIENT_RETRY_MS * 2 ** (n - 1) >= NO_DATA_BACKOFF_MAX_MS;
+  const waitMs = jittered(Math.min(TRANSIENT_RETRY_MS * 2 ** (n - 1), NO_DATA_BACKOFF_MAX_MS));   // +-20%: retries drift apart (#1102 item 4)
   noDataStreak.set(ih, { n, until: Date.now() + waitMs });
-  if (n >= 3 && (n === 3 || waitMs === NO_DATA_BACKOFF_MAX_MS)) {
+  if (n >= 3 && (n === 3 || capped)) {
     persistP2p('warn', `download ${dlLabel}: the peer advertises it but sent no data in ${n} attempts in a row; next try in ${Math.round(waitMs / 60000)} min so other seeds get the lane`);
   }
 }
@@ -5048,7 +5050,11 @@ const AUTO_INSTALL_DEFAULTS = { enabled: true };
 let autoInstallConfig = { ...AUTO_INSTALL_DEFAULTS };
 const _installedSlugs = new Set();    // scrapers we already have a repo for
 const _catalogSeen = new Map();       // "<room kind>:<peer name>" -> { sig, at }: catalog flood guard
-const _pullFail = new Map();          // "<peer name>:<slug>" -> { n, until }: back-off after a failed auto-pull
+// Back-off after a failed auto-pull, per (peer identity, app): 5 min doubling to 1 h, +-20% jitter, cleared by a success
+// (#1102 item 4). Identity = the verified instance-key fingerprint, else the peer's name (never the rotating peer id).
+const _pullBackoff = createBackoff({ baseMs: 300e3, maxMs: 3600e3 });
+setInterval(() => { try { _pullBackoff.prune(); } catch {} }, 30 * 60_000);
+const pullIdentity = (peerId) => { const fp = _peerFpVerified.get(peerId); return fp ? `fp:${fp}` : `peer:${peerLabel(peerId)}`; };
 let _engStateCache = null;            // { at, engHead, buildFor }: our engine head + build marker, re-read at most every 60 s
 const _requestedBundles = new Set();  // "peerId:slug" already requested this session (don't spam the 30s heartbeat)
 
@@ -5518,7 +5524,8 @@ async function maybeAutoPullMerge(peerId, catalog) {
     // 30-app public switch, with the other host still on the private line, that flooded the DB queue and stopped capture.
     const key = `${peerLabel(peerId)}:${s.slug}`;
     if (_pulledHeads.get(key) === s.head) continue;     // already acted on this head
-    if ((_pullFail.get(key)?.until || 0) > Date.now()) continue;   // failed recently: wait out the back-off
+    const pullKey = `${pullIdentity(peerId)}|${s.slug}`;
+    if (!_pullBackoff.ready(pullKey)) continue;   // failed recently: wait out the back-off
     // Do we have a local install of the same repo?
     const localSlug = await findLocalSlugForScraperId(s.scraperId) || (_installedSlugs.has(s.slug) ? s.slug : null);
     if (!localSlug) {
@@ -5597,6 +5604,7 @@ async function maybeAutoPullMerge(peerId, catalog) {
       bundle.head = theirMaster;
       if (theirMaster === localHead) continue;
       const r = await _execWorker('scraper:merge', { slug: localSlug, bundle, peerId, peerLabel: peerLabel(peerId), auto: true, branch: 'refs/heads/master' });
+      _pullBackoff.ok(pullKey);   // the peer answered and the merge ran: the next failure starts from 5 min again
       if (r.status === 'conflicts') {
         logMsg(`auto-pull '${localSlug}' from ${peerLabel(peerId)}: DIVERGED with ${r.conflicts.length} conflict(s) — halting, manual merge needed`);
       } else if (r.status === 'refused') {
@@ -5641,10 +5649,9 @@ async function maybeAutoPullMerge(peerId, catalog) {
     } catch (e) {
       // RETRY WITH BACK-OFF, NOT ON THE NEXT CATALOG (12-16): a busy peer times out, and an immediate retry on every
       // ~30 s catalog, for every app, kept the DB queue full (39 retries of one app in 30 s) and starved capture. Retry
-      // this (peer, app, head) after 5 min, doubling to 1 h while it keeps failing.
-      const f = _pullFail.get(key) || { n: 0 };
-      f.n += 1; f.until = Date.now() + Math.min(3600e3, 300e3 * 2 ** (f.n - 1)); _pullFail.set(key, f);
-      logMsg(`auto-pull '${s.slug}' from ${peerLabel(peerId)} failed (${f.n}x, next try in ${Math.round((f.until - Date.now()) / 60000)} min): ${e.message}`);
+      // this (peer identity, app) after 5 min, doubling to 1 h while it keeps failing, with jitter (#1102 item 4).
+      const f = _pullBackoff.fail(pullKey);
+      logMsg(`auto-pull '${s.slug}' from ${peerLabel(peerId)} failed (${f.n}x, next try in ${Math.round(f.waitMs / 60000)} min): ${e.message}`);
       _pulledHeads.delete(key);
     }
   }
