@@ -539,7 +539,7 @@ self.onmessage = async (e) => {
   // export, consumer zips, settings writes, access decisions) and snapshot operations on a private app's tables.
   const appCaller = callerOf(payload);
   if (appCaller) {
-    const refused = /^(db:dump|db:close-for-reload|db:reclaim-unused|rbackup:|config:(export|apply|meta-set|meta-clear)|scraper:(access-set|package-consumer-zip|export-devenv|enable|disable|migrate-|dev-trust-set|merge|update-keep|update-purge|engine-update-))/.test(type)
+    const refused = /^(db:dump|db:close-for-reload|db:reclaim-unused|rbackup:|config:(export|apply|meta-set|meta-clear)|scraper:(access-set|package-consumer-zip|export-devenv|enable|disable|migrate-|dev-trust-set|merge|update-keep|update-purge|engine-update-|recurring$))/.test(type)
       || (type.startsWith('snap:') && [payload.table, payload.name, payload.view, ...(Array.isArray(payload.tables) ? payload.tables : [])]
         .some((t) => typeof t === 'string' && !appMayTouch(appCaller, t)));
     if (refused) { self.postMessage({ __mid: id, error: `${type}: not allowed from app code (${appCaller})` }); return; }
@@ -1416,6 +1416,141 @@ self.onmessage = async (e) => {
           apps.push(out);
         }
         result = { now: new Date().toISOString(), apps };
+        break;
+      }
+
+      case 'scraper:recurring': {
+        // RECURRING ACTIONS (#1164/2): everything that runs again and again, per app and for the engine, in one list.
+        // Read from the state each job already keeps (cheap reads only, never a scan of a big table):
+        // - collection: the app's autocollect switch, its worker tabs' sleep until the next round (worker:sleep),
+        //   its wall, the newest row of its snapshot tables (one index seek each, as scraper:overview);
+        // - the app's own list (manifest.recurring = [{ label, sql }], run as the app like manifest.targets): one row
+        //   per action with any of action, every, last_run, next_at, status, new_items, note;
+        // - derived tables: materialized (everyMinutes, _meta mat_lastrun), rollups (every, _meta rollup_wm),
+        //   aggregates (each snapshot run); compute jobs (compute_job_state);
+        // - remotes: export (sync_remote), import lists (import_remote), priority lists, pull queues;
+        // - engine: the last snapshot runs. The page adds the service worker's alarms (chrome.alarms).
+        // payload.app limits it to one app (the app's Recurring tab).
+        const only = payload?.app ? String(payload.app) : null;
+        const meta = async (k) => (k ? (await db.query(`SELECT value FROM _meta WHERE key = $1`, [k])).rows[0]?.value ?? null : null);
+        const json = (v) => { try { return JSON.parse(v); } catch { return null; } };
+        const msIso = (v) => (Number(v) > 0 ? new Date(Number(v)).toISOString() : null);
+        const plus = (iso, min) => { const t = Date.parse(String(iso || '').replace(' ', 'T') + (/[zZ]$|[+-]\d\d:?\d\d$/.test(String(iso || '')) ? '' : 'Z')); return Number.isFinite(t) && min > 0 ? new Date(t + min * 60000).toISOString() : null; };
+        const tableExists = async (t) => (await db.query(`SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = $1`, [t])).rows.length > 0;
+        const rows = [];
+        const add = (r) => rows.push({ app: r.app, kind: r.kind, action: r.action, every: r.every ?? null, last_run: r.last_run ?? null,
+          next_at: r.next_at ?? null, status: r.status ?? null, new_items: r.new_items ?? null, note: r.note ?? null });
+        await refreshSnapshotTables(db);
+        const keyMeta = new Map(snapshotTablesKeyMeta().map((m) => [m.name, m]));
+        const byApp = snapshotTablesByApp();
+        const prefixes = [];
+        for (const rt of await enabledScraperRuntimes(db)) {
+          const slug = rt.slug, raw = rt.manifest?.raw || {}, pfx = rt.manifest?.tablePrefix || '';
+          if (pfx) prefixes.push({ slug, pfx });
+          if (only && only !== slug) continue;
+          // Collection
+          const col = raw.collection || {};
+          if (col.autocollectKey || col.workerHash) {
+            const ac = await meta(col.autocollectKey);
+            const sleep = col.workerHash ? Number(await meta('worker_sleep_until:' + col.workerHash)) || 0 : 0;
+            const wall = json(await meta(`${pfx}wall`));
+            let last = null;
+            for (const t of (byApp.find((a) => a.prefix === pfx)?.tables || [])) {
+              const obs = keyMeta.get(t)?.observedAt || 'seen_at';
+              const led = (await db.query(`SELECT 1 AS x FROM pragma_index_list($1) il, pragma_index_info(il.name) ii
+                                           WHERE il.partial = 0 AND ii.seqno = 0 AND ii.name = $2 LIMIT 1`, [t, obs])).rows.length > 0;
+              if (!led) continue;
+              const m = (await db.query(`SELECT MAX("${obs}") AS m FROM "${t}"`)).rows[0]?.m;
+              if (m && (!last || String(m) > String(last))) last = String(m);
+            }
+            const off = col.autocollectKey && !(ac === '1' || ac === 'true');
+            const walled = wall && wall.retry_at && Date.parse(wall.retry_at) > Date.now();
+            add({ app: slug, kind: 'collection', action: col.selfDrive ? 'collection (worker tabs)' : 'collection',
+              last_run: last, next_at: off ? null : walled ? wall.retry_at : sleep > Date.now() ? msIso(sleep) : null,
+              status: off ? 'off' : walled ? 'walled' : sleep > Date.now() ? 'asleep' : 'on',
+              note: [off ? `${col.autocollectKey} is off` : null, walled ? `bot wall, streak ${wall.streak ?? '?'}` : null,
+                     sleep > Date.now() ? 'round done, tabs closed until the next one' : null, last ? 'last run = newest captured row' : null].filter(Boolean).join('; ') || null });
+          }
+          // The app's own recurring actions
+          for (const d of (Array.isArray(raw.recurring) ? raw.recurring : [])) {
+            try {
+              const sql = String(d?.sql || '').trim().replace(/;\s*$/, '');
+              if (!sql) throw new Error('no sql');
+              for (const r of ((await db.query(`${sql} LIMIT 100`, [], undefined, { caller: slug })).rows || []))
+                add({ app: slug, kind: 'app', action: r.action ?? d.label ?? 'action', every: r.every, last_run: r.last_run, next_at: r.next_at,
+                      status: r.status, new_items: r.new_items, note: r.note });
+            } catch (e) { add({ app: slug, kind: 'app', action: String(d?.label || 'recurring'), status: 'error', note: String(e.message || e).slice(0, 200) }); }
+          }
+          // Derived tables
+          for (const m of (Array.isArray(raw.materialized) ? raw.materialized : [])) {
+            if (!m?.target) continue;
+            const ev = Number(m.everyMinutes) || 0, isSql = !!m.sql && !m.source;
+            const last = isSql ? msIso(await meta('mat_lastrun:' + pfx + m.target)) : null;
+            add({ app: slug, kind: 'derived', action: `table ${pfx}${m.target}`, every: ev ? `${ev} min` : 'each snapshot run',
+                  last_run: last, next_at: last && ev ? plus(last, ev) : null, note: isSql ? 'recomputed' : 'incremental' });
+          }
+          for (const j of (Array.isArray(raw.rollup) ? raw.rollup : [])) {
+            if (!j?.table) continue;
+            const ev = Number(j.every) > 0 ? Number(j.every) : 30, last = await meta('rollup_wm:' + pfx + j.table);
+            add({ app: slug, kind: 'derived', action: `metrics ${pfx}${j.table}`, every: `${ev} min`, last_run: last, next_at: plus(last, ev),
+                  note: `${Object.keys(j.metrics || {}).length} metrics` });
+          }
+          const aggs = Array.isArray(raw.aggregates) ? raw.aggregates : [];
+          if (aggs.length) add({ app: slug, kind: 'derived', action: `${aggs.length} running aggregate${aggs.length > 1 ? 's' : ''}`, every: 'each snapshot run',
+                                 note: aggs.map((a) => a?.name).filter(Boolean).join(', ').slice(0, 300) });
+          // Compute jobs
+          if (await tableExists('compute_job_state')) {
+            for (const c of (await db.query(`SELECT job, running, processed_total, last_batch, last_run_at, last_ok_at, last_error FROM compute_job_state WHERE slug = $1 ORDER BY job`, [slug])).rows)
+              add({ app: slug, kind: 'compute', action: `compute ${c.job}`, every: 'every ~3 min', last_run: c.last_run_at,
+                    status: c.running ? 'running' : c.last_error && (!c.last_ok_at || String(c.last_ok_at) < String(c.last_run_at)) ? 'error' : 'ok',
+                    new_items: c.last_batch, note: c.last_error ? String(c.last_error).slice(0, 200) : `${c.processed_total ?? 0} done in all` });
+          }
+          // Priority list
+          const pl = await meta('priority_list_url:' + slug);
+          if (pl) {
+            const st = json(await meta('priority_list_status:' + slug)) || {};
+            add({ app: slug, kind: 'import', action: 'priority list', every: '30 min', last_run: st.at ?? null, status: st.ok === false ? 'error' : st.at ? 'ok' : null,
+                  new_items: st.rows ?? null, note: st.error ? String(st.error).slice(0, 200) : null });
+          }
+        }
+        const appOfTable = (t) => { let best = null; for (const p of prefixes) if (String(t || '').startsWith(p.pfx) && (!best || p.pfx.length > best.pfx.length)) best = p; return best?.slug || 'engine'; };
+        // Remotes (never the credential columns)
+        if (await tableExists('sync_remote')) {
+          for (const s of (await db.query(`SELECT r.id, r.name, r.snapshot_table, r.enabled, s.last_pushed_at, s.last_error, s.pushed_count
+                                            FROM sync_remote r LEFT JOIN sync_remote_state s ON s.remote_id = r.id ORDER BY r.id`)).rows) {
+            const app = appOfTable(s.snapshot_table);
+            if (only && only !== app) continue;
+            add({ app, kind: 'export', action: `export ${s.name || s.id}`, every: '10 min', last_run: s.last_pushed_at,
+                  status: !s.enabled ? 'off' : s.last_error ? 'error' : 'ok', new_items: null,
+                  note: [s.snapshot_table, s.last_error ? String(s.last_error).slice(0, 160) : null, s.pushed_count != null ? `${s.pushed_count} sent in all` : null].filter(Boolean).join('; ') });
+          }
+        }
+        if (await tableExists('import_remote')) {
+          for (const s of (await db.query(`SELECT id, name, target_table, every_minutes, enabled FROM import_remote ORDER BY id`)).rows) {
+            const app = appOfTable(s.target_table);
+            if (only && only !== app) continue;
+            const st = json(await meta('import_remote_status:' + s.id)) || {};
+            add({ app, kind: 'import', action: `import ${s.name || s.id}`, every: `${s.every_minutes || 30} min`, last_run: st.at ?? null,
+                  next_at: plus(st.at, Number(s.every_minutes) || 30), status: !s.enabled ? 'off' : st.ok === false ? 'error' : st.at ? 'ok' : null,
+                  new_items: st.rows ?? null, note: [s.target_table, st.error ? String(st.error).slice(0, 160) : null].filter(Boolean).join('; ') });
+          }
+        }
+        if (!only && await tableExists('queue_remote')) {
+          for (const s of (await db.query(`SELECT id, name, every_minutes, enabled FROM queue_remote ORDER BY id`)).rows) {
+            const st = json(await meta('queue_remote_status:' + s.id)) || {};
+            add({ app: 'engine', kind: 'import', action: `pull queue ${s.name || s.id}`, every: `${s.every_minutes || 5} min`, last_run: st.at ?? null,
+                  next_at: plus(st.at, Number(s.every_minutes) || 5), status: !s.enabled ? 'off' : st.ok === false ? 'error' : st.at ? 'ok' : null,
+                  new_items: st.items ?? st.rows ?? null, note: st.error ? String(st.error).slice(0, 160) : null });
+          }
+        }
+        // Engine: the snapshot run (it also drives every app's derived tables)
+        if (!only) {
+          const sr = (await db.query(`SELECT started_at, finished_at, status, total_inserted, error FROM snapshot_run_history ORDER BY id DESC LIMIT 1`)).rows[0];
+          if (sr) add({ app: 'engine', kind: 'engine', action: 'snapshot (captured traffic -> app tables, then derived tables)', every: '30 min',
+                        last_run: sr.started_at, next_at: plus(sr.started_at, 30), status: sr.error ? 'error' : (sr.status || 'ok'), new_items: sr.total_inserted,
+                        note: sr.error ? String(sr.error).slice(0, 200) : null });
+        }
+        result = { now: new Date().toISOString(), rows };
         break;
       }
 
