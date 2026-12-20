@@ -2770,7 +2770,43 @@ function isCollectedAppHost(url) {
   return false;
 }
 
+// TAB SWEEPING IS FOR DEVELOPER INSTALLS ONLY (the maintainer 12-20, #1158). A consumer's browser is operated by its user:
+// the engine closing "orphan" or "surplus" tabs there gets in the way of normal use (it closed three logged-in tabs).
+// Sweeping runs only where _meta tab_sweep = '1' (set on the dev instances); absent or unreadable = no sweeping. Even
+// then the last open tab of an enabled app's site is kept (isCollectedAppHost), automated or not; stray popups and
+// duplicates are still reaped.
+let _tabSweep = { at: 0, on: false };
+async function tabSweepAllowed() {
+  if (Date.now() - _tabSweep.at < 60e3) return _tabSweep.on;
+  let on = false;
+  try {
+    const r = await workerRequest({ type: 'db:query', sql: `SELECT value FROM _meta WHERE key = 'tab_sweep'` }, 8000);
+    on = r?.rows?.[0]?.value === '1';
+  } catch { on = false; }
+  _tabSweep = { at: Date.now(), on };
+  return on;
+}
+// Would closing this tab leave its (enabled-app) site with no open tab? hostCounts: hostname -> open tabs, kept current
+// by the caller as it closes tabs.
+function isLastTabOfAppSite(tab, hostCounts) {
+  try {
+    const url = String(tab?.url || tab?.pendingUrl || '');
+    if (!isCollectedAppHost(url)) return false;
+    return (hostCounts.get(new URL(url).hostname) || 0) <= 1;
+  } catch { return false; }
+}
+async function openTabHostCounts() {
+  const m = new Map();
+  try {
+    for (const t of await chrome.tabs.query({})) {
+      try { const h = new URL(t.url || t.pendingUrl || '').hostname; if (h) m.set(h, (m.get(h) || 0) + 1); } catch {}
+    }
+  } catch {}
+  return m;
+}
+
 async function sweepOrphanDebuggerTabs() {
+  if (!(await tabSweepAllowed())) return;   // consumer install: never close the user's tabs
   // Nothing to sweep where there is no debugger API — the orphans this reaps are debugger sessions.
   if (!caps.debugger) return;
   let targets = [];
@@ -3132,10 +3168,18 @@ async function handleLaunchWorkerTabs(msg, sendResponse) {
     // leak — a duplicate worker tab, or an orphaned reaction-permalink tab left over from the
     // reaction flow (its collector is gone). Keep only the tabs we assigned; close the rest. This
     // reaps both the "extra tab on recollect" and the "orphan permalink tabs" leaks.
+    // Developer installs only, and never the last tab of an enabled app's site (tabSweepAllowed, isLastTabOfAppSite).
     let closed = 0;
-    for (const tab of existingTabs) {
-      if (tab?.id != null && !keptTabIds.has(tab.id)) {
-        try { await chrome.tabs.remove(tab.id); closed++; } catch {}
+    if (await tabSweepAllowed()) {
+      const hostCounts = await openTabHostCounts();
+      for (const tab of existingTabs) {
+        if (tab?.id != null && !keptTabIds.has(tab.id)) {
+          if (isLastTabOfAppSite(tab, hostCounts)) continue;
+          try {
+            await chrome.tabs.remove(tab.id); closed++;
+            const h = new URL(tab.url || tab.pendingUrl || '').hostname; hostCounts.set(h, (hostCounts.get(h) || 1) - 1);
+          } catch {}
+        }
       }
     }
     // Prune any stale wi→tabId entries whose tabs no longer exist.
@@ -3161,7 +3205,12 @@ async function handleScraperDisabled(msg, sendResponse) {
     const rt = _scraperRuntimes.find(r => r.slug === slug);
     if (rt) pats = rt.manifest?.collector?.matches || [];
     if (pats.length) {
-      const tabs = await chrome.tabs.query({ url: pats });
+      // ONLY THE APP'S WORKER TABS (#1158, 12-20): a tracked worker tab, or one carrying a worker marker. This closed
+      // every tab on the app's site, the user's own logged-in tabs included.
+      const marker = rt.manifest?.collection?.workerHash || null;
+      const workerIds = new Set(workerTabIds.values());
+      const tabs = (await chrome.tabs.query({ url: pats })).filter((t) => workerIds.has(t.id)
+        || /[#&]_[a-z]*w=/.test(t.url || '') || (marker && String(t.url || '').includes(marker)));
       let closed = 0;
       for (const tab of tabs) { await chrome.tabs.remove(tab.id).catch(() => {}); closed++; }
       console.log(`[background] scraper '${slug}' disabled — closed ${closed} worker tab(s)`);

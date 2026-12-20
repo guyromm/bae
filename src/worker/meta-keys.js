@@ -23,6 +23,7 @@ export const ENGINE_META_KEYS = [
   { key: 'remote_ui_token', type: 'string', secret: true, description: 'Token for the remote dashboard relay.' },
   // ---- settings ----
   { key: 'p2p_enabled', type: 'bool', description: 'P2P sync on/off. Core function: never leave it off (CLAUDE.md).' },
+  { key: 'tab_sweep', type: 'bool', description: 'Developer installs only: let the engine close stray tabs (orphan debugger tabs, surplus worker tabs). Off or absent (every consumer install): the engine never closes a tab the user may be using. Even when on, the last tab of an enabled app\'s site is never closed.' },
   { key: 'p2p_public_code', type: 'bool', description: 'Join the public code room (app code exchange with any peer).' },
   { key: 'p2p_ingest_rule2_tables', type: 'json', description: 'Tables whose P2P ingest also takes the peer\'s older and in-between sightings (rule 2). Edit with tools/rule2-tables.mjs where possible.' },
   { key: 'p2p_range_chunk_min_bytes', type: 'int', description: 'Smallest range a seed is cut into, in bytes.' },
