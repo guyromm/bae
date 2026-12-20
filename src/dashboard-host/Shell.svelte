@@ -1,6 +1,6 @@
 <script>
   // Engine dashboard SHELL (#431 step 1, doc:ext-ui-review). ONE navigation model: a SCOPE switch (Engine, or one
-  // app) and the SAME six screen kinds at every scope (Overview, Data, Targets, P2P, Config, Logs), plus engine-only
+  // app) and the SAME screen kinds at every scope (Overview, Data, Targets, Recurring, P2P, Config, Logs), plus engine-only
   // TOOLS (Apps, DB, Assistant). URL: #/?scope=engine|<slug>&tab=<kind>, or #/?tool=<id>. The pre-#431 #/?eview=… and
   // #/?app=… links were rewritten on load until 12-09 (a week after the URL moves); now they land on the default screen.
   // Step 1 mounts the EXISTING views under their new places; later steps replace them one screen kind at a time.
@@ -17,6 +17,7 @@
   import ConfigTab from './views/ConfigTab.svelte';
   import EngineOverview from './views/EngineOverview.svelte';
   import EngineTargets from './views/EngineTargets.svelte';
+  import EngineRecurring from './views/EngineRecurring.svelte';
   import AppLogs from './views/AppLogs.svelte';
   import MetaEditor from './views/MetaEditor.svelte';
   import LlmView from './views/LlmView.svelte';
@@ -25,6 +26,7 @@
     { id: 'overview', label: 'Overview' },
     { id: 'data',     label: 'Data' },       // snapshot tables: run, dump/analyze/ingest (Snapshots' first four sub-tabs)
     { id: 'targets',  label: 'Targets' },
+    { id: 'recurring', label: 'Recurring' }, // what runs again and again: collection rounds, derived tables, imports/exports, engine jobs (#1164/2)
     { id: 'p2p',      label: 'P2P' },        // peers, seeds, downloads (Snapshots → Network)
     { id: 'config',   label: 'Config' },     // export/import + remotes (the old Config and Export tabs)
     { id: 'logs',     label: 'Logs' },
@@ -368,7 +370,12 @@
         // Untrusted input: only the listed screens; the asking app comes from the frame, not from the message.
         const ENGINE_SCREENS = { access: 'access', updates: 'updates', installed: 'installed', apps: 'gallery' };
         const at = ENGINE_SCREENS[String(d.screen || '')];
-        if (at) {
+        const who0 = frameApp.get(e.source);
+        if (String(d.screen || '') === 'recurring' && who0 && /^[a-z0-9_-]+$/i.test(who0)) {
+          // the asking app's own Recurring tab (#1164/2)
+          history.pushState(null, '', location.href.split('#')[0] + '#/?' + new URLSearchParams({ scope: who0, tab: 'recurring' }).toString());
+          active = getHash() || defaultActive();
+        } else if (at) {
           const q = new URLSearchParams({ tool: 'apps' });
           if (at !== 'gallery') q.set('atab', at);
           const who = frameApp.get(e.source);
@@ -633,6 +640,8 @@
         <EngineOverview onOpenApp={(slug) => pick({ kind: 'tab', scope: slug, tab: 'overview' })} />
       {:else if active.tab === 'targets'}
         <EngineTargets onOpenApp={(slug) => pick({ kind: 'tab', scope: slug, tab: 'targets' })} />
+      {:else if active.tab === 'recurring'}
+        <EngineRecurring scope="engine" onOpenApp={(slug) => pick({ kind: 'tab', scope: slug, tab: 'recurring' })} />
       {:else if active.tab === 'data'}
         <div class="data-subs">{#each DATA_SUBS as d (d.id)}<button class:on={dataSub === d.id} onclick={() => pickDataSub(d.id)}>{d.label}</button>{/each}</div>
         {#if dataSub === 'tables'}<TableBrowser scope="engine" />
@@ -675,6 +684,8 @@
         {#key active.scope}<MetaEditor scope={active.scope} />{/key}
       {:else if active.tab === 'logs' && prefixOf[active.scope] != null}
         {#key active.scope}<AppLogs slug={active.scope} prefix={prefixOf[active.scope]} />{/key}
+      {:else if active.tab === 'recurring'}
+        {#key active.scope}<EngineRecurring scope={active.scope} />{/key}
       {:else if active.tab === 'targets' && appPanels('targets').length}
         {#if appPanels('targets').length > 1}
           <div class="data-subs">{#each appPanels('targets') as p, i (p.id)}<button class="panel" class:on={framePanel === `targets:${p.id}`} onclick={() => pickTargetsSub(p.id)}>{p.label || p.id}</button>{/each}</div>

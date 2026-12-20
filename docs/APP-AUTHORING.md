@@ -172,6 +172,11 @@ CREATE VIEW things AS
   `fb_page_loads_per_hour`, the per-surface hourly caps).
 - Decides "ok / empty / end of list" from the VIEW or the snapshot, never from a JS re-parse of the response, and
   never from the DOM.
+- Its rounds show on the Recurring screen (engine-wide and the app's own Recurring tab). The engine lists the
+  collection switch, the worker tabs' sleep until the next round (`worker:sleep`), the wall and the newest captured
+  row by itself. Anything more the app keeps (a runs table, a round in `_meta`) it lists with `manifest.recurring =
+  [{ label, sql }]`: the SQL runs as the app and returns one row per action with any of `action`, `every`, `last_run`,
+  `next_at`, `status`, `new_items` (new items on the last run), `note`. `chrome.openEngine('recurring')` opens it.
 
 ## 6. SCHEMA, DEPLOY, REVIEW
 
