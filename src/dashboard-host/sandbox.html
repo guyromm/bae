@@ -59,6 +59,9 @@
       // Save a file the app made (an export) to the user's Downloads. This iframe has no allow-downloads, so the host
       // saves it: text only (string), with a plain file name; the host caps the size.
       download(name, text, mime) { parentWin.postMessage({ __appdash: true, kind: 'download', name: String(name || 'export.txt'), text: String(text ?? ''), mime: String(mime || 'text/plain') }, '*'); },
+      // Open an engine screen in this dashboard tab (e.g. Apps > Data access to approve this app's reads). Only the
+      // screens the host lists; the host adds which app asked, so the page can point at that app's rows.
+      openEngine(screen) { parentWin.postMessage({ __appdash: true, kind: 'open-engine', screen: String(screen || '') }, '*'); },
       openAppState(state) { parentWin.postMessage({ __appdash: true, kind: 'open-appstate', state: { ...(state || {}) } }, '*'); },
       appState: {
         get() { return { ...appState }; },

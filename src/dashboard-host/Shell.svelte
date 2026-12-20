@@ -363,6 +363,19 @@
             else window.open(url, '_blank', 'noopener');
           }
         } catch { /* never let a bad message break the host */ }
+      } else if (d.kind === 'open-engine') {
+        // AN APP LINKS TO AN ENGINE SCREEN (#1162: "waiting for your approval" links straight to Apps > Data access).
+        // Untrusted input: only the listed screens; the asking app comes from the frame, not from the message.
+        const ENGINE_SCREENS = { access: 'access', updates: 'updates', installed: 'installed', apps: 'gallery' };
+        const at = ENGINE_SCREENS[String(d.screen || '')];
+        if (at) {
+          const q = new URLSearchParams({ tool: 'apps' });
+          if (at !== 'gallery') q.set('atab', at);
+          const who = frameApp.get(e.source);
+          if (who && /^[a-z0-9_-]+$/i.test(who)) q.set('afor', who);
+          history.pushState(null, '', location.href.split('#')[0] + '#/?' + q.toString());
+          active = getHash() || defaultActive();
+        }
       } else if (d.kind === 'set-appstate') {
         // The app reported its UI substate (selected chat, filters…) — persist it in the top-frame
         // hash so it survives a full page reload. Host owns the URL; the sandboxed iframe can't.

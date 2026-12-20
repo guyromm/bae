@@ -1377,8 +1377,9 @@ self.onmessage = async (e) => {
         const app = String(payload?.app || ''), target = String(payload?.target || ''), status = String(payload?.status || '');
         if (!['approved', 'denied', 'pending'].includes(status)) throw new Error(`bad status '${status}'`);
         if (status === 'approved' && !isPrivateApp(app)) throw new Error(`${app} is not a private app: only a private app can be given another app's data (its own tables never leave this browser)`);
-        const r = await db.query(`UPDATE app_access SET status = $3, decided_at = CASE WHEN $3 = 'pending' THEN NULL ELSE CURRENT_TIMESTAMP END
-                                   WHERE app = $1 AND target = $2`, [app, target, status]);
+        // Params are bound in the order each $N first appears in the text (not by its number): keep them in order.
+        const r = await db.query(`UPDATE app_access SET status = $1, decided_at = ${status === 'pending' ? 'NULL' : 'CURRENT_TIMESTAMP'}
+                                   WHERE app = $2 AND target = $3`, [status, app, target]);
         if (!r.affectedRows) throw new Error(`no access request from ${app} for ${target}`);
         await loadAppGuard(db);
         logEvent({ source: 'config', event: 'app.access_set', msg: `${app} reading ${target}: ${status} (by ${String(payload?.who || 'ui').slice(0, 60)})`, fields: { app, target, status } });
