@@ -73,17 +73,34 @@
     } catch (e) { updMsg = e.message; }
     await loadUpdates();
   }
+  // ENGINE UPDATE HELD FOR DEVELOPER TRUST (#1164/1): a trusted peer's engine whose new commits are not all by developers
+  // you trust waits here; Apply trusts whom you picked and moves the engine, Decline stops offering that version.
+  let engUpd = $state(null);
+  async function loadEngUpd() { try { engUpd = (await updSend({ type: 'scraper:engine-update-pending' }))?.pending || null; } catch (e) { updMsg = e.message; } }
+  async function applyEngUpd() {
+    updMsg = '';
+    try {
+      const answers = (engUpd.developers || []).filter((d) => !d.trusted && updTrust[`engine|${d.id}`]).map((d) => ({ dev: d.id, scope: updTrust[`engine|${d.id}`] }));
+      const r = await updSend({ type: 'scraper:engine-update-apply', head: engUpd.head, answers });
+      updMsg = r?.advanced ? `Engine ${engUpd.head.slice(0, 8)} accepted: it installs with the next engine update.` : `Engine refs written (${(r?.written || []).join(', ') || 'none'}), but it is not a continuation of the installed engine, so the installed engine stays.`;
+    } catch (e) { updMsg = e.message; }
+    await loadEngUpd();
+  }
+  async function declineEngUpd() { try { await updSend({ type: 'scraper:engine-update-decline' }); } catch (e) { updMsg = e.message; } await loadEngUpd(); }
   async function keepUpdate(u) { try { await updSend({ type: 'scraper:update-keep', slug: u.slug, sha: u.head }); } catch (e) { updMsg = e.message; } await loadUpdates(); }
   async function purgeUpdate(u) { try { await updSend({ type: 'scraper:update-purge', slug: u.slug, ref: u.ref }); } catch (e) { updMsg = e.message; } await loadUpdates(); }
   const RELATION = { continuation: 'continues what you have', older: 'OLDER than what you have (a rollback)', diverged: 'a different line of changes (diverged)', unrelated: 'UNRELATED history: not a continuation of what you have' };
   // The cards (tree diffs) are built only on the Updates tab; elsewhere only the count, for the tab's badge.
   let updLoading = $state(false);
   let updCount = $state(0);
-  async function loadUpdCount() { try { updCount = ((await updSend({ type: 'scraper:update-candidates' }))?.candidates || []).length; } catch {} }
+  async function loadUpdCount() {
+    try { updCount = ((await updSend({ type: 'scraper:update-candidates' }))?.candidates || []).length; } catch {}
+    await loadEngUpd(); if (engUpd) updCount++;
+  }
   $effect(() => {
     if (atab !== 'updates') return;
-    updLoading = true; loadUpdates().finally(() => { updLoading = false; });
-    const t = setInterval(loadUpdates, 120000); return () => clearInterval(t);
+    updLoading = true; Promise.all([loadUpdates(), loadEngUpd()]).finally(() => { updLoading = false; });
+    const t = setInterval(() => { loadUpdates(); loadEngUpd(); }, 120000); return () => clearInterval(t);
   });
   onMount(() => { loadUpdCount(); });
   let error = $state('');
@@ -820,7 +837,40 @@
 
   {#if atab === 'updates'}
   <!-- PENDING UPDATES (consent model, #185 plan 13) -->
-  {#if updLoading && !updates.length}<p class="hint">Reading the waiting updates…</p>{:else if !updates.length}<p class="hint">No update is waiting for your decision.</p>{:else}
+  {#if engUpd}
+  <section>
+    <h3>Engine update waiting for you <span class="sub">from a trusted peer, but not every new commit is by a developer you trust</span></h3>
+    {#if updMsg}<p class="hint">{updMsg}</p>{/if}
+    <div class="upd">
+      <p>Engine <code>{engUpd.head.slice(0, 12)}</code> · {engUpd.count} new commit(s) since what this install has (<code>{String(engUpd.installed || '').slice(0, 8)}</code>) · received {engUpd.at?.slice(0, 16).replace('T', ' ')} UTC</p>
+      {#if engUpd.error}<p class="flags"><b>The trust check could not run ({engUpd.error}); it is held until you decide.</b></p>{/if}
+      {#if engUpd.developers?.length}
+        <div class="upd-devs">
+          <p>Developers of the new commits:</p>
+          <ul>
+            {#each engUpd.developers as d (d.id)}
+              <li>{#if d.verified}<a href={'https://github.com/' + d.github} target="_blank" rel="noopener">{d.label} ✓</a>{:else}<b>{d.label}</b> <span class="sub">unverified{d.emails?.length ? ' · ' + d.emails.join(', ') : ''}</span>{/if}
+                <span class="sub">{d.commits} commit(s)</span>
+                {#if !d.trusted}
+                  <select value={updTrust[`engine|${d.id}`] || ''} onchange={(e) => (updTrust = { ...updTrust, [`engine|${d.id}`]: e.currentTarget.value })}>
+                    <option value="">don't trust</option><option value="app">trust for the engine</option><option value="all">trust everything from them</option>
+                  </select>
+                {:else}<span class="sub">trusted</span>{/if}
+              </li>
+            {/each}
+          </ul>
+          <p class="hint">Trusted developers' engine updates install by themselves; this one installs only if you press Apply.</p>
+        </div>
+      {/if}
+      <details>
+        <summary>Commits</summary>
+        <ul>{#each engUpd.commits || [] as c (c.sha)}<li><code>{c.sha.slice(0, 8)}</code> {c.subject} <span class="sub">{c.author}{c.time ? ', ' + new Date(c.time * 1000).toISOString().slice(0, 16).replace('T', ' ') : ''} · {c.signed}</span></li>{/each}</ul>
+      </details>
+      <p><button onclick={applyEngUpd}>Apply</button> <button onclick={declineEngUpd}>Decline (don't offer this version again)</button></p>
+    </div>
+  </section>
+  {/if}
+  {#if updLoading && !updates.length}<p class="hint">Reading the waiting updates…</p>{:else if !updates.length}{#if !engUpd}<p class="hint">No update is waiting for your decision.</p>{/if}{:else}
   <section>
     <h3>Updates waiting for your decision <span class="sub">from sources you don't trust; downloaded only, nothing changed yet</span></h3>
     {#if updMsg}<p class="hint">{updMsg}</p>{/if}

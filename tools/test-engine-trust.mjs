@@ -1,0 +1,100 @@
+// Engine updates and developer trust (#1164/1): a peer's engine bundle moves our engine only when every NEW commit is by a
+// trusted developer; otherwise it is held (_meta engine_update_pending) until the user applies it. Real SQLite
+// (node:sqlite) and real git objects. History: A1 -> A2 (installed, by alice) -> A3 (alice) -> B4 (bob).
+// Usage: node tools/test-engine-trust.mjs
+import { DatabaseSync } from 'node:sqlite';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { registerHooks } from 'node:module';
+registerHooks({ load(url, ctx, next) {
+  const r = next(url, ctx);
+  if (url.includes('/src/') && r.source) {
+    const src = String(r.source);
+    if (src.includes('import.meta.glob(')) return { ...r, source: src.replaceAll('import.meta.glob(', '((..._a) => ({}))(') };
+  }
+  return r;
+} });
+globalThis.fetch = async () => ({ status: 404, ok: false, json: async () => [] });   // no GitHub in the test
+const { importBundle, applyHeldEngineUpdate } = await import('../src/db/scraper-git.js');
+
+let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('FAIL', m); } };
+const TABLES = ['scraper', 'scraper_git_object', 'scraper_git_ref', 'app_commit_sig', 'app_trust', 'dev_trust', 'github_account', 'github_signing_key', '_meta', 'p2p_code_graft'];
+const SCHEMA = TABLES.map((t) => readFileSync(new URL(`../sql/schema/${t}.TABLE.sql`, import.meta.url), 'utf8')).join('\n');
+const mkdb = () => {
+  const d = new DatabaseSync(':memory:'); d.exec(SCHEMA);
+  return { d, query: async (sql, params = []) => {
+    const st = d.prepare(sql.replace(/\$(\d+)/g, '?$1'));
+    if (/^\s*(SELECT|WITH)/i.test(sql)) return { rows: st.all(...params) };
+    const r = st.run(...params); return { rows: [], affectedRows: r.changes };
+  } };
+};
+
+const dir = mkdtempSync(join(tmpdir(), 'engine-trust-'));
+const g = (who, ...a) => execFileSync('git', ['-C', dir, '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8',
+  env: { ...process.env, GIT_AUTHOR_NAME: who, GIT_AUTHOR_EMAIL: `${who}@x`, GIT_COMMITTER_NAME: who, GIT_COMMITTER_EMAIL: `${who}@x` } }).trim();
+g('t', 'init', '-q', '-b', 'ext-sqlite');
+const commit = (who, f) => { writeFileSync(join(dir, f), f); g(who, 'add', '-A'); g(who, 'commit', '-q', '-m', `add ${f}`); return g(who, 'rev-parse', 'HEAD'); };
+const A1 = commit('alice', 'a1'), A2 = commit('alice', 'a2'), A3 = commit('alice', 'a3'), B4 = commit('bob', 'b4');
+const objects = [];
+for (const ab of readdirSync(join(dir, '.git/objects')).filter((x) => /^[0-9a-f]{2}$/.test(x)))
+  for (const rest of readdirSync(join(dir, '.git/objects', ab)))
+    objects.push({ sha: ab + rest, type: g('t', 'cat-file', '-t', ab + rest), hex: readFileSync(join(dir, '.git/objects', ab, rest)).toString('hex') });
+rmSync(dir, { recursive: true, force: true });
+
+const setup = async () => {
+  const db = mkdb();
+  for (const o of objects) await db.query(`INSERT INTO scraper_git_object (scraper_id, sha, type, content) VALUES ('engine', ?, ?, x'${o.hex}')`, [o.sha, o.type]);
+  for (const [ref, sha] of [['refs/heads/ext-sqlite', A2], ['HEAD', 'ref: refs/heads/ext-sqlite']]) await db.query(`INSERT INTO scraper_git_ref (scraper_id, ref, sha) VALUES ('engine', ?, ?)`, [ref, sha]);
+  await db.query(`INSERT INTO scraper (id, scraper_id, table_prefix, installed_sha, enabled) VALUES ('engine', 'engine', 'engine_', ?, 0)`, [A2]);
+  return db;
+};
+const bundle = (head) => ({ scraperId: 'engine', slug: 'engine', head, objects: [], refs: [{ ref: 'refs/heads/ext-sqlite', sha: head }, { ref: 'HEAD', sha: 'ref: refs/heads/ext-sqlite' }] });
+const inst = async (db) => (await db.query(`SELECT installed_sha FROM scraper WHERE id = 'engine'`)).rows[0].installed_sha;
+const ref = async (db) => (await db.query(`SELECT sha FROM scraper_git_ref WHERE scraper_id = 'engine' AND ref = 'refs/heads/ext-sqlite'`)).rows[0].sha;
+const pending = async (db) => { const v = (await db.query(`SELECT value FROM _meta WHERE key = 'engine_update_pending'`)).rows[0]?.value; return v ? JSON.parse(v) : null; };
+
+// 1. New commit by the existing developer only: applies by itself; the first check trusts alice (how = existing).
+{
+  const db = await setup();
+  const r = await importBundle(db, bundle(A3), { sourceKind: 'peer', sourceRef: 'p1' });
+  ok(!r.heldForTrust, '1: not held');
+  ok(await inst(db) === A3 && await ref(db) === A3, '1: engine moved to A3');
+  ok((await db.query(`SELECT how FROM dev_trust WHERE dev = 'email:alice@x' AND app = 'engine'`)).rows[0]?.how === 'existing', '1: alice seeded as existing');
+  ok(!(await pending(db)), '1: nothing pending');
+}
+// 2. A new commit by an untrusted developer: held, nothing moves; Apply with trust moves it.
+{
+  const db = await setup();
+  const r = await importBundle(db, bundle(B4), { sourceKind: 'peer', sourceRef: 'p1' });
+  ok(r.heldForTrust && r.heldForTrust.untrusted.includes('bob'), '2: held for bob');
+  ok(await inst(db) === A2 && await ref(db) === A2, '2: engine and ref unchanged');
+  const p = await pending(db);
+  ok(p && p.head === B4 && p.count === 2, `2: pending B4 with its 2 new commits (A3, B4): ${p && p.count}`);
+  ok(p.commits.some((c) => c.subject === 'add b4'), '2: commit subjects listed');
+  const a = await applyHeldEngineUpdate(db, p);
+  ok(a.advanced && await inst(db) === B4 && await ref(db) === B4, '2: apply moves engine to B4');
+}
+// 3. Bob trusted for the engine: the same update applies by itself.
+{
+  const db = await setup();
+  await importBundle(db, bundle(A2), { sourceKind: 'peer' });   // no-op import: nothing new
+  await db.query(`INSERT INTO dev_trust (dev, app, how) VALUES ('email:bob@x', 'engine', 'user')`);
+  await db.query(`INSERT INTO app_trust (app, how, head) VALUES ('engine', 'existing', ?)`, [A2]);
+  await db.query(`INSERT INTO dev_trust (dev, app, how) VALUES ('email:alice@x', '*', 'user')`);
+  const r = await importBundle(db, bundle(B4), { sourceKind: 'peer' });
+  ok(!r.heldForTrust && await inst(db) === B4, '3: trusted bob, applied');
+}
+// 4. A held update the store later overtakes (installed moved past it): apply keeps the newer ref.
+{
+  const db = await setup();
+  await importBundle(db, bundle(B4), { sourceKind: 'peer' });
+  const p = await pending(db);
+  await db.query(`UPDATE scraper_git_ref SET sha = ? WHERE scraper_id = 'engine' AND ref = 'refs/heads/ext-sqlite'`, [B4]);
+  await db.query(`UPDATE scraper SET installed_sha = ? WHERE id = 'engine'`, [B4]);
+  const a = await applyHeldEngineUpdate(db, { ...p, head: A3, refs: [{ ref: 'refs/heads/ext-sqlite', sha: A3 }] });
+  ok(!a.advanced && a.refused.includes('refs/heads/ext-sqlite') && await ref(db) === B4, '4: an older held update never moves the engine back');
+}
+console.log(`${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);

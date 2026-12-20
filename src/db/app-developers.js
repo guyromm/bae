@@ -44,29 +44,40 @@ function person(text, field) {
   return m ? { name: m[1], email: m[2].toLowerCase(), time: Number(m[3]) } : { name: null, email: null, time: null };
 }
 
+// One commit's identity row, verified once and cached in app_commit_sig (null when the store does not hold it).
+async function sigRow(db, scraperId, sha, cached) {
+  let row = cached.get(sha);
+  if (row) return row;
+  const text = await readCommit(db, scraperId, sha);
+  if (text == null) return null;   // a shallow store: history beyond what we hold is not counted
+  const a = person(text, 'author'), c = person(text, 'committer');
+  const v = await verifyCommitSignature(text, []);
+  const status = v.status === 'unknown-key' || v.status === 'trusted' ? 'signed' : v.status === 'bad' ? 'bad' : 'unsigned';
+  row = { scraper_id: scraperId, sha, parents: parseCommitMeta(new TextEncoder().encode(text)).parents.join(' '),
+          author_name: a.name, author_email: a.email, committer_name: c.name, committer_email: c.email, time: c.time || a.time,
+          status, key_b64: status === 'signed' ? v.keyB64 || null : null, fingerprint: v.fingerprint || null };
+  await db.query(`INSERT OR IGNORE INTO app_commit_sig (scraper_id, sha, parents, author_name, author_email, committer_name, committer_email, time, status, key_b64, fingerprint)
+                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+    [scraperId, sha, row.parents, row.author_name, row.author_email, row.committer_name, row.committer_email, row.time, row.status, row.key_b64, row.fingerprint]);
+  cached.set(sha, row);
+  return row;
+}
+
+async function sigCache(db, scraperId) {
+  return new Map(((await db.query(`SELECT * FROM app_commit_sig WHERE scraper_id = $1`, [scraperId])).rows || []).map((r) => [r.sha, r]));
+}
+
 // Every commit reachable from `head`, verified once and cached. Returns the rows (bounded by MAX_WALK).
-export async function commitSigs(db, scraperId, head) {
+export async function commitSigs(db, scraperId, head, cached = null) {
   if (!SHA.test(head || '')) return [];
-  const cached = new Map(((await db.query(`SELECT * FROM app_commit_sig WHERE scraper_id = $1`, [scraperId])).rows || []).map((r) => [r.sha, r]));
+  cached = cached || await sigCache(db, scraperId);
   const out = []; const seen = new Set(); const stack = [head];
   while (stack.length && out.length < MAX_WALK) {
     const sha = stack.pop();
     if (seen.has(sha)) continue;
     seen.add(sha);
-    let row = cached.get(sha);
-    if (!row) {
-      const text = await readCommit(db, scraperId, sha);
-      if (text == null) continue;   // a shallow store: history beyond what we hold is not counted
-      const a = person(text, 'author'), c = person(text, 'committer');
-      const v = await verifyCommitSignature(text, []);
-      const status = v.status === 'unknown-key' || v.status === 'trusted' ? 'signed' : v.status === 'bad' ? 'bad' : 'unsigned';
-      row = { scraper_id: scraperId, sha, parents: parseCommitMeta(new TextEncoder().encode(text)).parents.join(' '),
-              author_name: a.name, author_email: a.email, committer_name: c.name, committer_email: c.email, time: c.time || a.time,
-              status, key_b64: status === 'signed' ? v.keyB64 || null : null, fingerprint: v.fingerprint || null };
-      await db.query(`INSERT OR IGNORE INTO app_commit_sig (scraper_id, sha, parents, author_name, author_email, committer_name, committer_email, time, status, key_b64, fingerprint)
-                      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-        [scraperId, sha, row.parents, row.author_name, row.author_email, row.committer_name, row.committer_email, row.time, row.status, row.key_b64, row.fingerprint]);
-    }
+    const row = await sigRow(db, scraperId, sha, cached);
+    if (!row) continue;
     out.push(row);
     for (const p of String(row.parents || '').split(' ').filter(Boolean)) stack.push(p);
   }
@@ -122,6 +133,11 @@ export async function appDevelopers(db, slug, { head = null, manifest = null, re
   const reg = await scraperRow(db, slug);
   const at = head || reg.installed_sha;
   const rows = await commitSigs(db, reg.scraperId, at);
+  return devsOf(db, slug, rows, manifest, refresh);
+}
+
+// Group commit rows by developer (verified GitHub account, else signing key, else email), with the user's trust for `slug`.
+async function devsOf(db, slug, rows, manifest, refresh) {
   const keys = await githubKeys(db, await candidateLogins(db, manifest, rows), { refresh });
   const devs = new Map();
   for (const r of rows) {
@@ -229,4 +245,42 @@ export function appSharing(co) {
       : 'None of this app\'s data leaves this browser over P2P.',
     tables,
   };
+}
+
+// ENGINE UPDATES (#1164/1, the maintainer 12-20: "same trust dynamic as with apps should apply to engine. trusted
+// developers, auto update if all new commits are from trusted"). A peer's engine bundle (importBundle) moves our engine
+// only when every NEW commit in it (not reachable from anything this install already held) is by a developer trusted
+// for 'engine' or for everything; otherwise it waits on Apps > Updates (_meta engine_update_pending). The first check
+// trusts the developers of the engine already here (how = 'existing', like an app in use), so nothing that ran before
+// is suddenly held. `held`: the shas whose history this install already had (our refs before the bundle).
+export async function engineTrustSeed(db, held = []) {
+  if ((await db.query(`SELECT 1 FROM app_trust WHERE app = 'engine'`)).rows?.length) return false;
+  await seedReleaseSigner(db);
+  const cached = await sigCache(db, 'engine');
+  const rows = new Map();
+  for (const h of held) for (const r of await commitSigs(db, 'engine', h, cached)) rows.set(r.sha, r);
+  const devs = await devsOf(db, 'engine', [...rows.values()], null, true);
+  for (const d of devs) await db.query(`INSERT OR IGNORE INTO dev_trust (dev, app, how) VALUES ($1, 'engine', 'existing')`, [d.id]);
+  await db.query(`INSERT OR IGNORE INTO app_trust (app, how, head) VALUES ('engine', 'existing', $1)`, [held[0] || null]);
+  return true;
+}
+
+// The developers of the given new engine commits and whether all are trusted. `commits` carries each commit's subject
+// for the Updates tab (first 200).
+export async function engineUpdateTrust(db, shas, held = []) {
+  await engineTrustSeed(db, held);
+  const cached = await sigCache(db, 'engine');
+  const rows = [];
+  for (const sha of shas) { const r = await sigRow(db, 'engine', sha, cached); if (r) rows.push(r); }
+  const devs = await devsOf(db, 'engine', rows, null, true);
+  const keys = await githubKeys(db, [], { refresh: false });
+  const commits = [];
+  for (const r of rows.slice().sort((a, b) => (b.time || 0) - (a.time || 0)).slice(0, 200)) {
+    const text = await readCommit(db, 'engine', r.sha);
+    const subject = String(text || '').split('\n\n')[1]?.split('\n')[0]?.slice(0, 200) || '';
+    const login = r.status === 'signed' && r.key_b64 ? keys.get(r.key_b64) : null;
+    commits.push({ sha: r.sha, subject, author: r.author_name || r.author_email, time: r.time, signed: login ? `signed by ${login} ✓` : r.status });
+  }
+  const untrusted = devs.filter((d) => !d.trusted);
+  return { ok: rows.length > 0 && untrusted.length === 0, developers: devs, untrusted: untrusted.map((d) => ({ id: d.id, label: d.label, verified: d.verified, commits: d.commits })), commits, count: rows.length };
 }

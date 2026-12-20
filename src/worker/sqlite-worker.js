@@ -34,7 +34,7 @@ import { appMigrationStatusFor, appMigrationConsent, appMigrateDownFor } from '.
 import { generateInstanceKey, validInstanceKey, signObject, generateEncKey, sealFor, openSealed, fingerprint, verifyObject } from '../shared/instance-key.js';
 import { appDevelopers, appTrustDecided, setDevTrust, devTrustCheck, appSharing } from '../db/app-developers.js';
 import { updateCandidate, listUpdateCandidates, keepCandidate, purgeCandidate, isIgnoredUpdate, signatureReport, pinnedSignerKeys } from '../db/update-candidates.js';
-import { checkoutScraper, checkoutScraperWithGit, instantiateScraper, exportBundle, importBundle, repoSummary, objectIndex, exportBundlePlan, exportObjects, importObjectsPart, exportGraph, analyzeGenealogy, cloneScraper, mergeScraper, finalizeMerge, fetchPeerAsBranch, recordCodeEvent, missingCommits, headContains, engineBuildRef, commitTimeMs } from '../db/scraper-git.js';
+import { checkoutScraper, checkoutScraperWithGit, instantiateScraper, exportBundle, importBundle, repoSummary, objectIndex, exportBundlePlan, exportObjects, importObjectsPart, exportGraph, analyzeGenealogy, cloneScraper, mergeScraper, finalizeMerge, fetchPeerAsBranch, recordCodeEvent, missingCommits, headContains, engineBuildRef, commitTimeMs, applyHeldEngineUpdate } from '../db/scraper-git.js';
 import { enabledScraperRuntimes } from './scraper-runtime.js';
 import { describeMeta, findDecl, checkValue } from './meta-keys.js';
 import { initConfigIo, listConfigEntities, exportConfig, analyzeImport, applyImport } from './config-io.js';
@@ -539,7 +539,7 @@ self.onmessage = async (e) => {
   // export, consumer zips, settings writes, access decisions) and snapshot operations on a private app's tables.
   const appCaller = callerOf(payload);
   if (appCaller) {
-    const refused = /^(db:dump|db:close-for-reload|db:reclaim-unused|rbackup:|config:(export|apply|meta-set|meta-clear)|scraper:(access-set|package-consumer-zip|export-devenv|enable|disable|migrate-|dev-trust-set|merge|update-keep|update-purge))/.test(type)
+    const refused = /^(db:dump|db:close-for-reload|db:reclaim-unused|rbackup:|config:(export|apply|meta-set|meta-clear)|scraper:(access-set|package-consumer-zip|export-devenv|enable|disable|migrate-|dev-trust-set|merge|update-keep|update-purge|engine-update-))/.test(type)
       || (type.startsWith('snap:') && [payload.table, payload.name, payload.view, ...(Array.isArray(payload.tables) ? payload.tables : [])]
         .some((t) => typeof t === 'string' && !appMayTouch(appCaller, t)));
     if (refused) { self.postMessage({ __mid: id, error: `${type}: not allowed from app code (${appCaller})` }); return; }
@@ -1593,7 +1593,7 @@ self.onmessage = async (e) => {
         // Ingest a peer's bundle into the DB git store. Registers the scraper DISABLED
         // (consent/enable is #31, not an automatic effect of receiving).
         result = await importBundle(db, payload.bundle, { sourceKind: 'peer', sourceRef: payload.peerId || null });
-        log('scraper', `imported bundle ${result.slug}@${String(result.head).slice(0,8)}: ${result.objImported}/${result.totalObjects} new objects${result.newlyRegistered ? ' (newly registered, disabled)' : ''}${result.refsKept?.length ? `; refused (not forward): ${result.refsKept.join(', ')}` : ''}${result.refCheckError ? `; PER-REF CHECK FAILED, refs as imported: ${result.refCheckError}` : ''}`);
+        log('scraper', `imported bundle ${result.slug}@${String(result.head).slice(0,8)}: ${result.objImported}/${result.totalObjects} new objects${result.newlyRegistered ? ' (newly registered, disabled)' : ''}${result.refsKept?.length ? `; refused (not forward): ${result.refsKept.join(', ')}` : ''}${result.refCheckError ? `; PER-REF CHECK FAILED, refs as imported: ${result.refCheckError}` : ''}${result.heldForTrust ? `; HELD for developer trust (Apps > Updates): ${result.heldForTrust.error ? 'check failed: ' + result.heldForTrust.error : 'untrusted ' + result.heldForTrust.untrusted.join(', ')}` : ''}`);
         break;
       }
 
@@ -1606,6 +1606,38 @@ self.onmessage = async (e) => {
         break;
       }
       case 'scraper:dev-trust-set': { result = await setDevTrust(db, payload.slug, payload.answers || [], { decided: payload.decided !== false }); break; }
+      // ENGINE UPDATES HELD FOR DEVELOPER TRUST (#1164/1; importBundle holds them, the Updates tab decides).
+      case 'scraper:engine-update-pending': {
+        const raw = (await db.query(`SELECT value FROM _meta WHERE key = 'engine_update_pending'`)).rows?.[0]?.value;
+        let p = null; try { p = raw ? JSON.parse(raw) : null; } catch {}
+        const inst = (await db.query(`SELECT installed_sha FROM scraper WHERE id = 'engine'`)).rows?.[0]?.installed_sha || null;
+        if (p && p.head === inst) { await db.query(`DELETE FROM _meta WHERE key = 'engine_update_pending'`); p = null; }
+        if (p) {   // trust as it is now (the user may have trusted someone since)
+          const t = new Set(((await db.query(`SELECT dev FROM dev_trust WHERE app IN ('engine', '*')`)).rows || []).map((r) => r.dev));
+          p.developers = (p.developers || []).map((d) => ({ ...d, trusted: t.has(d.id) }));
+          p.installed = inst;
+        }
+        result = { pending: p };
+        break;
+      }
+      case 'scraper:engine-update-apply': {
+        const raw = (await db.query(`SELECT value FROM _meta WHERE key = 'engine_update_pending'`)).rows?.[0]?.value;
+        const p = raw ? JSON.parse(raw) : null;
+        if (!p || (payload.head && payload.head !== p.head)) throw new Error('that engine update is no longer waiting');
+        if (Array.isArray(payload.answers) && payload.answers.length) await setDevTrust(db, 'engine', payload.answers, { decided: false });
+        result = await applyHeldEngineUpdate(db, p);
+        await db.query(`DELETE FROM _meta WHERE key = 'engine_update_pending'`);
+        log('scraper', `engine update ${String(p.head).slice(0, 8)} applied by the user: refs ${result.written.join(', ') || 'none'}${result.refused.length ? `; not forward, kept ours: ${result.refused.join(', ')}` : ''}${result.advanced ? '' : '; installed engine unchanged (not a continuation)'}`);
+        break;
+      }
+      case 'scraper:engine-update-decline': {
+        const raw = (await db.query(`SELECT value FROM _meta WHERE key = 'engine_update_pending'`)).rows?.[0]?.value;
+        const p = raw ? JSON.parse(raw) : null;
+        if (p?.head) await db.query(`INSERT INTO _meta (key, value) VALUES ('engine_update_declined', $1) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, [p.head]);
+        await db.query(`DELETE FROM _meta WHERE key = 'engine_update_pending'`);
+        result = { ok: true, declined: p?.head || null };
+        break;
+      }
       case 'scraper:dev-trust-check': { result = await devTrustCheck(db, payload.slug, payload.head); break; }
       case 'scraper:enable': {
         // Consent step (#31): enable a (received, disabled) scraper → instantiate its

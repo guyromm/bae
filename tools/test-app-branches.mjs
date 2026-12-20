@@ -21,7 +21,9 @@ registerHooks({ load(url, ctx, next) {
 const { importBundle, exportBundle, mergeScraper, cloneScraper, repoSummary } = await import('../src/db/scraper-git.js');
 
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('FAIL', m); } };
-const SCHEMA = ['scraper', 'scraper_git_object', 'scraper_git_ref'].map((t) => readFileSync(new URL(`../sql/schema/${t}.TABLE.sql`, import.meta.url), 'utf8')).join('\n');
+// The engine import also checks developer trust (#1164/1): its tables, and no GitHub lookups.
+globalThis.fetch = async () => ({ status: 404, ok: false, json: async () => [] });
+const SCHEMA = ['scraper', 'scraper_git_object', 'scraper_git_ref', 'app_commit_sig', 'app_trust', 'dev_trust', 'github_account', 'github_signing_key', '_meta', 'p2p_code_graft'].map((t) => readFileSync(new URL(`../sql/schema/${t}.TABLE.sql`, import.meta.url), 'utf8')).join('\n');
 const mkdb = () => {
   const d = new DatabaseSync(':memory:'); d.exec(SCHEMA);
   return { d, query: async (sql, params = []) => {
