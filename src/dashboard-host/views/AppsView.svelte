@@ -24,6 +24,7 @@
   // SUB-TABS (12-20): one section at a time, each loading only its own data.
   const ATABS = [['gallery', 'Apps'], ['installed', 'Installed'], ['access', 'Data access'], ['updates', 'Updates'], ['peers', 'Peers'], ['trust', 'Trust groups']];
   let atab = $state(ATABS.some(([k]) => k === getHashParam('atab')) ? getHashParam('atab') : 'gallery');
+  const afor = getHashParam('afor');   // the app that linked here (open-engine): its rows are highlighted
   function setTab(k) { atab = k; setHashParam('atab', k === 'gallery' ? '' : k); }
   let engineRepo = $state(null);   // the 'engine' repo row (the RUNTIME, not an app)
   // The git sha the RUNNING extension was built from (_meta.running_build_sha, baked in at build
@@ -791,13 +792,14 @@
   <section>
     <h3>Data access <span class="sub">private apps' data stays in this browser and is readable only by the apps you approve here</span></h3>
     {#if access.private.length}<p class="hint">Private apps: {access.private.join(', ')}. Their tables and logins are never shared over P2P.</p>{/if}
+    {#if afor && access.rows.some((r) => r.app === afor && r.status !== 'approved')}<p class="hint"><b>{afor}</b> is waiting for these (highlighted): press Approve on each, then go back to the app.</p>{/if}
     {#if accessMsg}<p class="hint">{accessMsg}</p>{/if}
     {#if access.rows.length}
     <table>
       <thead><tr><th>App</th><th>Wants to read</th><th>Status</th><th></th></tr></thead>
       <tbody>
         {#each access.rows as row (row.app + '>' + row.target)}
-          <tr>
+          <tr class:afor={afor && row.app === afor}>
             <td><b>{row.app}</b>{#if !row.app_private} <span class="sub">(not private: cannot be approved)</span>{/if}</td>
             <td>{row.target}{#if !row.target_private} <span class="sub">(not private: readable anyway)</span>{/if}</td>
             <td>{row.status}{#if row.decided_at} <span class="sub">{row.decided_at}</span>{/if}</td>
@@ -1211,4 +1213,5 @@
   .tg-add { display: flex; gap: 6px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
   .tg-add input { min-width: 180px; }
   .tg-add .err { color: #e66; }
+  tr.afor td { background: #fff6d6; }
 </style>
