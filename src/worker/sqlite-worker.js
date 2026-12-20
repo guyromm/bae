@@ -26,7 +26,9 @@ import { generateMasterSecret, encryptJson, decryptJson, generateReaderKeyPair, 
 //     sqlite-wasm bind array fills positionally.
 //   - The in-memory log ring + DB-persisted log table.
 
-import { openSqliteDb, exportDb, importDb, DB_PATH, reduceUnusedCapacity, releaseSqlitePool } from '../db/sqlite-db.js';
+import { openSqliteDb, exportDb, importDb, DB_PATH, reduceUnusedCapacity, releaseSqlitePool, setAuthPolicy } from '../db/sqlite-db.js';
+import { appGuardCheck, appMayTouch, loadAppGuard, isPrivateApp, secretSettingKeys } from '../db/app-guard.js';
+setAuthPolicy(appGuardCheck);
 import { SCHEMA_VERSION, runMigrations, engineMigrationStatus, engineMigrationConsent, engineMigrateDown } from '../db/migrations.js';
 import { appMigrationStatusFor, appMigrationConsent, appMigrateDownFor } from '../db/scraper-git.js';
 import { generateInstanceKey, validInstanceKey, signObject, generateEncKey, sealFor, openSealed, fingerprint, verifyObject } from '../shared/instance-key.js';
@@ -433,7 +435,7 @@ const _inflight = new Map();   // seq -> { sqlHead, startedAt }
 function _qHead(sql) { return (typeof sql === 'string' ? sql : String(sql)).replace(/\s+/g, ' ').slice(0, 120); }
 // Wrap db.query so EVERY statement (execQuery/Statement/Batch, snapshot ingest, slow-op flush, all of
 // it) is bracketed by a START/END console line and tracked in _inflight. Returns db.query's result.
-async function dbQuery(sql, params) {
+async function dbQuery(sql, params, opts) {
   const seq = ++_qseq;
   const head = _qHead(sql);
   const t0 = Date.now();
@@ -441,7 +443,7 @@ async function dbQuery(sql, params) {
   // START line — flushes to the CDP console buffer synchronously, before the thread blocks in the call.
   console.log(`[q#${seq}] START ${head}`);
   try {
-    return await db.query(sql, params);
+    return await db.query(sql, params, undefined, opts);
   } finally {
     const dt = Date.now() - t0;
     _inflight.delete(seq);
@@ -452,7 +454,7 @@ async function dbQuery(sql, params) {
 // A db-shaped handle whose ONLY method is the instrumented query, for the scheduler/snapshot (which use
 // nothing but `_db.query`). Passing this instead of the raw db routes the snapshot ingest INSERTs —
 // historically the single heaviest holder — through the START/END console log and _inflight registry too.
-const instrumentedDb = { query: (sql, params) => dbQuery(sql, params) };
+const instrumentedDb = { query: (sql, params, _label, opts) => dbQuery(sql, params, opts) };
 
 // Convert ?-style positional params to $1,$2,... (sqlite-wasm binds a $N array
 // positionally). Only replaces ? that are NOT inside single-quoted strings.
@@ -476,9 +478,15 @@ function pgParams(sql, params) {
   return { sql: out, params };
 }
 
-async function execQuery(sql, params = []) {
+// `caller`: the app on whose behalf the SQL runs (app-guard.js); null/undefined = the engine.
+function callerOf(payload) {
+  const a = payload?.__app;
+  return typeof a === 'string' && a ? a : null;
+}
+
+async function execQuery(sql, params = [], caller = null) {
   const pg = pgParams(sql, params);
-  const result = await dbQuery(pg.sql, pg.params);
+  const result = await dbQuery(pg.sql, pg.params, { caller });
   const columns = result.fields ? result.fields.map(f => f.name) : [];
   // rows are plain JS objects from sqlite-wasm (no WASM proxy), but JSON
   // round-trip keeps the contract identical to the old worker (and drops any
@@ -486,9 +494,9 @@ async function execQuery(sql, params = []) {
   return JSON.parse(JSON.stringify({ rows: result.rows || [], columns }));
 }
 
-async function execStatement(sql, params = []) {
+async function execStatement(sql, params = [], caller = null) {
   const pg = pgParams(sql, params);
-  const result = await dbQuery(pg.sql, pg.params);
+  const result = await dbQuery(pg.sql, pg.params, { caller });
   return { changes: Number(result.affectedRows ?? 0) };
 }
 
@@ -499,13 +507,13 @@ async function flushDatabase() {
   return { flushed: true, noop: true };
 }
 
-async function execBatch(statements) {
+async function execBatch(statements, caller = null) {
   await dbQuery('BEGIN');
   const results = [];
   try {
     for (const { sql, params } of statements) {
       const pg = pgParams(sql, params || []);
-      const result = await dbQuery(pg.sql, pg.params);
+      const result = await dbQuery(pg.sql, pg.params, { caller });
       results.push({ changes: Number(result.affectedRows ?? 0) });
     }
     await dbQuery('COMMIT');
@@ -524,6 +532,17 @@ self.onmessage = async (e) => {
   try { await zstdReady(); } catch (err) { console.error('[sqlite-worker] zstd codec init failed', err); }
   const _msgStart = Date.now();
   if (type.startsWith('snap:seed')) console.log(`[sqlite-worker] received ${type} id=${id}`);
+
+  // APP DATA GUARD (#1158/1): what an app's own code may not ask the engine to do on its behalf. SQL is checked by the
+  // authorizer; these are the engine operations that read or export data outside it (whole-DB dumps, r backups, config
+  // export, consumer zips, settings writes, access decisions) and snapshot operations on a private app's tables.
+  const appCaller = callerOf(payload);
+  if (appCaller) {
+    const refused = /^(db:dump|db:close-for-reload|db:reclaim-unused|rbackup:|config:(export|apply|meta-set|meta-clear)|scraper:(access-set|package-consumer-zip|export-devenv|enable|disable|migrate-))/.test(type)
+      || (type.startsWith('snap:') && [payload.table, payload.name, payload.view, ...(Array.isArray(payload.tables) ? payload.tables : [])]
+        .some((t) => typeof t === 'string' && !appMayTouch(appCaller, t)));
+    if (refused) { self.postMessage({ __mid: id, error: `${type}: not allowed from app code (${appCaller})` }); return; }
+  }
 
   // Logs are always available (in-memory ring) — no DB access needed
   if (type === 'get-logs') {
@@ -1144,8 +1163,10 @@ self.onmessage = async (e) => {
         log('reclaim', `pool capacity ${result.capacityBefore} → ${result.capacityAfter} (removed ${result.removed} unused slots; ${result.fileCount} in use)`);
         break;
 
+      // APP DATA GUARD (#1158/1): __app is set by the service worker / dashboard host, never trusted from app code
+      // (they overwrite it): the app whose dashboard or collector sent this SQL. Absent = an engine page or the engine.
       case 'db:query':
-        result = await execQuery(payload.sql, payload.params);
+        result = await execQuery(payload.sql, payload.params, callerOf(payload));
         break;
 
 
@@ -1165,11 +1186,11 @@ self.onmessage = async (e) => {
       }
 
       case 'db:exec':
-        result = await execStatement(payload.sql, payload.params);
+        result = await execStatement(payload.sql, payload.params, callerOf(payload));
         break;
 
       case 'db:exec-batch':
-        result = await execBatch(payload.statements);
+        result = await execBatch(payload.statements, callerOf(payload));
         break;
 
       case 'db:dump':
@@ -1277,6 +1298,14 @@ self.onmessage = async (e) => {
           const app = scope === 'engine' ? null : apps.find((a) => a.slug === scope);
           if (scope !== 'engine' && !app) throw new Error(`unknown app scope '${scope}'`);
           const r = await db.query(`SELECT key, substr(value, 1, 20000) AS value, length(value) AS len FROM _meta ORDER BY key`);
+          // An app's secret settings live in app_secret (app-guard.js); listed here like the rest, value hidden.
+          if (app) {
+            const sk = new Set(secretSettingKeys({ config: { keys: app.decls } }));
+            r.rows = r.rows.filter((x) => !sk.has(x.key));
+            const sr = await db.query(`SELECT key, value, length(value) AS len FROM app_secret WHERE app = $1`, [app.slug]);
+            r.rows.push(...sr.rows.filter((x) => sk.has(x.key)));
+            r.rows.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+          }
           const rows = [];
           for (const x of r.rows) {
             const owner = ownerOf(x.key);
@@ -1292,11 +1321,16 @@ self.onmessage = async (e) => {
         const owner = ownerOf(key);
         const decl = findDecl(key, owner?.decls || []);
         const who = String(payload?.who || 'unknown').slice(0, 60);
-        const old = (await db.query(`SELECT value FROM _meta WHERE key = $1`, [key])).rows[0]?.value ?? null;
+        // A secret setting of an app is stored in app_secret, not _meta (app-guard.js).
+        const inSecrets = !!owner && secretSettingKeys({ config: { keys: owner.decls } }).includes(key);
+        const old = inSecrets
+          ? (await db.query(`SELECT value FROM app_secret WHERE app = $1 AND key = $2`, [owner.slug, key])).rows[0]?.value ?? null
+          : (await db.query(`SELECT value FROM _meta WHERE key = $1`, [key])).rows[0]?.value ?? null;
         const shown = (v) => (decl?.secret || describeMeta(key, v, owner?.decls || []).hidden) ? '‹hidden›' : (v == null ? '(unset)' : String(v).slice(0, 200));
         if (type === 'config:meta-clear') {
           if (!decl?.clearable) throw new Error(`${key} is not a clearable flag`);
-          await db.query(`DELETE FROM _meta WHERE key = $1`, [key]);
+          if (inSecrets) await db.query(`DELETE FROM app_secret WHERE app = $1 AND key = $2`, [owner.slug, key]);
+          else await db.query(`DELETE FROM _meta WHERE key = $1`, [key]);
           logEvent({ source: 'config', event: 'config.meta_clear', msg: `${key} cleared by ${who} (was ${shown(old)})`, fields: { key, who } });
           result = { ok: true, key, cleared: true };
           break;
@@ -1305,9 +1339,48 @@ self.onmessage = async (e) => {
         if (decl.kind === 'state') throw new Error(`${key} is runtime state: editing it by hand skips or repeats work`);
         const chk = checkValue(decl, payload?.value);
         if (!chk.ok) throw new Error(`${key}: ${chk.error}`);
-        await db.query(`INSERT INTO _meta (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, [key, chk.value]);
+        if (inSecrets) {
+          await db.query(`INSERT INTO app_secret (app, key, value, updated_at) VALUES ($1, $2, $3, CURRENT_TIMESTAMP)
+                          ON CONFLICT (app, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`, [owner.slug, key, chk.value]);
+        } else {
+          await db.query(`INSERT INTO _meta (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, [key, chk.value]);
+        }
         logEvent({ source: 'config', event: 'config.meta_set', msg: `${key} set by ${who}: ${shown(old)} -> ${shown(chk.value)}`, fields: { key, who } });
         result = { ok: true, key };
+        break;
+      }
+
+      // APP DATA GUARD (#1158/1). An app's collector asks for one of its own secret settings (its site login). Only the
+      // owning app gets it: __app is set by the service worker from the collector's page, never by the app.
+      case 'scraper:secret-get': {
+        const key = String(payload?.key || '');
+        if (!appCaller) throw new Error('scraper:secret-get: for app collectors only');
+        const raw = (await enabledScraperRuntimes(db)).find((rt) => rt.slug === appCaller)?.manifest?.raw;
+        if (!raw || !secretSettingKeys(raw).includes(key)) throw new Error(`${key}: not a secret setting of ${appCaller}`);
+        result = { value: (await db.query(`SELECT value FROM app_secret WHERE app = $1 AND key = $2`, [appCaller, key])).rows[0]?.value ?? null };
+        break;
+      }
+
+      // Access requests between apps, for the Apps page: list them, and approve / deny / revoke one (engine pages only).
+      case 'scraper:access-list': {
+        const rows = (await db.query(`SELECT a.app, a.target, a.status, a.requested_at, a.decided_at,
+                                             (SELECT 1 FROM app_private p WHERE p.app = a.app) AS app_private,
+                                             (SELECT 1 FROM app_private p WHERE p.app = a.target) AS target_private
+                                        FROM app_access a ORDER BY a.status = 'pending' DESC, a.app, a.target`)).rows || [];
+        const priv = (await db.query(`SELECT app FROM app_private ORDER BY app`)).rows.map((x) => x.app);
+        result = { rows, private: priv };
+        break;
+      }
+      case 'scraper:access-set': {
+        const app = String(payload?.app || ''), target = String(payload?.target || ''), status = String(payload?.status || '');
+        if (!['approved', 'denied', 'pending'].includes(status)) throw new Error(`bad status '${status}'`);
+        if (status === 'approved' && !isPrivateApp(app)) throw new Error(`${app} is not a private app: only a private app can be given another app's data (its own tables never leave this browser)`);
+        const r = await db.query(`UPDATE app_access SET status = $3, decided_at = CASE WHEN $3 = 'pending' THEN NULL ELSE CURRENT_TIMESTAMP END
+                                   WHERE app = $1 AND target = $2`, [app, target, status]);
+        if (!r.affectedRows) throw new Error(`no access request from ${app} for ${target}`);
+        await loadAppGuard(db);
+        logEvent({ source: 'config', event: 'app.access_set', msg: `${app} reading ${target}: ${status} (by ${String(payload?.who || 'ui').slice(0, 60)})`, fields: { app, target, status } });
+        result = { ok: true, app, target, status };
         break;
       }
 
@@ -1330,8 +1403,9 @@ self.onmessage = async (e) => {
             try {
               const sql = String(t?.sql || '').trim().replace(/;\s*$/, '');
               if (!sql) throw new Error('no sql');
-              one.rows = (await db.query(`${sql} LIMIT ${limit}`)).rows || [];
-              if (t?.total_sql) { const r0 = (await db.query(String(t.total_sql))).rows[0]; one.total = r0 ? Number(Object.values(r0)[0]) : null; }
+              // The app's own SQL runs as the app (app-guard.js).
+              one.rows = (await db.query(`${sql} LIMIT ${limit}`, [], undefined, { caller: rt.slug })).rows || [];
+              if (t?.total_sql) { const r0 = (await db.query(String(t.total_sql), [], undefined, { caller: rt.slug })).rows[0]; one.total = r0 ? Number(Object.values(r0)[0]) : null; }
             } catch (e) { one.error = String(e.message || e).slice(0, 200); }
             one.ms = Date.now() - t0;
             out.lists.push(one);

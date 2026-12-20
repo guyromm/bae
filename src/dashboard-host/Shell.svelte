@@ -257,7 +257,11 @@
   }
 
   // ---- broker: relay the sandboxed app dashboard's chrome.runtime.* to the real one ----
-  let bundle = null, sandboxReady = false, initPosted = false;
+  let bundle = null, sandboxReady = false, initPosted = false, bundleSlug = null;
+  // APP DATA GUARD (#1158/1): the app whose code runs in each sandbox frame, recorded when its bundle is handed over.
+  // Every message the frame forwards is stamped __app = that slug (overwriting whatever the app put there), so the engine
+  // runs its SQL as that app and the authorizer keeps it out of other private apps' tables. Unknown frame = '?'.
+  const frameApp = new WeakMap();
   function initSandbox() {
     if (!sandboxReady || !bundle || !iframeEl?.contentWindow) return;
     // Post 'init' AT MOST ONCE per loaded bundle. initSandbox() is called from BOTH
@@ -272,6 +276,7 @@
     // and set nothing, and the app opened on its default view (dev-a, board 6092: 'Cars has no overview view').
     // The bundle, and so the manifest, is always here by now.
     if (framePanel) applyPanelState(framePanel);
+    frameApp.set(iframeEl.contentWindow, bundleSlug || '?');
     iframeEl.contentWindow.postMessage({
       __appdash: true, kind: 'init', code: bundle.code,
       manifest: { ...(bundle.manifest || {}), __id: chrome.runtime.id, version: chrome.runtime.getManifest().version },
@@ -286,12 +291,12 @@
   async function loadAppDashboard(slug) {
     // Reset initPosted too — switching apps MUST be allowed to init the (reloaded) sandbox again;
     // the once-guard is per loaded bundle, not for the lifetime of the shell.
-    dashError = null; bundle = null; sandboxReady = false; initPosted = false; appManifest = null;
+    dashError = null; bundle = null; bundleSlug = null; sandboxReady = false; initPosted = false; appManifest = null;
     try {
       const res = await chrome.runtime.sendMessage({ type: 'scraper:dashboard-bundle', slug });
       if (res?.none) { dashError = 'none'; return; }   // ships no dashboard: placeholder, not an error
       if (!res || res.error) throw new Error(res?.error || 'no dashboard bundle');
-      bundle = res; appManifest = res.manifest || null; initSandbox();
+      bundle = res; bundleSlug = slug; appManifest = res.manifest || null; initSandbox();
     } catch (e) { dashError = e.message; }
   }
 
@@ -311,7 +316,7 @@
           reply({ error: `${m.type}: not allowed from app code` });
           return;
         }
-        chrome.runtime.sendMessage(d.msg).then(reply, (err) => reply({ error: String(err?.message) }));
+        chrome.runtime.sendMessage({ ...m, __app: frameApp.get(src) || '?' }).then(reply, (err) => reply({ error: String(err?.message) }));
       } else if (d.kind === 'open-url') {
         // OPEN A LINK ON THE APP'S BEHALF. An <a target="_blank"> INSIDE the sandboxed iframe opens a
         // tab that INHERITS THE SANDBOX (our sandbox CSP grants allow-popups but deliberately NOT

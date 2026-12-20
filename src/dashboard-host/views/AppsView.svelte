@@ -253,7 +253,7 @@
 
   onMount(() => {
     mermaid.initialize({ startOnLoad: false, theme: 'default', securityLevel: 'loose', gitGraph: { showCommitLabel: true } });
-    refresh().then(() => { if (zbOpen) zbLoad(); loadGallery(); });   // panel restored from the URL (zipb=1) needs the app list first
+    refresh().then(() => { if (zbOpen) zbLoad(); loadGallery(); loadAccess(); });   // panel restored from the URL (zipb=1) needs the app list first
   });
 
   const short = (sha) => (sha ? String(sha).slice(0, 10) : '—');
@@ -263,6 +263,27 @@
     for (const a of apps) if (!m.has(a.scraper_id)) m.set(a.scraper_id, a.id);
     return m;
   });
+
+  // DATA ACCESS BETWEEN APPS (#1158/1, src/db/app-guard.js). Private apps' tables are readable only by themselves and by
+  // the apps approved here; an app asks in its manifest ("access": {"reads": [...]}) and waits for the user's decision.
+  let access = $state({ rows: [], private: [] });
+  let accessMsg = $state('');
+  async function loadAccess() {
+    try {
+      const r = await chrome.runtime.sendMessage({ type: 'scraper:access-list' });
+      if (r?.error) throw new Error(r.error);
+      access = { rows: r?.rows || [], private: r?.private || [] };
+    } catch (e) { accessMsg = `access requests: ${e.message}`; }
+  }
+  async function setAccess(row, status) {
+    accessMsg = '';
+    try {
+      const r = await chrome.runtime.sendMessage({ type: 'scraper:access-set', app: row.app, target: row.target, status, who: 'ui' });
+      if (r?.error) throw new Error(r.error);
+      accessMsg = `${row.app} reading ${row.target}: ${status}`;
+    } catch (e) { accessMsg = e.message; }
+    await loadAccess();
+  }
 
   async function doEnable(slug, on) {
     busy = slug;
@@ -702,6 +723,34 @@
       </table>
     {/if}
   </section>
+
+  <!-- DATA ACCESS BETWEEN APPS (#1158/1) -->
+  {#if access.rows.length || access.private.length}
+  <section>
+    <h3>Data access <span class="sub">private apps' data stays in this browser and is readable only by the apps you approve here</span></h3>
+    {#if access.private.length}<p class="hint">Private apps: {access.private.join(', ')}. Their tables and logins are never shared over P2P.</p>{/if}
+    {#if accessMsg}<p class="hint">{accessMsg}</p>{/if}
+    {#if access.rows.length}
+    <table>
+      <thead><tr><th>App</th><th>Wants to read</th><th>Status</th><th></th></tr></thead>
+      <tbody>
+        {#each access.rows as row (row.app + '>' + row.target)}
+          <tr>
+            <td><b>{row.app}</b>{#if !row.app_private} <span class="sub">(not private: cannot be approved)</span>{/if}</td>
+            <td>{row.target}{#if !row.target_private} <span class="sub">(not private: readable anyway)</span>{/if}</td>
+            <td>{row.status}{#if row.decided_at} <span class="sub">{row.decided_at}</span>{/if}</td>
+            <td>
+              {#if row.status !== 'approved'}<button onclick={() => setAccess(row, 'approved')} disabled={!row.app_private}>Approve</button>{/if}
+              {#if row.status === 'approved'}<button onclick={() => setAccess(row, 'denied')}>Revoke</button>
+              {:else if row.status === 'pending'}<button onclick={() => setAccess(row, 'denied')}>Deny</button>{/if}
+            </td>
+          </tr>
+        {/each}
+      </tbody>
+    </table>
+    {/if}
+  </section>
+  {/if}
 
   <!-- PENDING UPDATES (consent model, #185 plan 13) -->
   {#if updates.length}

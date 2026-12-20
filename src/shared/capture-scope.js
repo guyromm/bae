@@ -46,3 +46,13 @@ export function captureScopeFor(scopes, url) {
   }
   return { skip, noHeaders };
 }
+
+// THE RAW TABLE A CAPTURE GOES TO (#1158/1). A "private": true app's captures are written to its own <prefix>r, which
+// only it and the apps the user approved can read (src/db/app-guard.js), never to the shared r (read by every app,
+// backed up to r-backup files). Everything else goes to r. Returns a quoted, validated table name.
+export function rawTableFor(cfgs, app) {
+  const c = app ? (cfgs || []).find((x) => x.slug === app) : null;
+  const t = c?.privateRaw;
+  if (t && /^[A-Za-z0-9_]+$/.test(t)) return `"${t}"`;
+  return 'r';
+}

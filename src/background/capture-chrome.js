@@ -8,7 +8,7 @@ import { extractOpName } from '../shared/op-name.js';
 import { contentKey } from '../shared/content-key.js';
 import { appForUrlWith } from '../shared/app-attribution.js';
 import { extractJsonScriptBlocks, normalizeMarkers } from '../shared/html-json-blocks.js';
-import { compileCaptureScopes, captureScopeFor } from '../shared/capture-scope.js';
+import { compileCaptureScopes, captureScopeFor, rawTableFor } from '../shared/capture-scope.js';
 
 // Capture filter is driven by the installed scrapers' manifests (#29) via
 // getCaptureConfigs() — one normalized config per enabled scraper: { hostPattern,
@@ -574,8 +574,11 @@ async function insertCapture(req, body, opts = {}) {
   const keySpec = op ? captureCfg().contentKeys.get(op) : null;
   if (keySpec) { try { vk = contentKey(keySpec, opts.isRaw ? bodyStr : body); } catch { vk = null; } }
 
+  // A private app's capture goes to its own raw table (#1158/1); content keys index r ids only, so none for it.
+  const rawTable = rawTableFor(getCaptureConfigs(), app);
+  if (rawTable !== 'r') vk = null;
   const insertR = [
-    `INSERT INTO r (url, method, req_h, req_body, resp_h, s, v, page_url, tab_id, browser_ip, op, ts, app, origin, nbytes)
+    `INSERT INTO ${rawTable} (url, method, req_h, req_body, resp_h, s, v, page_url, tab_id, browser_ip, op, ts, app, origin, nbytes)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'local', ?)`,
     [
       req.url,
