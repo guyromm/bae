@@ -12,6 +12,7 @@
 // are lexical = chronological only in that exact format — see tsMinusSeconds.
 
 import { toSqliteTs } from '../db/sqlite-sql.js';
+import { appOwnerOf, rawTableOfView } from '../db/app-guard.js';
 import { enabledScraperRuntimes } from './scraper-runtime.js';
 import { logEvent } from './log-sink.js';
 import { runRederive } from './rederive.js';
@@ -310,7 +311,7 @@ export async function runSnapshot(db, log, opts = {}) {
       // windowed path below; skip the query for self-floored tables instead of paying for a value nobody uses.
       let baseReqId = 0;
       if (!selfFloored) {
-      const rIdMaxRes = await db.query(`SELECT MAX(id) AS mx FROM r`);
+      const rIdMaxRes = await db.query(`SELECT MAX(id) AS mx FROM ${rawTableOfView(view)}`);   // a private app's own raw table (app-guard.js)
       const rIdMax = Number(rIdMaxRes.rows?.[0]?.mx ?? 0) || 0;
       // ORDER BY … DESC LIMIT 1, NOT MAX() (2026-10-22). With the origin/synthetic predicates SQLite cannot use its
       // min/max shortcut: MAX() walked the WHOLE req_id index range and read every row's import_source from the table
@@ -379,7 +380,7 @@ export async function runSnapshot(db, log, opts = {}) {
           // _meta 'scan_floor:<table>'; a view may add it to its floor (an engine without this leaves the key unset and
           // the view keeps its old floor). Captures that land during the pass have higher ids and are read next tick.
           let scanTop = 0;
-          try { scanTop = Number((await db.query(`SELECT MAX(id) AS m FROM r`)).rows?.[0]?.m) || 0; } catch {}
+          try { scanTop = Number((await db.query(`SELECT MAX(id) AS m FROM ${rawTableOfView(view)}`)).rows?.[0]?.m) || 0; } catch {}
           // CHUNKED SCAN (#269): a view reading 'scan_cap:<table>' is walked in id windows; see scanCapIngest.
           let chunked = false;
           if (scanCapped && scanTop) {
@@ -398,7 +399,8 @@ export async function runSnapshot(db, log, opts = {}) {
               // path has no window, so it needs an explicit WHERE to end the FROM before ON CONFLICT.
               `INSERT INTO "${table}" (${insCols})
                SELECT ${selVals} FROM "${view}" WHERE 1=1
-               ON CONFLICT ${conflict} DO NOTHING`
+               ON CONFLICT ${conflict} DO NOTHING`,
+              [], undefined, { caller: appOwnerOf(view) }   // the app's view runs as the app (app-guard.js)
             );
             const got = Number(insRes.affectedRows ?? 0);
             added += got;
@@ -417,7 +419,7 @@ export async function runSnapshot(db, log, opts = {}) {
         }
       } else
       try {
-        const rMaxRes = await db.query(`SELECT MAX(id) AS mx FROM r`);
+        const rMaxRes = await db.query(`SELECT MAX(id) AS mx FROM ${rawTableOfView(view)}`);
         const rMax = Number(rMaxRes.rows?.[0]?.mx ?? 0) || 0;
         // PER-TABLE ADAPTIVE WINDOW (2026-09-29). A FIXED id-window is wrong because output-rows-per-id
         // varies wildly across views: a FB/IG table emits ~1 row per capture, but the yad2 realestate
@@ -497,7 +499,7 @@ export async function runSnapshot(db, log, opts = {}) {
              SELECT ${selVals} FROM "${view}"
              WHERE "${idCol}" > $1 AND "${idCol}" <= $2
              ON CONFLICT ${conflict} DO NOTHING`,
-            [lo, hi]
+            [lo, hi], undefined, { caller: appOwnerOf(view) }
           );
           const dtMs = Date.now() - t0;
           spentMs += dtMs;
@@ -537,7 +539,7 @@ export async function runSnapshot(db, log, opts = {}) {
            SELECT ${selVals} FROM "${view}"
            WHERE "${idCol}" > $1
            ON CONFLICT ${conflict} DO NOTHING`,
-          [baseReqId]
+          [baseReqId], undefined, { caller: appOwnerOf(view) }
         );
         added = Number(insRes.affectedRows ?? 0);
       }
@@ -827,7 +829,7 @@ async function refreshMaterialized(db, cfg, log) {
     const sql = scoped
       ? cfg.sql.split('/*@scope*/').join(`WHERE "${inc.sourceKey}" IN (SELECT k FROM temp._mat_scope)`)
       : cfg.sql;
-    const rows = (await db.query(sql)).rows || [];
+    const rows = (await db.query(sql, [], undefined, { caller: appOwnerOf(cfg.target) })).rows || [];   // the app's SQL runs as the app
     await db.query('BEGIN');
     try {
       if (scoped) await db.query(`DELETE FROM "${cfg.target}" WHERE "${inc.key}" IN (SELECT k FROM temp._mat_scope)`);
@@ -1022,7 +1024,7 @@ async function refreshRollups(db, log, yieldLock = () => new Promise(r => setTim
         let value = null;
         const mT0 = Date.now();
         try {
-          const r = await db.query(String(sql));
+          const r = await db.query(String(sql), [], undefined, { caller: rt.slug });   // the app's SQL runs as the app
           const row = r.rows?.[0];
           if (row) value = Number(Object.values(row)[0]);
           if (!Number.isFinite(value)) value = null;
@@ -1075,14 +1077,14 @@ async function refreshAggregates(db, log, yieldLock = () => new Promise(r => set
       const setWm = (src, v) => db.query(`INSERT INTO _meta (key, value) VALUES ($1, $2)
                                           ON CONFLICT (key) DO UPDATE SET value = excluded.value`, [`${ns}:${src}`, String(v)]);
       const doReset = async (why) => {
-        for (const sql of (ag.reset || [])) await db.query(sql);
+        for (const sql of (ag.reset || [])) await db.query(sql, [], undefined, { caller: rt.slug });
         for (const s of ag.sources) await setWm(s.table, 0);
         if (log) log('snapshot', `aggregate '${ag.name}': reset (${why}) — re-deriving from sources`, 'warn');
       };
       try {
         let reset = false;
         if (ag.resetWhen) {
-          const v = (await db.query(ag.resetWhen)).rows?.[0];
+          const v = (await db.query(ag.resetWhen, [], undefined, { caller: rt.slug })).rows?.[0];
           if (v && Number(Object.values(v)[0])) { await doReset('resetWhen'); reset = true; }
         }
         let processed = 0;
@@ -1094,13 +1096,13 @@ async function refreshAggregates(db, log, yieldLock = () => new Promise(r => set
             const hiRow = (await db.query(
               `SELECT MAX(rowid) AS h FROM (SELECT rowid FROM "${src.table}" WHERE rowid > ? ORDER BY rowid LIMIT ${batch})`, [lo])).rows?.[0];
             const hi = Number(hiRow?.h) || top;
-            for (const sql of (src.steps || [])) await db.query(sql, [lo, hi]);
+            for (const sql of (src.steps || [])) await db.query(sql, [lo, hi], undefined, { caller: rt.slug });
             await setWm(src.table, hi);
             processed += 1; lo = hi;
             await yieldLock();
           }
         }
-        for (const sql of (ag.finalize || [])) await db.query(sql);
+        for (const sql of (ag.finalize || [])) await db.query(sql, [], undefined, { caller: rt.slug });
         if (log && processed) log('snapshot', `aggregate '${ag.name}': ${processed} batch(es) in ${Date.now() - t0}ms`);
       } catch (e) {
         if (log) log('snapshot', `aggregate '${ag.name}' error: ${e.message}`, 'error');

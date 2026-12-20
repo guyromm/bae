@@ -206,7 +206,8 @@ export async function refreshSnapshotTables(db) {
       // P2P-seeded. It stays in this registry so dumps and backups still cover it; only the P2P view (snap:tables)
       // leaves it out. NOT the old `localOnly` key: it sits on most FB/yad2/IG tables, which ARE shared, and was never
       // read by the engine; honouring it would have switched P2P off for nearly every table.
-      SNAPSHOT_TABLES[name] = { conflict, keyCols, observedAt, noP2p: s.p2p === false, signedRows: validSignedRowsSpec(s.signedRows) };
+      // A "private": true app's tables are never offered either, whatever each entry says (app-guard.js, #1158/1).
+      SNAPSHOT_TABLES[name] = { conflict, keyCols, observedAt, noP2p: s.p2p === false || rt.manifest?.raw?.private === true, signedRows: validSignedRowsSpec(s.signedRows) };
       // producedBySha = the app's installed_sha (CODE VERSION producing this table's rows), so the
       // snapshot catalog can advertise it to peers. null when unknown (older registry row).
       SNAPSHOT_TABLE_APP[name] = { app: rt.slug, prefix: pfx, producedBySha: rt.installedSha || null };

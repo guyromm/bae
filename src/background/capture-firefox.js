@@ -10,7 +10,7 @@ import { dbExec, getCaptureConfigs } from './index.js';
 import { extractOpName } from '../shared/op-name.js';
 import { appForUrlWith, compileAppMatchers } from '../shared/app-attribution.js';
 import { extractJsonScriptBlocks, normalizeMarkers } from '../shared/html-json-blocks.js';
-import { compileCaptureScopes, captureScopeFor } from '../shared/capture-scope.js';
+import { compileCaptureScopes, captureScopeFor, rawTableFor } from '../shared/capture-scope.js';
 
 if (typeof browser !== 'undefined' && browser.webRequest?.filterResponseData) {
 
@@ -255,7 +255,7 @@ async function insertCapture(meta, body) {
     + (meta.req_h ? JSON.stringify(meta.req_h).length : 0);
 
   await dbExec(
-    `INSERT INTO r (url, method, req_h, req_body, resp_h, s, v, page_url, tab_id, browser_ip,
+    `INSERT INTO ${rawTableFor(getCaptureConfigs(), app)} (url, method, req_h, req_body, resp_h, s, v, page_url, tab_id, browser_ip,
                     op, ts, app, origin, nbytes)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'local', ?)`,
     [

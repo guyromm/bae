@@ -12,6 +12,7 @@
 // Loose object on disk = zlib-deflate( "<type> <len>\0" + payload ).
 
 import { applyScraperPackage } from './migrations.js';
+import { asApp, syncAppGuard, adoptPrivateRawRows } from './app-guard.js';
 import { appMigrationStatus, appMigrateDown, consentKey } from './app-migrations.js';
 
 // Append a code-transfer audit row (p2p_code_history) — the code-side analogue of
@@ -256,7 +257,18 @@ export async function instantiateScraper(db, slug, log = null, oid = null) {
   if (!co.manifest) throw new Error(`scraper '${slug}'@${String(co.sha).slice(0, 8)}: no manifest.json — cannot instantiate`);
   if (log) log('scraper', `instantiating ${slug}@${String(co.sha).slice(0, 8)} (${co.files.size} files, prefix '${co.manifest.tablePrefix || ''}')`);
 
-  const applied = await applyScraperPackage(db, co.files, co.manifest, log, { slug, sha: co.sha });
+  // The app's own SQL (schema, migrations, views, config) runs as the app (app-guard.js): it cannot reach another private
+  // app's tables, or create triggers, any more than its dashboard can.
+  const applied = await applyScraperPackage(asApp(db, slug), co.files, co.manifest, log, { slug, sha: co.sha });
+  // Mirror its "private" flag and "access" requests, then move any of its rows still in the shared `r` into its own raw
+  // table. Logged and isolated: a failure here must not stop the app's install (its previous guard state stays).
+  try {
+    await syncAppGuard(db, slug, co.manifest);
+    if (co.manifest.private === true && co.manifest.tablePrefix) {
+      const moved = await adoptPrivateRawRows(db, slug, co.manifest.tablePrefix);
+      if (moved && log) log('scraper', `${slug}: moved ${moved} captured row(s) from r into ${co.manifest.tablePrefix}r (private app)`);
+    }
+  } catch (e) { if (log) log('scraper', `${slug}: app data guard sync failed: ${e.message}`, 'error'); }
 
   // Record the sha we just stood up (so the registry reflects the running tree).
   await db.query(

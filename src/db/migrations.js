@@ -39,6 +39,7 @@ export const SCHEMA_VERSION = 26;   // v26: r_retirement ledger — backup/retir
 // are applied by applyScraperPackage() at boot (instantiateScraper). The engine build
 // therefore contains NO app SQL.
 import { makePrefixer, splitStatements, historyObjectNames, ENGINE_OWNED_COLUMNS, ENGINE_OWNED_TYPES, IMPORT_COLUMNS, MIGRATIONS_DIR_DEFAULT, HISTORY_FILE } from '../shared/app-schema.js';
+import { loadAppGuard } from './app-guard.js';
 import { runAppMigrations, appMigrationStatus, appMigrateDown, consentKey } from './app-migrations.js';
 
 const EXT_SCHEMA  = import.meta.glob('../../sql/schema/*.sql', { query: '?raw', import: 'default', eager: true });
@@ -556,6 +557,8 @@ export async function runMigrations(db, log) {
     // (sql/migrations) run around the TABLE phase. App schema/config are NOT here — they come from
     // each app's DB scraper package via applyScraperPackage at boot. ----
     await applyEngineSchema(db, log);
+    // App data guard state (private apps, approved grants) before any app SQL runs (#1158/1).
+    try { await loadAppGuard(db); } catch (e) { log?.('migrate', `app data guard load failed: ${e.message}`, 'error'); }
 
     // ---- ENGINE REGISTRY ROW SELF-HEAL (2026-10-08). The P2P catalog advertises only repos that have a
     // `scraper` row, and the engine row is created by no install path — `git push p2p://local/engine`

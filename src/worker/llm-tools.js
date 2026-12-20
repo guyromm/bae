@@ -106,7 +106,7 @@ export async function runLlmTool(execQuery, registry, fqName, args) {
     const { sql, order } = bindNamed(tool.sql);
     // Bind each `?` occurrence in text order from the (coerced) named args.
     const values = order.map((pname) => coerceParam(tool.params?.[pname], args?.[pname]));
-    const res = await execQuery(sql, values);
+    const res = await execQuery(sql, values, entry.slug || null);   // the app's SQL runs as the app (app-guard.js)
     // Cap the payload handed back to the model so a huge result can't blow the context.
     const rows = (res.rows || []).slice(0, 200);
     return { ok: true, columns: res.columns || (rows[0] ? Object.keys(rows[0]) : []), rows, truncated: (res.rows || []).length > rows.length };

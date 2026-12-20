@@ -229,7 +229,10 @@ export function getCaptureConfigs() {
   // `page_url LIKE '%host%'`, a forbidden full scan of a 118 GB table.
   const cfgs = _scraperRuntimes
     .filter(r => r.manifest?.capture)
-    .map(r => ({ ...r.manifest.capture, slug: r.slug }));
+    // privateRaw: a "private": true app's own raw table (<prefix>r): its captures go there, never into the shared r
+    // (src/db/app-guard.js, #1158/1).
+    .map(r => ({ ...r.manifest.capture, slug: r.slug,
+                 privateRaw: r.manifest?.raw?.private === true && r.manifest?.tablePrefix ? `${r.manifest.tablePrefix}r` : null }));
   if (cfgs.length === 0) {
     // Empty capture config = dead capture. Surface it and try to repopulate immediately,
     // rather than waiting for the ≤60s register-collectors alarm (a minute of lost data).
@@ -2271,8 +2274,33 @@ function isAppForbiddenMessage(msg) {
   return false;
 }
 
+// APP DATA GUARD (#1158/1): which app a site page's message comes from: its worker tab's app, else the one app whose
+// collector runs on that host. '?' when unknown or when several apps collect there: an app principal with no grants, so
+// it can never read a private app's tables or secrets (src/db/app-guard.js).
+function appForSiteSender(sender) {
+  const w = sender?.tab?.id != null ? workerAppForTab(sender.tab.id) : null;
+  if (w) return w;
+  let host = '';
+  try { host = new URL(sender?.url || sender?.tab?.url || '').hostname; } catch { return '?'; }
+  const hits = new Set();
+  for (const rt of _scraperRuntimes) {
+    for (const m of (rt.manifest?.collector?.matches || [])) {
+      const mh = String(m).replace(/^\*:\/\//, '').replace(/\/.*$/, '').replace(/^\*\./, '');
+      if (mh && mh !== '*' && (host === mh || host.endsWith('.' + mh))) hits.add(rt.slug);
+    }
+  }
+  return hits.size === 1 ? [...hits][0] : '?';
+}
+
 function handleRuntimeMessage(msg, sender, sendResponse) {
   if (sender?.__userScript && isAppForbiddenMessage(msg)) { sendResponse({ error: `${msg.type}: not allowed from app code` }); return false; }
+  // Who is asking (#1158/1). A message from a site page (a collector) is that site's app, whatever it says about itself.
+  // An extension page keeps the __app the dashboard host set for an app dashboard (Shell.svelte); none = the engine.
+  if (msg && typeof msg === 'object') {
+    const extPage = !sender?.__userScript && !/^https?:/.test(sender?.tab?.url || '') && String(sender?.url || '').startsWith(chrome.runtime.getURL(''));
+    if (!extPage) msg.__app = appForSiteSender(sender);
+    else if (msg.__app != null && typeof msg.__app !== 'string') delete msg.__app;
+  }
   // { servers: RTCIceServer[] } — this instance's extra ICE servers (TURN), from dev tooling. Stored outside the DB, then
   // applied by the offscreen at once. Replies with urls only, never a credential.
   if (msg?.type === 'ice:set') {

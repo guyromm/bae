@@ -88,7 +88,34 @@ export async function openSqliteDb(dbName = DB_PATH, { capacity = 16, onSlowOp =
     }
   } catch (e) { try { console.warn('[sqlite] progress_handler not installed:', e?.message); } catch {} }
 
+  // APP DATA GUARD (#1158/1, 12-20). Every statement runs on behalf of a principal: null for the engine itself, or an
+  // app slug when an app's code (its dashboard or its collector) sent the SQL, or when the engine runs SQL an app
+  // declared (its schema, its snapshot views). sqlite3_set_authorizer asks _auth.check about every table and column a
+  // statement touches while it is prepared, and the policy (set by the worker: setAuthPolicy) refuses what that app may
+  // not see. The principal is set synchronously around the one db.exec call in query()/exec() below, so it cannot leak
+  // to another statement. If the authorizer cannot be installed, app-principal statements are refused (fails closed).
+  try {
+    const capi = sqlite3.capi;
+    if (capi?.sqlite3_set_authorizer && db.pointer) {
+      const rc = capi.sqlite3_set_authorizer(db.pointer, (_pV, code, s0, s1, s2, s3) => {
+        if (_auth.caller == null || !_auth.check) return 0;
+        try { return _auth.check(_auth.caller, code, s0, s1, s2, s3) ? 1 : 0; } catch { return 1; }
+      }, 0);
+      _auth.installed = rc === 0;
+    }
+  } catch (e) { try { console.warn('[sqlite] authorizer not installed:', e?.message); } catch {} }
+
   return wrap(db, oo1, { onSlowOp, slowThresholdMs, watch: _watch });
+}
+
+// The authorizer's state: the principal of the statement being prepared and the policy. check(caller, code, s0..s3)
+// returns true to DENY (SQLITE_DENY), false to allow.
+const _auth = { caller: null, check: null, installed: false };
+export function setAuthPolicy(check) { _auth.check = check; }
+function withPrincipal(caller, fn) {
+  if (caller != null && !(_auth.installed && _auth.check)) throw new Error('app data guard unavailable: app SQL refused');
+  _auth.caller = caller ?? null;
+  try { return fn(); } finally { _auth.caller = null; }
 }
 
 // Register application-defined SQL functions. SQLite has no built-in regex, but the
@@ -218,20 +245,21 @@ function wrap(db, oo1, slow = {}) {
     // params are $1..$N positional (array). sqlite-wasm binds $1 from an array by
     // 1-based index, matching the existing pgParams() output.
     // `_label` (optional 3rd arg) tags the op in the slow-op log; ignored by SQLite.
-    async query(sql, params = [], _label) {
+    // `opts.caller`: the app this statement runs for (the data guard's principal); absent = the engine.
+    async query(sql, params = [], _label, opts) {
       const started = Date.now();
       const rows = [];
       let fields = null;
       armWatch(sql);   // arm the runaway-query watchdog for this statement
       try {
-        db.exec({
+        withPrincipal(opts?.caller, () => db.exec({
           sql,
           bind: params && params.length ? params : undefined,
           rowMode: 'object',
           // columnNames is populated by sqlite-wasm with the result column names
           columnNames: (fields = []),
           callback: (row) => { rows.push(row); },
-        });
+        }));
       } finally {
         disarmWatch();
       }
@@ -251,9 +279,9 @@ function wrap(db, oo1, slow = {}) {
     // NOT watchdog-armed: DDL/migrations/VACUUM are rare, controlled, and can legitimately run long
     // (a VACUUM over a multi-GB DB); aborting one mid-way is riskier than letting it finish. The
     // watchdog guards the runtime query() path, which is where runaway/erroneous scans actually wedge.
-    async exec(sql, _label) {
+    async exec(sql, _label, opts) {
       const started = Date.now();
-      db.exec(sql);
+      withPrincipal(opts?.caller, () => db.exec(sql));
       reportSlow(sql, _label || 'exec', started, null);
       return { rows: [], fields: [], affectedRows: 0 };
     },
