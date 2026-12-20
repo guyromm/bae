@@ -65,6 +65,8 @@
   async function applyUpdate(u) {
     updMsg = '';
     try {
+      const answers = (u.developers || []).filter((d) => !d.trusted && updTrust[`${u.ref}|${d.id}`]).map((d) => ({ dev: d.id, scope: updTrust[`${u.ref}|${d.id}`] }));
+      if (answers.length) { const tr = await updSend({ type: 'scraper:dev-trust-set', slug: u.slug, answers, decided: false }); if (tr?.error) throw new Error(tr.error); }
       const r = await updSend({ type: 'scraper:merge', slug: u.slug, bundle: { scraperId: u.scraperId, head: u.head, objects: [], refs: [] }, peerLabel: u.ref.split('/')[2], message: `Apply update ${u.head.slice(0, 8)} from ${u.ref.split('/')[2]} (user consent)` });
       updMsg = `${u.slug}: ${r?.status}${r?.relation ? ' (' + r.relation + ')' : ''}${r?.conflicts ? ', ' + r.conflicts.length + ' conflict(s): resolve below' : ''}`;
     } catch (e) { updMsg = e.message; }
@@ -299,6 +301,32 @@
     } catch (e) { accessMsg = e.message; }
     await loadAccess();
   }
+
+  // FIRST ENABLE ASKS ABOUT THE DEVELOPERS (#1164, the maintainer 12-20). Whom to trust (this app, or everything from
+  // them), and what the app shares over P2P, table by table. An app already decided (or in use before this) just enables.
+  let trustAsk = $state(null);   // { slug, developers, sharing, choice: { devId: 'none'|'app'|'all' } }
+  async function enableWithTrust(slug) {
+    busy = slug; error = '';
+    try {
+      const info = await chrome.runtime.sendMessage({ type: 'scraper:developers', slug });
+      if (info?.error) throw new Error(info.error);
+      if (info?.trustDecided) { busy = ''; await doEnable(slug, true); return; }
+      trustAsk = { slug, developers: info?.developers || [], sharing: info?.sharing || null,
+                   choice: Object.fromEntries((info?.developers || []).map((d) => [d.id, d.trustedAll ? 'all' : d.trusted || d.verified ? 'app' : 'none'])) };
+    } catch (e) { error = e.message; } finally { busy = ''; }
+  }
+  async function answerTrust(enable) {
+    const a = trustAsk; trustAsk = null;
+    if (!a || !enable) return;
+    try {
+      const r = await chrome.runtime.sendMessage({ type: 'scraper:dev-trust-set', slug: a.slug, answers: a.developers.map((d) => ({ dev: d.id, scope: a.choice[d.id] || 'none' })) });
+      if (r?.error) throw new Error(r.error);
+      await doEnable(a.slug, true);
+    } catch (e) { error = e.message; }
+    await loadGallery();
+  }
+  async function toggleApp(slug, enabled) { if (enabled) await doEnable(slug, false); else await enableWithTrust(slug); }
+  let updTrust = $state({});   // `${ref}|${devId}` -> 'app' | 'all' (trust given while applying an update)
 
   async function doEnable(slug, on) {
     busy = slug;
@@ -700,11 +728,15 @@
                 {/if}
               </div>
             {/if}
+            {#if g.developers?.length}
+              <div class="g-devs">by {#each g.developers as d, i (d.id)}{i ? ', ' : ''}{#if d.verified}<a href={'https://github.com/' + d.github} target="_blank" rel="noopener" title="Verified: {d.signed} of {d.commits} commit(s) signed with a key the GitHub account {d.github} publishes">{d.label} ✓</a>{:else}<b class="unv" title="UNVERIFIED: {d.id.startsWith('key:') ? 'signed with a key no known GitHub account publishes' : d.bad ? 'a signature that does not verify' : 'unsigned commits'}. {d.commits} commit(s) · {d.emails.join(', ')}">{d.label}</b>{/if}{#if !d.trusted}<span class="untr" title="Not trusted for this app: its P2P updates wait for you"> (not trusted)</span>{/if}{/each}</div>
+            {/if}
+            {#if g.sharing}<div class="g-p2p">{g.sharing.private ? 'Private: its data never leaves this browser' : g.sharing.usesP2p ? `P2P: shares ${g.sharing.shared.length} table(s) with trusted peers` : 'P2P: shares no data'}</div>{/if}
             <div class="g-act">
               <span class="g-state">{#if g.peers}offered by {g.peers} peer{g.peers === 1 ? '' : 's'}{/if}</span>
               <button class="g-switch" class:on={g.enabled} role="switch" aria-checked={g.enabled} disabled={busy === g.slug}
                 title={g.enabled ? 'On: collecting. Click to switch off.' : 'Off. Click to switch on.'}
-                onclick={async () => { await doEnable(g.slug, !g.enabled); await loadGallery(); }}>
+                onclick={async () => { await toggleApp(g.slug, g.enabled); await loadGallery(); }}>
                 <span class="g-knob"></span><span class="g-sw-t">{g.enabled ? 'On' : 'Off'}</span>
               </button>
             </div>
@@ -737,7 +769,7 @@
               <td class="src">{a.source_kind || '—'}</td>
               <td>
                 {#if a.has_code}
-                  <button disabled={busy === a.id} onclick={() => doEnable(a.id, !a.enabled)}>
+                  <button disabled={busy === a.id} onclick={() => toggleApp(a.id, !!a.enabled)}>
                     {a.enabled ? 'Disable' : 'Enable'}
                   </button>
                   <button disabled={busy === a.id} onclick={() => doDownloadApp(a.id)}
@@ -795,8 +827,25 @@
         {#if u.error}
           <p><b>{u.slug}</b> from {u.ref?.split('/')[2]}: could not read this update ({u.error})</p>
         {:else}
-          <p><b>{u.slug}</b> from <b>{u.ref.split('/')[2].replace(/^untrusted-/, '')}</b> (not a trusted source): {RELATION[u.relation] || u.relation}{#if u.kept} · kept for later{/if}</p>
+          <p><b>{u.slug}</b> from <b>{u.ref.split('/')[2].replace(/^(untrusted|pending)-/, '')}</b> {u.reason === 'developers' ? '(a trusted peer, but not every developer is trusted)' : '(not a trusted source)'}: {RELATION[u.relation] || u.relation}{#if u.kept} · kept for later{/if}</p>
           {#if u.allTrustedSigned}<p><b>All commits signed by trusted signers</b> ({[...new Set(u.commits.map((c) => c.signer))].join(', ')})</p>{:else if u.commits.some((c) => c.sigStatus === 'bad')}<p class="flags"><b>BAD SIGNATURE on at least one commit: review in detail before applying</b></p>{/if}
+          {#if u.developers?.length}
+            <div class="upd-devs">
+              <p>{u.developersTrusted ? 'Every developer of this app is trusted by you.' : 'Developers you have not trusted for this app (why it waits):'}</p>
+              <ul>
+                {#each u.developers as d (d.id)}
+                  <li>{#if d.verified}<a href={'https://github.com/' + d.github} target="_blank" rel="noopener">{d.label} ✓</a>{:else}<b>{d.label}</b> <span class="sub">unverified{d.emails?.length ? ' · ' + d.emails.join(', ') : ''}</span>{/if}
+                    <span class="sub">{d.commits} commit(s)</span>
+                    {#if !d.trusted}
+                      <select value={updTrust[`${u.ref}|${d.id}`] || ''} onchange={(e) => (updTrust = { ...updTrust, [`${u.ref}|${d.id}`]: e.currentTarget.value })}>
+                        <option value="">don't trust</option><option value="app">trust for {u.slug}</option><option value="all">trust everything from them</option>
+                      </select>
+                    {:else}<span class="sub">trusted</span>{/if}
+                  </li>
+                {/each}
+              </ul>
+            </div>
+          {/if}
           <p class="hint">{u.filesChanged} file(s) changed, +{u.plus} / -{u.minus} lines · {u.commits.length}{u.commitsTruncated ? '+' : ''} commit(s)</p>
           {#if u.flags.length || u.newHosts.length}
             <ul class="flags">
@@ -990,6 +1039,50 @@
     (same repo, new local name). <b>Fork</b> mints a new independent identity. Cloned apps
     arrive <b>disabled</b> — enable to instantiate &amp; collect.
   </p>
+  {#if trustAsk}
+    <div class="modal-bg">
+      <div class="modal">
+        <h3>Enable {trustAsk.slug}?</h3>
+        <h4>Who wrote it</h4>
+        <p class="hint">A developer is <i>verified</i> when their commits are signed with a key their GitHub account publishes.
+          Updates that arrive over P2P install by themselves only when every developer of the app is trusted; otherwise they
+          wait for you on the Updates tab.</p>
+        <table class="trust-t">
+          <tbody>
+            {#each trustAsk.developers as d (d.id)}
+              <tr>
+                <td>{#if d.verified}<a href={'https://github.com/' + d.github} target="_blank" rel="noopener">{d.label}</a> <span class="ok">verified</span>{:else}<b>{d.label}</b> <span class="unv-t">UNVERIFIED</span>{/if}
+                  <div class="sub">{d.commits} commit(s){d.signed ? `, ${d.signed} signed` : ''}{d.bad ? `, ${d.bad} with a BAD signature` : ''} · {d.emails.join(', ')}</div></td>
+                <td class="trust-c">
+                  <label><input type="radio" name={'t-' + d.id} checked={trustAsk.choice[d.id] === 'none'} onchange={() => (trustAsk.choice[d.id] = 'none')} /> don't trust</label>
+                  <label><input type="radio" name={'t-' + d.id} checked={trustAsk.choice[d.id] === 'app'} onchange={() => (trustAsk.choice[d.id] = 'app')} /> trust for this app</label>
+                  <label><input type="radio" name={'t-' + d.id} checked={trustAsk.choice[d.id] === 'all'} onchange={() => (trustAsk.choice[d.id] = 'all')} /> trust everything from them</label>
+                </td>
+              </tr>
+            {/each}
+            {#if !trustAsk.developers.length}<tr><td class="hint">No history to show (the app's commits are not in this store).</td></tr>{/if}
+          </tbody>
+        </table>
+        <h4>What it shares over P2P</h4>
+        {#if trustAsk.sharing?.error}<p class="hint">Could not read its manifest: {trustAsk.sharing.error}</p>
+        {:else if trustAsk.sharing}
+          <p><b>{trustAsk.sharing.private ? 'Private app: none of its data leaves this browser.' : trustAsk.sharing.usesP2p ? 'Uses P2P for data.' : 'Shares no data over P2P.'}</b></p>
+          <p class="hint">{trustAsk.sharing.code}</p>
+          <p class="hint">{trustAsk.sharing.data}</p>
+          {#if trustAsk.sharing.tables.length}
+            <ul class="share-l">
+              {#each trustAsk.sharing.tables as tb (tb.table)}
+                <li><code>{tb.table}</code> · <b>{tb.shared ? 'shared' : 'kept here'}</b> <span class="sub">({tb.why})</span>
+                  {#if tb.doc}<div>{tb.doc}</div>{/if}
+                  {#if tb.columns.length}<div class="sub">Fields: {tb.columns.join(', ')}</div>{/if}</li>
+              {/each}
+            </ul>
+          {/if}
+        {/if}
+        <p class="modal-act"><button class="primary" onclick={() => answerTrust(true)}>Enable</button> <button onclick={() => answerTrust(false)}>Cancel</button></p>
+      </div>
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -1028,6 +1121,14 @@
   .atabs button { border: 1px solid #ccc; border-bottom: none; background: #f4f4f4; padding: 6px 14px; cursor: pointer; border-radius: 4px 4px 0 0; }
   .atabs button.on { background: #fff; font-weight: 600; }
   .atabs .badge { margin-inline-start: 6px; background: #d33; color: #fff; border-radius: 8px; padding: 0 6px; font-size: 11px; }
+  .g-devs { font-size: 11px; color: #444; margin: 4px 0; } .g-devs a { color: #0645ad; } .g-devs .unv { color: #000; }
+  .g-devs .untr { color: #a60; } .g-p2p { font-size: 11px; color: #666; }
+  .upd-devs ul { margin: 4px 0; } .upd-devs select { margin-inline-start: 8px; font-size: 11px; }
+  .modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,.35); display: flex; align-items: flex-start; justify-content: center; z-index: 50; overflow: auto; padding: 40px 0; }
+  .modal { background: #fff; border-radius: 6px; padding: 16px 20px; max-width: 760px; width: 92%; box-shadow: 0 6px 30px rgba(0,0,0,.3); }
+  .modal h4 { margin: 14px 0 4px; } .trust-t td { vertical-align: top; padding: 4px 8px; border-bottom: 1px solid #eee; }
+  .trust-c label { display: block; white-space: nowrap; } .ok { color: #070; font-size: 11px; } .unv-t { color: #b00; font-size: 11px; font-weight: 700; }
+  .share-l li { margin-bottom: 6px; } .modal-act { margin-top: 14px; } .modal .primary { font-weight: 600; }
   /* #37/10 app gallery */
   .g-cats { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 10px; }
   .g-cats button { border: 1px solid #dadce0; background: #fff; border-radius: 14px; padding: 3px 10px; font-size: 12px; cursor: pointer; }
