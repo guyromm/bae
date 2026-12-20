@@ -10,6 +10,7 @@ import { dbExec, getCaptureConfigs } from './index.js';
 import { extractOpName } from '../shared/op-name.js';
 import { appForUrlWith, compileAppMatchers } from '../shared/app-attribution.js';
 import { extractJsonScriptBlocks, normalizeMarkers } from '../shared/html-json-blocks.js';
+import { compileCaptureScopes, captureScopeFor } from '../shared/capture-scope.js';
 
 if (typeof browser !== 'undefined' && browser.webRequest?.filterResponseData) {
 
@@ -81,6 +82,10 @@ browser.webRequest.onBeforeRequest.addListener(
     // web would be both a performance disaster and a privacy violation. Bail here so an
     // out-of-scope request is never intercepted at all.
     if (!inCaptureScope(details.url)) return;
+    // An app that captures only listed URLs (match.only, src/shared/capture-scope.js): anything else on its hosts is
+    // never intercepted. Compiled per request: Firefox has no compiled-config cache, and this runs only in scope.
+    const scope = captureScopeFor(compileCaptureScopes(getCaptureConfigs()), details.url);
+    if (scope.skip) return;
 
     const filter = browser.webRequest.filterResponseData(details.requestId);
     const chunks = [];
@@ -95,6 +100,7 @@ browser.webRequest.onBeforeRequest.addListener(
       req_body: extractRequestBody(details.requestBody),
       tab_id: details.tabId,
       page_url: details.documentUrl || details.originUrl || null,
+      no_headers: scope.noHeaders,   // match.headers: false
     });
 
     // BOUND THE BUFFER. Chrome's per-app capture config carries maxBodyBytes; Firefox had no limit
@@ -209,7 +215,7 @@ browser.webRequest.onHeadersReceived.addListener(
     const meta = requestMeta.get(details.requestId);
     if (meta) {
       meta.s = details.statusCode;
-      meta.resp_h = details.responseHeaders;
+      meta.resp_h = meta.no_headers ? null : details.responseHeaders;
     }
   },
   { urls: TARGET_URLS },

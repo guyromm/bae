@@ -77,6 +77,10 @@ export function normalizeManifest(m) {
         .filter(k => k && Array.isArray(k.ops) && k.ops.length && k.items)
         .map(k => ({ ops: k.ops.map(String), items: String(k.items), fields: (k.fields || []).map(String) })),
       maxBodyBytes: m.capture?.maxBodyBytes || 100 * 1024 * 1024,
+      // PRIVATE CAPTURE SCOPE (src/shared/capture-scope.js): match.only = the only URLs captured on the app's hosts;
+      // match.headers === false = no request/response headers stored. For apps reading the user's own accounts.
+      only: (match.only || []).map(String),
+      noHeaders: match.headers === false,
     },
     snapshotMap: m.snapshotMap || m.snapshots?.tables || [],
     // Periodic derived-data jobs the snapshot cycle runs (resolveMaterialized / refreshRollups

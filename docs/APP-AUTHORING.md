@@ -92,6 +92,10 @@ Look at the real traffic first (`r` rows for the page, `op` grouped), then pick 
 | HTML with the data in `<script type="application/json">` blocks | `match.rawHtml: [{urlRegex, jsonScriptMarkers: ["..."]}]` | a JSON array of the matching blocks only | `json_tree` / `json_each` (example: FB `event_pages`) |
 | HTML with no JSON carrying the data (server-rendered markup) | `match.rawHtml: [{urlRegex}]` | the document, verbatim | a registered JS parser (section 1b, example: LinkedIn `connections`), or a view with `re_capture`/`re_replace` when the fields are simple |
 
+- **Personal-account apps** (the user's own bank or card statements) narrow capture in the manifest:
+  `match.only: ["<url regex>", ...]` stores only those URLs from the app's hosts (logins, profiles and documents are
+  never stored), and `match.headers: false` drops request and response headers (cookies, tokens) from its rows.
+  Combine with `"p2p": false` on every snapshotMap entry. Code: `src/shared/capture-scope.js`.
 - Give every captured page or op a name with `match.opRules: [{match, op}]`. The view seeks on `r.op = '<Op>'`
   (index `r_op_id_idx`).
 - Prefer `jsonScriptMarkers` over a verbatim document whenever a JSON block holds the data. It stores ~140 KB instead
