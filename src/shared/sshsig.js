@@ -89,7 +89,7 @@ export async function verifyCommitSignature(commitText, allowedSigners = []) {
     if (!ok) return { status: 'bad', note: 'signature does not verify', fingerprint };
     let pubB64 = ''; for (const b of pubBlob) pubB64 += String.fromCharCode(b); pubB64 = btoa(pubB64);
     const hit = allowedSigners.find((a) => a.keyB64 === pubB64);
-    return hit ? { status: 'trusted', signer: hit.principal, fingerprint } : { status: 'unknown-key', fingerprint };
+    return hit ? { status: 'trusted', signer: hit.principal, fingerprint, keyB64: pubB64 } : { status: 'unknown-key', fingerprint, keyB64: pubB64 };
   } catch (e) {
     return { status: 'bad', note: e.message };
   }

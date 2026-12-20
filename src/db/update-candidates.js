@@ -5,6 +5,7 @@
 // Objects are read from the DB one at a time (no whole-store load: the engine store is ~200 MB).
 import { parseCommit, parseTree, parseCommitMeta, inflate, bytesToStr } from './scraper-git.js';
 import { verifyCommitSignature, parseAllowedSigners } from '../shared/sshsig.js';
+import { devTrustCheck } from './app-developers.js';
 // The DEFAULT TRUSTED SIGNERS shipped with this build (the maintainer 11-13, 13.6 d): signers/allowed_signers at build time.
 import allowedSignersText from '../../signers/allowed_signers?raw';
 const ALLOWED = parseAllowedSigners(allowedSignersText);
@@ -83,6 +84,16 @@ function manifestFlags(oldJ, newJ) {
   added('match', 'new sites it reads (match)'); added('matches', 'new sites it reads (matches)');
   added('capture', 'new capture rules'); added('permissions', 'new permissions'); added('host_permissions', 'new host permissions');
   if (JSON.stringify(n).includes('"MAIN"') && !JSON.stringify(o).includes('"MAIN"')) flags.push('runs a script in the page MAIN world');
+  // P2P and data permissions (#1164): what the update would newly share or read.
+  const sharedOf = (m) => new Set(m?.private === true ? [] : (Array.isArray(m?.snapshotMap) ? m.snapshotMap : []).filter((s) => s?.table && s.p2p !== false).map((s) => s.table));
+  const so = sharedOf(o), sn = sharedOf(n);
+  const newlyShared = [...sn].filter((x) => !so.has(x));
+  if (newlyShared.length) flags.push(`newly SHARED over P2P with trusted peers: ${newlyShared.map((x) => (n.tablePrefix || '') + x).join(', ')}`);
+  if (o.private === true && n.private !== true) flags.push('stops being private: its data would no longer be kept to this browser');
+  const ro = new Set(o.access?.reads || []), rn = (n.access?.reads || []).filter((x) => !ro.has(x));
+  if (rn.length) flags.push(`asks to read other apps' private data: ${rn.join(', ')} (you approve it on Data access)`);
+  const so2 = new Set((o.config?.keys || []).filter((k) => k?.secret).map((k) => k.key)), sk = (n.config?.keys || []).filter((k) => k?.secret && !so2.has(k.key)).map((k) => k.key);
+  if (sk.length) flags.push(`new secret settings: ${sk.join(', ')}`);
   return flags;
 }
 
@@ -148,8 +159,13 @@ export async function updateCandidate(db, slug, ref) {
     if (/^src\/offscreen\/(p2p-node|sync-push)\.js$/.test(p)) flags.push(`engine P2P / outbound push code: ${p}`);
     if (/^(src\/offscreen\/)?(content|userscript)/i.test(p) || /(^|\/)content\/index\.js$/.test(p)) flags.push(`in-page collector code: ${p}`);
   }
+  // DEVELOPERS (#1164): who wrote the app at the candidate head, verified or not, and whom the user does not trust yet.
+  let trust = null;
+  try { trust = await devTrustCheck(db, slug, head); } catch (e) { trust = { error: String(e?.message || e) }; }
   return {
     slug, scraperId, ref, base, head, relation, related, unrelatedHistory: relation === 'unrelated',
+    developers: trust?.developers?.map((d) => ({ id: d.id, label: d.label, verified: d.verified, github: d.github, emails: d.emails, commits: d.commits, trusted: d.trusted })) || [],
+    developersTrusted: !!trust?.ok, reason: String(ref).startsWith('refs/remotes/pending-') ? 'developers' : 'source',
     commits, commitsTruncated: truncated,
     // e2 (the maintainer 11-13): every commit the update brings is signed by a default trusted signer, and it continues what is
     // installed. Only then may it apply by itself; anything else waits for the user.
@@ -201,7 +217,7 @@ export async function listUpdateCandidates(db) {
     `SELECT s.id AS slug, g.ref, g.sha,
             EXISTS (SELECT 1 FROM _meta m WHERE m.key = 'update_kept:' || s.id || ':' || g.sha) AS kept
        FROM scraper_git_ref g JOIN scraper s ON s.scraper_id = g.scraper_id
-      WHERE g.ref LIKE 'refs/remotes/untrusted-%' AND g.sha IS NOT s.installed_sha
+      WHERE (g.ref LIKE 'refs/remotes/untrusted-%' OR g.ref LIKE 'refs/remotes/pending-%') AND g.sha IS NOT s.installed_sha
         AND NOT EXISTS (SELECT 1 FROM _meta m WHERE m.key = 'update_ignore:' || s.id || ':' || g.sha)`);
   return r.rows || [];
 }
@@ -219,7 +235,7 @@ export async function keepCandidate(db, slug, sha) {
 export async function purgeCandidate(db, slug, ref) {
   const reg = (await db.query(`SELECT scraper_id FROM scraper WHERE id = $1`, [slug])).rows?.[0];
   if (!reg) throw new Error(`scraper '${slug}' not in registry`);
-  if (!String(ref).startsWith('refs/remotes/untrusted-')) throw new Error('only untrusted candidates can be purged here');
+  if (!/^refs\/remotes\/(untrusted|pending)-/.test(String(ref))) throw new Error('only waiting candidates can be purged here');
   const sha = (await db.query(`SELECT sha FROM scraper_git_ref WHERE scraper_id = $1 AND ref = $2`, [reg.scraper_id, ref])).rows?.[0]?.sha;
   if (!sha) return { ok: true, purged: false };
   const read = objReader(db, reg.scraper_id);

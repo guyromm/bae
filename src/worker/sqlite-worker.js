@@ -32,6 +32,7 @@ setAuthPolicy(appGuardCheck);
 import { SCHEMA_VERSION, runMigrations, engineMigrationStatus, engineMigrationConsent, engineMigrateDown } from '../db/migrations.js';
 import { appMigrationStatusFor, appMigrationConsent, appMigrateDownFor } from '../db/scraper-git.js';
 import { generateInstanceKey, validInstanceKey, signObject, generateEncKey, sealFor, openSealed, fingerprint, verifyObject } from '../shared/instance-key.js';
+import { appDevelopers, appTrustDecided, setDevTrust, devTrustCheck, appSharing } from '../db/app-developers.js';
 import { updateCandidate, listUpdateCandidates, keepCandidate, purgeCandidate, isIgnoredUpdate, signatureReport, pinnedSignerKeys } from '../db/update-candidates.js';
 import { checkoutScraper, checkoutScraperWithGit, instantiateScraper, exportBundle, importBundle, repoSummary, objectIndex, exportBundlePlan, exportObjects, importObjectsPart, exportGraph, analyzeGenealogy, cloneScraper, mergeScraper, finalizeMerge, fetchPeerAsBranch, recordCodeEvent, missingCommits, headContains, engineBuildRef, commitTimeMs } from '../db/scraper-git.js';
 import { enabledScraperRuntimes } from './scraper-runtime.js';
@@ -538,7 +539,7 @@ self.onmessage = async (e) => {
   // export, consumer zips, settings writes, access decisions) and snapshot operations on a private app's tables.
   const appCaller = callerOf(payload);
   if (appCaller) {
-    const refused = /^(db:dump|db:close-for-reload|db:reclaim-unused|rbackup:|config:(export|apply|meta-set|meta-clear)|scraper:(access-set|package-consumer-zip|export-devenv|enable|disable|migrate-))/.test(type)
+    const refused = /^(db:dump|db:close-for-reload|db:reclaim-unused|rbackup:|config:(export|apply|meta-set|meta-clear)|scraper:(access-set|package-consumer-zip|export-devenv|enable|disable|migrate-|dev-trust-set|merge|update-keep|update-purge))/.test(type)
       || (type.startsWith('snap:') && [payload.table, payload.name, payload.view, ...(Array.isArray(payload.tables) ? payload.tables : [])]
         .some((t) => typeof t === 'string' && !appMayTouch(appCaller, t)));
     if (refused) { self.postMessage({ __mid: id, error: `${type}: not allowed from app code (${appCaller})` }); return; }
@@ -1368,7 +1369,8 @@ self.onmessage = async (e) => {
                                              (SELECT 1 FROM app_private p WHERE p.app = a.target) AS target_private
                                         FROM app_access a ORDER BY a.status = 'pending' DESC, a.app, a.target`)).rows || [];
         const priv = (await db.query(`SELECT app FROM app_private ORDER BY app`)).rows.map((x) => x.app);
-        result = { rows, private: priv };
+        // An app asking sees only its own requests (it checks them before reading, so it never trips the guard).
+        result = appCaller ? { rows: rows.filter((r) => r.app === appCaller) } : { rows, private: priv };
         break;
       }
       case 'scraper:access-set': {
@@ -1494,7 +1496,7 @@ self.onmessage = async (e) => {
           const item = { slug: r.id, enabled: !!r.enabled, userDisabled: !!r.user_disabled, name: r.name || r.id, description: r.description || '', gallery: null, icon: null };
           const ck = r.id + '@' + (r.installed_sha || '');
           const hit = gcache.get(ck);
-          if (hit) { item.gallery = hit.gallery; item.icon = hit.icon; item.domains = hit.domains; out.push(item); continue; }
+          if (hit) { item.gallery = hit.gallery; item.icon = hit.icon; item.domains = hit.domains; item.sharing = hit.sharing; out.push(item); continue; }
           try {
             if (r.installed_sha) {
               const co = await checkoutScraper(db, r.id);
@@ -1512,6 +1514,7 @@ self.onmessage = async (e) => {
                 doms.add(parts.slice(-n).join('.'));
               }
               item.domains = [...doms].sort();
+              try { const sh = appSharing(co); item.sharing = { usesP2p: sh.usesP2p, private: sh.private, shared: sh.tables.filter((x) => x.shared).map((x) => x.table) }; } catch {}
               if (g && typeof g === 'object') {
                 item.gallery = { name: String(g.name || ''), tagline: String(g.tagline || ''), description: String(g.description || ''), category: String(g.category || '') };
                 const f = g.icon ? co.files.get(String(g.icon)) : null;
@@ -1522,7 +1525,7 @@ self.onmessage = async (e) => {
                 }
               }
             }
-            gcache.set(ck, { gallery: item.gallery, icon: item.icon, domains: item.domains || [] });
+            gcache.set(ck, { gallery: item.gallery, icon: item.icon, domains: item.domains || [], sharing: item.sharing || null });
           } catch (e) { item.error = String(e?.message || e).slice(0, 120); }
           out.push(item);
         }
@@ -1542,6 +1545,16 @@ self.onmessage = async (e) => {
             out.push({ slug: o.slug, offered: true, peers: n, peerIds: String(o.peer_ids || '').split(',').filter(Boolean), enabled: false, userDisabled: false, name: o.slug, description: '', gallery: null, icon: null });
           }
         } catch (e) { /* peer table missing on a fresh install: the installed list stands */ }
+        // DEVELOPERS (#1164): every committer of each installed app, verified through GitHub signing keys or not, and
+        // whether the user trusts them; `trustDecided` false = the first enable asks (an app already in use is recorded).
+        for (const item of out) {
+          if (item.offered || item.error) continue;
+          try {
+            const devs = await appDevelopers(db, item.slug);
+            item.developers = devs.map((d) => ({ id: d.id, label: d.label, verified: d.verified, github: d.github, emails: d.emails, commits: d.commits, signed: d.signed, bad: d.bad, trusted: d.trusted, trustedAll: d.trustedAll }));
+            item.trustDecided = await appTrustDecided(db, item.slug, devs);
+          } catch (e) { item.developersError = String(e?.message || e).slice(0, 120); }
+        }
         result = { apps: out };
         break;
       }
@@ -1583,6 +1596,16 @@ self.onmessage = async (e) => {
         break;
       }
 
+      // APP DEVELOPER TRUST (#1164). The first-enable prompt's content, the user's answers, and the update gate.
+      case 'scraper:developers': {
+        const devs = await appDevelopers(db, payload.slug);
+        let sharing = null;
+        try { sharing = appSharing(await checkoutScraper(db, payload.slug)); } catch (e) { sharing = { error: String(e?.message || e) }; }
+        result = { slug: payload.slug, developers: devs, trustDecided: await appTrustDecided(db, payload.slug, devs), sharing };
+        break;
+      }
+      case 'scraper:dev-trust-set': { result = await setDevTrust(db, payload.slug, payload.answers || [], { decided: payload.decided !== false }); break; }
+      case 'scraper:dev-trust-check': { result = await devTrustCheck(db, payload.slug, payload.head); break; }
       case 'scraper:enable': {
         // Consent step (#31): enable a (received, disabled) scraper → instantiate its
         // package (#28: apply schema/config) and flip enabled=1. The SW's register-

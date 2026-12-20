@@ -21,6 +21,10 @@
   import { getHashParam, setHashParam } from '../lib/hashstate.js';
 
   let apps = $state([]);
+  // SUB-TABS (12-20): one section at a time, each loading only its own data.
+  const ATABS = [['gallery', 'Apps'], ['installed', 'Installed'], ['access', 'Data access'], ['updates', 'Updates'], ['peers', 'Peers'], ['trust', 'Trust groups']];
+  let atab = $state(ATABS.some(([k]) => k === getHashParam('atab')) ? getHashParam('atab') : 'gallery');
+  function setTab(k) { atab = k; setHashParam('atab', k === 'gallery' ? '' : k); }
   let engineRepo = $state(null);   // the 'engine' repo row (the RUNTIME, not an app)
   // The git sha the RUNNING extension was built from (_meta.running_build_sha, baked in at build
   // time by vite). Compared against the engine repo HEAD to detect a stale install.
@@ -47,7 +51,7 @@
     tgLabel = ''; tgSecret = ''; await loadTrustGroups();
   }
   async function dropTrustGroup(label) { await removeTrustSecret(label); await loadTrustGroups(); }
-  onMount(() => { loadTrustGroups(); const t = setInterval(loadTrustGroups, 15000); return () => clearInterval(t); });
+  $effect(() => { if (atab !== 'trust') return; loadTrustGroups(); const t = setInterval(loadTrustGroups, 15000); return () => clearInterval(t); });
 
   // PENDING UPDATES FROM UNTRUSTED SOURCES (#185 plan section 13, consent model). An untrusted peer's update is
   // downloaded only (refs/remotes/untrusted-*); nothing changes until the user decides here, on the effective delta.
@@ -61,6 +65,8 @@
   async function applyUpdate(u) {
     updMsg = '';
     try {
+      const answers = (u.developers || []).filter((d) => !d.trusted && updTrust[`${u.ref}|${d.id}`]).map((d) => ({ dev: d.id, scope: updTrust[`${u.ref}|${d.id}`] }));
+      if (answers.length) { const tr = await updSend({ type: 'scraper:dev-trust-set', slug: u.slug, answers, decided: false }); if (tr?.error) throw new Error(tr.error); }
       const r = await updSend({ type: 'scraper:merge', slug: u.slug, bundle: { scraperId: u.scraperId, head: u.head, objects: [], refs: [] }, peerLabel: u.ref.split('/')[2], message: `Apply update ${u.head.slice(0, 8)} from ${u.ref.split('/')[2]} (user consent)` });
       updMsg = `${u.slug}: ${r?.status}${r?.relation ? ' (' + r.relation + ')' : ''}${r?.conflicts ? ', ' + r.conflicts.length + ' conflict(s): resolve below' : ''}`;
     } catch (e) { updMsg = e.message; }
@@ -69,7 +75,16 @@
   async function keepUpdate(u) { try { await updSend({ type: 'scraper:update-keep', slug: u.slug, sha: u.head }); } catch (e) { updMsg = e.message; } await loadUpdates(); }
   async function purgeUpdate(u) { try { await updSend({ type: 'scraper:update-purge', slug: u.slug, ref: u.ref }); } catch (e) { updMsg = e.message; } await loadUpdates(); }
   const RELATION = { continuation: 'continues what you have', older: 'OLDER than what you have (a rollback)', diverged: 'a different line of changes (diverged)', unrelated: 'UNRELATED history: not a continuation of what you have' };
-  onMount(() => { loadUpdates(); const t = setInterval(loadUpdates, 60000); return () => clearInterval(t); });
+  // The cards (tree diffs) are built only on the Updates tab; elsewhere only the count, for the tab's badge.
+  let updLoading = $state(false);
+  let updCount = $state(0);
+  async function loadUpdCount() { try { updCount = ((await updSend({ type: 'scraper:update-candidates' }))?.candidates || []).length; } catch {} }
+  $effect(() => {
+    if (atab !== 'updates') return;
+    updLoading = true; loadUpdates().finally(() => { updLoading = false; });
+    const t = setInterval(loadUpdates, 120000); return () => clearInterval(t);
+  });
+  onMount(() => { loadUpdCount(); });
   let error = $state('');
   let loading = $state(true);
   let busy = $state('');               // slug currently acting on
@@ -121,6 +136,8 @@
   // (scraper:gallery). Category filter and the open card are URL keys (gcat, gapp), so a refresh returns to them.
   let gallery = $state([]);
   let gCat = $state(getHashParam('gcat') || '');
+  let galleryLoading = $state(false);
+  $effect(() => { if (atab === 'gallery') { galleryLoading = true; loadGallery().finally(() => { galleryLoading = false; }); } });
   async function loadGallery() {
     try { const r = await chrome.runtime.sendMessage({ type: 'scraper:gallery' }); if (Array.isArray(r?.apps)) gallery = r.apps; } catch { /* keep the last */ }
   }
@@ -220,8 +237,7 @@
       const allRepos = (await query(`
         SELECT s.id, s.name, s.description, s.scraper_id, s.table_prefix,
                s.installed_sha, s.enabled, s.source_kind, s.source_ref,
-               (SELECT COUNT(*) FROM scraper_git_object o WHERE o.scraper_id = s.scraper_id) AS objects,
-               (SELECT COUNT(*) FROM scraper_git_ref r WHERE r.scraper_id = s.scraper_id) AS refs
+               (s.installed_sha IS NOT NULL) AS has_code
         FROM scraper s ORDER BY s.id
       `)).rows;
       // 'engine' is the RUNTIME's own repo (autoupdate/genealogy), NOT an installable app —
@@ -253,7 +269,7 @@
 
   onMount(() => {
     mermaid.initialize({ startOnLoad: false, theme: 'default', securityLevel: 'loose', gitGraph: { showCommitLabel: true } });
-    refresh().then(() => { if (zbOpen) zbLoad(); loadGallery(); loadAccess(); });   // panel restored from the URL (zipb=1) needs the app list first
+    refresh().then(() => { if (zbOpen) zbLoad(); loadAccess(); });   // panel restored from the URL (zipb=1) needs the app list first
   });
 
   const short = (sha) => (sha ? String(sha).slice(0, 10) : '—');
@@ -268,6 +284,7 @@
   // the apps approved here; an app asks in its manifest ("access": {"reads": [...]}) and waits for the user's decision.
   let access = $state({ rows: [], private: [] });
   let accessMsg = $state('');
+  const accessPending = $derived(access.rows.filter((r) => r.status === 'pending').length);
   async function loadAccess() {
     try {
       const r = await chrome.runtime.sendMessage({ type: 'scraper:access-list' });
@@ -284,6 +301,32 @@
     } catch (e) { accessMsg = e.message; }
     await loadAccess();
   }
+
+  // FIRST ENABLE ASKS ABOUT THE DEVELOPERS (#1164, the maintainer 12-20). Whom to trust (this app, or everything from
+  // them), and what the app shares over P2P, table by table. An app already decided (or in use before this) just enables.
+  let trustAsk = $state(null);   // { slug, developers, sharing, choice: { devId: 'none'|'app'|'all' } }
+  async function enableWithTrust(slug) {
+    busy = slug; error = '';
+    try {
+      const info = await chrome.runtime.sendMessage({ type: 'scraper:developers', slug });
+      if (info?.error) throw new Error(info.error);
+      if (info?.trustDecided) { busy = ''; await doEnable(slug, true); return; }
+      trustAsk = { slug, developers: info?.developers || [], sharing: info?.sharing || null,
+                   choice: Object.fromEntries((info?.developers || []).map((d) => [d.id, d.trustedAll ? 'all' : d.trusted || d.verified ? 'app' : 'none'])) };
+    } catch (e) { error = e.message; } finally { busy = ''; }
+  }
+  async function answerTrust(enable) {
+    const a = trustAsk; trustAsk = null;
+    if (!a || !enable) return;
+    try {
+      const r = await chrome.runtime.sendMessage({ type: 'scraper:dev-trust-set', slug: a.slug, answers: a.developers.map((d) => ({ dev: d.id, scope: a.choice[d.id] || 'none' })) });
+      if (r?.error) throw new Error(r.error);
+      await doEnable(a.slug, true);
+    } catch (e) { error = e.message; }
+    await loadGallery();
+  }
+  async function toggleApp(slug, enabled) { if (enabled) await doEnable(slug, false); else await enableWithTrust(slug); }
+  let updTrust = $state({});   // `${ref}|${devId}` -> 'app' | 'all' (trust given while applying an update)
 
   async function doEnable(slug, on) {
     busy = slug;
@@ -644,8 +687,17 @@
   {#if error}<div class="err">Error: {error}</div>{/if}
   {#if loading}<p class="hint">Loading…</p>{/if}
 
+  <!-- SUB-TABS (the maintainer 12-20: the page loaded forever and Data access was lost below the fold). Each tab
+       loads only what it shows; the tab is in the URL (atab). -->
+  <nav class="atabs">
+    {#each ATABS as [k, label]}
+      <button class:on={atab === k} onclick={() => setTab(k)}>{label}{#if k === 'access' && accessPending}<span class="badge">{accessPending}</span>{/if}{#if k === 'updates' && updCount}<span class="badge">{updCount}</span>{/if}</button>
+    {/each}
+  </nav>
+
+  {#if atab === 'gallery'}
   <!-- 0. GALLERY (#37/10) -->
-  {#if gallery.length}
+  {#if !gallery.length}<p class="hint">{galleryLoading ? 'Loading the apps…' : 'No apps.'}</p>{:else}
   <section class="gallery">
     <h3>Apps <span class="sub">{gallery.filter((g) => g.enabled).length} enabled of {gallery.filter((g) => !g.offered).length} on this install{#if gallery.some((g) => g.offered)}, {gallery.filter((g) => g.offered).length} more offered by peers{/if}</span></h3>
     <div class="g-cats">
@@ -676,11 +728,15 @@
                 {/if}
               </div>
             {/if}
+            {#if g.developers?.length}
+              <div class="g-devs">by {#each g.developers as d, i (d.id)}{i ? ', ' : ''}{#if d.verified}<a href={'https://github.com/' + d.github} target="_blank" rel="noopener" title="Verified: {d.signed} of {d.commits} commit(s) signed with a key the GitHub account {d.github} publishes">{d.label} ✓</a>{:else}<b class="unv" title="UNVERIFIED: {d.id.startsWith('key:') ? 'signed with a key no known GitHub account publishes' : d.bad ? 'a signature that does not verify' : 'unsigned commits'}. {d.commits} commit(s) · {d.emails.join(', ')}">{d.label}</b>{/if}{#if !d.trusted}<span class="untr" title="Not trusted for this app: its P2P updates wait for you"> (not trusted)</span>{/if}{/each}</div>
+            {/if}
+            {#if g.sharing}<div class="g-p2p">{g.sharing.private ? 'Private: its data never leaves this browser' : g.sharing.usesP2p ? `P2P: shares ${g.sharing.shared.length} table(s) with trusted peers` : 'P2P: shares no data'}</div>{/if}
             <div class="g-act">
               <span class="g-state">{#if g.peers}offered by {g.peers} peer{g.peers === 1 ? '' : 's'}{/if}</span>
               <button class="g-switch" class:on={g.enabled} role="switch" aria-checked={g.enabled} disabled={busy === g.slug}
                 title={g.enabled ? 'On: collecting. Click to switch off.' : 'Off. Click to switch on.'}
-                onclick={async () => { await doEnable(g.slug, !g.enabled); await loadGallery(); }}>
+                onclick={async () => { await toggleApp(g.slug, g.enabled); await loadGallery(); }}>
                 <span class="g-knob"></span><span class="g-sw-t">{g.enabled ? 'On' : 'Off'}</span>
               </button>
             </div>
@@ -691,6 +747,9 @@
   </section>
   {/if}
 
+  {/if}
+
+  {#if atab === 'installed'}
   <!-- 1. LOCAL -->
   <section>
     <h3>Local</h3>
@@ -698,19 +757,19 @@
       <p class="hint">No scrapers installed.</p>
     {:else}
       <table>
-        <thead><tr><th></th><th>App</th><th>Repo / prefix</th><th class="num">Objects</th><th>HEAD</th><th>Source</th><th></th></tr></thead>
+        <thead><tr><th></th><th>App</th><th>Repo / prefix</th><th class="num">Code</th><th>HEAD</th><th>Source</th><th></th></tr></thead>
         <tbody>
           {#each apps as a (a.id)}
             <tr>
               <td><span class="dot" class:on={!!a.enabled} title={a.enabled ? 'enabled' : 'disabled'}></span></td>
               <td><div class="name">{a.name || a.id}</div><div class="slug">{a.id}</div></td>
               <td><code>{a.scraper_id}</code><div class="slug">{a.table_prefix}</div></td>
-              <td class="num">{(a.objects ?? 0).toLocaleString()}</td>
+              <td class="num">{a.has_code ? 'yes' : '—'}</td>
               <td><code title={a.installed_sha || ''}>{short(a.installed_sha)}</code></td>
               <td class="src">{a.source_kind || '—'}</td>
               <td>
-                {#if a.objects > 0}
-                  <button disabled={busy === a.id} onclick={() => doEnable(a.id, !a.enabled)}>
+                {#if a.has_code}
+                  <button disabled={busy === a.id} onclick={() => toggleApp(a.id, !!a.enabled)}>
                     {a.enabled ? 'Disable' : 'Enable'}
                   </button>
                   <button disabled={busy === a.id} onclick={() => doDownloadApp(a.id)}
@@ -724,8 +783,11 @@
     {/if}
   </section>
 
+  {/if}
+
+  {#if atab === 'access'}
   <!-- DATA ACCESS BETWEEN APPS (#1158/1) -->
-  {#if access.rows.length || access.private.length}
+  {#if !access.rows.length && !access.private.length}<p class="hint">No app asks to read another app's data.</p>{:else}
   <section>
     <h3>Data access <span class="sub">private apps' data stays in this browser and is readable only by the apps you approve here</span></h3>
     {#if access.private.length}<p class="hint">Private apps: {access.private.join(', ')}. Their tables and logins are never shared over P2P.</p>{/if}
@@ -752,8 +814,11 @@
   </section>
   {/if}
 
+  {/if}
+
+  {#if atab === 'updates'}
   <!-- PENDING UPDATES (consent model, #185 plan 13) -->
-  {#if updates.length}
+  {#if updLoading && !updates.length}<p class="hint">Reading the waiting updates…</p>{:else if !updates.length}<p class="hint">No update is waiting for your decision.</p>{:else}
   <section>
     <h3>Updates waiting for your decision <span class="sub">from sources you don't trust; downloaded only, nothing changed yet</span></h3>
     {#if updMsg}<p class="hint">{updMsg}</p>{/if}
@@ -762,8 +827,25 @@
         {#if u.error}
           <p><b>{u.slug}</b> from {u.ref?.split('/')[2]}: could not read this update ({u.error})</p>
         {:else}
-          <p><b>{u.slug}</b> from <b>{u.ref.split('/')[2].replace(/^untrusted-/, '')}</b> (not a trusted source): {RELATION[u.relation] || u.relation}{#if u.kept} · kept for later{/if}</p>
+          <p><b>{u.slug}</b> from <b>{u.ref.split('/')[2].replace(/^(untrusted|pending)-/, '')}</b> {u.reason === 'developers' ? '(a trusted peer, but not every developer is trusted)' : '(not a trusted source)'}: {RELATION[u.relation] || u.relation}{#if u.kept} · kept for later{/if}</p>
           {#if u.allTrustedSigned}<p><b>All commits signed by trusted signers</b> ({[...new Set(u.commits.map((c) => c.signer))].join(', ')})</p>{:else if u.commits.some((c) => c.sigStatus === 'bad')}<p class="flags"><b>BAD SIGNATURE on at least one commit: review in detail before applying</b></p>{/if}
+          {#if u.developers?.length}
+            <div class="upd-devs">
+              <p>{u.developersTrusted ? 'Every developer of this app is trusted by you.' : 'Developers you have not trusted for this app (why it waits):'}</p>
+              <ul>
+                {#each u.developers as d (d.id)}
+                  <li>{#if d.verified}<a href={'https://github.com/' + d.github} target="_blank" rel="noopener">{d.label} ✓</a>{:else}<b>{d.label}</b> <span class="sub">unverified{d.emails?.length ? ' · ' + d.emails.join(', ') : ''}</span>{/if}
+                    <span class="sub">{d.commits} commit(s)</span>
+                    {#if !d.trusted}
+                      <select value={updTrust[`${u.ref}|${d.id}`] || ''} onchange={(e) => (updTrust = { ...updTrust, [`${u.ref}|${d.id}`]: e.currentTarget.value })}>
+                        <option value="">don't trust</option><option value="app">trust for {u.slug}</option><option value="all">trust everything from them</option>
+                      </select>
+                    {:else}<span class="sub">trusted</span>{/if}
+                  </li>
+                {/each}
+              </ul>
+            </div>
+          {/if}
           <p class="hint">{u.filesChanged} file(s) changed, +{u.plus} / -{u.minus} lines · {u.commits.length}{u.commitsTruncated ? '+' : ''} commit(s)</p>
           {#if u.flags.length || u.newHosts.length}
             <ul class="flags">
@@ -790,6 +872,9 @@
   </section>
   {/if}
 
+  {/if}
+
+  {#if atab === 'peers'}
   <!-- 2. REMOTE -->
   <section>
     <h3>Remote <span class="sub">advertised by peers (persists offline)</span></h3>
@@ -797,7 +882,7 @@
       <p class="hint">No peer apps seen yet. (Connect in the Network tab; peers' apps appear here.)</p>
     {:else}
       <table>
-        <thead><tr><th>Peer</th><th>App</th><th>Repo</th><th>HEAD</th><th class="num">Objects</th><th>Auto-pull</th><th></th></tr></thead>
+        <thead><tr><th>Peer</th><th>App</th><th>Repo</th><th>HEAD</th><th class="num">Code</th><th>Auto-pull</th><th></th></tr></thead>
         <tbody>
           {#each peerScrapers as ps, i (ps.peer_id + ps.slug)}
             <tr>
@@ -825,6 +910,9 @@
     {/if}
   </section>
 
+  {/if}
+
+  {#if atab === 'trust'}
   <!-- TRUST GROUPS -->
   <section>
     <h3>Trust groups <span class="sub">anyone holding the same secret is trusted peer-wide (app code + data), whatever identity it shows</span></h3>
@@ -878,6 +966,9 @@
     </section>
   {/if}
 
+  {/if}
+
+  {#if atab === 'peers'}
   <!-- 3. RELATIONS -->
   {#if analysis}
     <section>
@@ -941,12 +1032,57 @@
       {/if}
     </section>
   {/if}
+  {/if}
 
   <p class="hint footnote">
     Each app is a git repo in the extension DB. <b>Clone</b> keeps the origin repo identity
     (same repo, new local name). <b>Fork</b> mints a new independent identity. Cloned apps
     arrive <b>disabled</b> — enable to instantiate &amp; collect.
   </p>
+  {#if trustAsk}
+    <div class="modal-bg">
+      <div class="modal">
+        <h3>Enable {trustAsk.slug}?</h3>
+        <h4>Who wrote it</h4>
+        <p class="hint">A developer is <i>verified</i> when their commits are signed with a key their GitHub account publishes.
+          Updates that arrive over P2P install by themselves only when every developer of the app is trusted; otherwise they
+          wait for you on the Updates tab.</p>
+        <table class="trust-t">
+          <tbody>
+            {#each trustAsk.developers as d (d.id)}
+              <tr>
+                <td>{#if d.verified}<a href={'https://github.com/' + d.github} target="_blank" rel="noopener">{d.label}</a> <span class="ok">verified</span>{:else}<b>{d.label}</b> <span class="unv-t">UNVERIFIED</span>{/if}
+                  <div class="sub">{d.commits} commit(s){d.signed ? `, ${d.signed} signed` : ''}{d.bad ? `, ${d.bad} with a BAD signature` : ''} · {d.emails.join(', ')}</div></td>
+                <td class="trust-c">
+                  <label><input type="radio" name={'t-' + d.id} checked={trustAsk.choice[d.id] === 'none'} onchange={() => (trustAsk.choice[d.id] = 'none')} /> don't trust</label>
+                  <label><input type="radio" name={'t-' + d.id} checked={trustAsk.choice[d.id] === 'app'} onchange={() => (trustAsk.choice[d.id] = 'app')} /> trust for this app</label>
+                  <label><input type="radio" name={'t-' + d.id} checked={trustAsk.choice[d.id] === 'all'} onchange={() => (trustAsk.choice[d.id] = 'all')} /> trust everything from them</label>
+                </td>
+              </tr>
+            {/each}
+            {#if !trustAsk.developers.length}<tr><td class="hint">No history to show (the app's commits are not in this store).</td></tr>{/if}
+          </tbody>
+        </table>
+        <h4>What it shares over P2P</h4>
+        {#if trustAsk.sharing?.error}<p class="hint">Could not read its manifest: {trustAsk.sharing.error}</p>
+        {:else if trustAsk.sharing}
+          <p><b>{trustAsk.sharing.private ? 'Private app: none of its data leaves this browser.' : trustAsk.sharing.usesP2p ? 'Uses P2P for data.' : 'Shares no data over P2P.'}</b></p>
+          <p class="hint">{trustAsk.sharing.code}</p>
+          <p class="hint">{trustAsk.sharing.data}</p>
+          {#if trustAsk.sharing.tables.length}
+            <ul class="share-l">
+              {#each trustAsk.sharing.tables as tb (tb.table)}
+                <li><code>{tb.table}</code> · <b>{tb.shared ? 'shared' : 'kept here'}</b> <span class="sub">({tb.why})</span>
+                  {#if tb.doc}<div>{tb.doc}</div>{/if}
+                  {#if tb.columns.length}<div class="sub">Fields: {tb.columns.join(', ')}</div>{/if}</li>
+              {/each}
+            </ul>
+          {/if}
+        {/if}
+        <p class="modal-act"><button class="primary" onclick={() => answerTrust(true)}>Enable</button> <button onclick={() => answerTrust(false)}>Cancel</button></p>
+      </div>
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -981,6 +1117,18 @@
   .engine-rev code { font-size: 12px; }
   .er-new { color: #b3261e; font-weight: 600; margin-left: 4px; }
   .er-ok { color: #188038; margin-left: 4px; }
+  .atabs { display: flex; gap: 4px; border-bottom: 1px solid #ccc; margin: 8px 0 12px; flex-wrap: wrap; }
+  .atabs button { border: 1px solid #ccc; border-bottom: none; background: #f4f4f4; padding: 6px 14px; cursor: pointer; border-radius: 4px 4px 0 0; }
+  .atabs button.on { background: #fff; font-weight: 600; }
+  .atabs .badge { margin-inline-start: 6px; background: #d33; color: #fff; border-radius: 8px; padding: 0 6px; font-size: 11px; }
+  .g-devs { font-size: 11px; color: #444; margin: 4px 0; } .g-devs a { color: #0645ad; } .g-devs .unv { color: #000; }
+  .g-devs .untr { color: #a60; } .g-p2p { font-size: 11px; color: #666; }
+  .upd-devs ul { margin: 4px 0; } .upd-devs select { margin-inline-start: 8px; font-size: 11px; }
+  .modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,.35); display: flex; align-items: flex-start; justify-content: center; z-index: 50; overflow: auto; padding: 40px 0; }
+  .modal { background: #fff; border-radius: 6px; padding: 16px 20px; max-width: 760px; width: 92%; box-shadow: 0 6px 30px rgba(0,0,0,.3); }
+  .modal h4 { margin: 14px 0 4px; } .trust-t td { vertical-align: top; padding: 4px 8px; border-bottom: 1px solid #eee; }
+  .trust-c label { display: block; white-space: nowrap; } .ok { color: #070; font-size: 11px; } .unv-t { color: #b00; font-size: 11px; font-weight: 700; }
+  .share-l li { margin-bottom: 6px; } .modal-act { margin-top: 14px; } .modal .primary { font-weight: 600; }
   /* #37/10 app gallery */
   .g-cats { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 10px; }
   .g-cats button { border: 1px solid #dadce0; background: #fff; border-radius: 14px; padding: 3px 10px; font-size: 12px; cursor: pointer; }

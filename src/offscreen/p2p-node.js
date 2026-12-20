@@ -5426,7 +5426,7 @@ async function maybeFetchUntrustedUpdate(peerId, s) {
     // the Apps page for the user.
     let card = null;
     try { card = await _execWorker('scraper:update-card', { slug: localSlug, ref: r.ref }); } catch {}
-    if (card && !card.error && card.allTrustedSigned && card.relation === 'continuation' && localSlug !== 'engine') {
+    if (card && !card.error && card.allTrustedSigned && card.developersTrusted && card.relation === 'continuation' && localSlug !== 'engine') {
       const m = await _execWorker('scraper:merge', { slug: localSlug, bundle: { scraperId: card.scraperId, head: card.head, objects: [], refs: [] }, peerId, peerLabel: remoteName, message: null, branch: 'refs/heads/master' });
       persistP2p('info', `update from ${peerLabel(peerId)} APPLIED (all ${card.commits.length} commit(s) signed by trusted signers: ${[...new Set(card.commits.map((c) => c.signer))].join(', ')}): '${localSlug}' ${m?.status} -> ${String(card.head).slice(0, 8)}`);
       await refreshInstalledSlugs(); await refreshAndBroadcast(); broadcastState();
@@ -5616,6 +5616,24 @@ async function maybeAutoPullMerge(peerId, catalog) {
       if (theirMaster !== bundle.head) logMsg(`auto-pull '${localSlug}' from ${peerLabel(peerId)}: peer advertised ${String(bundle.head).slice(0, 8)}, merging its master ${theirMaster.slice(0, 8)} instead`);
       bundle.head = theirMaster;
       if (theirMaster === localHead) continue;
+      // DEVELOPER TRUST GATE (#1164, the maintainer 12-20: "auto upgrade should proceed only if all of its developers are
+      // trusted"). The update is stored first as refs/remotes/pending-<peer>/master; it merges by itself only when every
+      // developer of the app at the new head is trusted for it (src/db/app-developers.js). Otherwise it waits on the Apps
+      // page (Updates), which shows the developers and what the update newly asks for.
+      if (localSlug !== 'engine') {
+        const pendName = ('pending-' + String(peerLabel(peerId) || peerId)).replace(/[^A-Za-z0-9 ._-]/g, '-').slice(0, 48);
+        const fb = await _execWorker('scraper:fetch-peer-branch', { localSlug, bundle, remoteName: pendName, peerId });
+        if (fb?.error) throw new Error(fb.error);
+        const tc = await _execWorker('scraper:dev-trust-check', { slug: localSlug, head: theirMaster });
+        if (!tc?.ok) {
+          persistP2p('info', `update '${localSlug}' -> ${theirMaster.slice(0, 8)} from ${peerLabel(peerId)} WAITS for the user (Apps, Updates): ` +
+            `not trusted for it: ${(tc?.untrusted || []).map((d) => `${d.label}${d.verified ? '' : ' (unverified)'}`).join(', ') || tc?.error || 'no developers read'}`);
+          _pullBackoff.ok(pullKey);
+          broadcastState();
+          continue;
+        }
+        await _queryWorker(`DELETE FROM scraper_git_ref WHERE scraper_id = (SELECT scraper_id FROM scraper WHERE id = ?) AND ref = ?`, [localSlug, fb.ref]);
+      }
       const r = await _execWorker('scraper:merge', { slug: localSlug, bundle, peerId, peerLabel: peerLabel(peerId), auto: true, branch: 'refs/heads/master' });
       _pullBackoff.ok(pullKey);   // the peer answered and the merge ran: the next failure starts from 5 min again
       if (r.status === 'conflicts') {

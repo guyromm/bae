@@ -15,7 +15,8 @@
 const _state = { privateByPrefix: [], grants: new Set(), apps: [] };   // apps: [{ slug, prefix }] (all installed)
 
 // Engine tables no app principal may touch at all.
-const ENGINE_ONLY = new Set(['app_secret', 'app_access', 'app_private']);
+// dev_trust / app_trust (#1164): an app must not trust its own developers, nor rewrite who wrote it.
+const ENGINE_ONLY = new Set(['app_secret', 'app_access', 'app_private', 'dev_trust', 'app_trust', 'app_commit_sig', 'github_signing_key', 'github_account']);
 // Authorizer action codes whose table name is the SECOND argument (index and trigger DDL, ALTER TABLE).
 const TABLE_IN_ARG1 = new Set([1, 3, 5, 7, 10, 12, 14, 16, 26]);
 const SQLITE_CREATE_TEMP_TRIGGER = 5, SQLITE_CREATE_TRIGGER = 7, SQLITE_ATTACH = 24, SQLITE_DETACH = 25;
