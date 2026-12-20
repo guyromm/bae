@@ -724,6 +724,7 @@ const STABILIZE_MODE = false;
 // A CODE default, not a _meta setting, so it survives a DB wipe by construction; _meta.p2p_auto_download
 // can still narrow it per table.
 const SMALL_DIFF_SEED_ROWS = 200_000;   // a seed this small is pulled on any new/newer row (see the minDiffRows gate)
+const SMALL_DIFF_SEED_BYTES = 32e6;     // ...and only if its file is this small (12-20: row count alone let 230 MB seeds through)
 const AUTO_DL_TABLE_DEFAULTS = { enabled: true, flavors: ['ids', 'data'], minDiffRows: 200, minIntervalMs: 120 * 60 * 1000 };
 let autoDownloadConfig = {};  // populated from _meta on init
 
@@ -4303,7 +4304,14 @@ function computeDownloadQueue() {
         // new=14 five times in a day and its data seed was never fetched, so 12-15/12-17 rows stayed missing for days (same
         // for lastminute 105k, fb_group_posts 74k). Ingesting a seed of up to SMALL_DIFF_SEED_ROWS takes seconds and
         // mostly skips rows already held, so any diff pulls it; the 200-row floor stays for the big seeds it exists for.
-        const minDiff = s.rows > 0 && s.rows <= SMALL_DIFF_SEED_ROWS ? 1 : tableCfg.minDiffRows;
+        // 12-20 (#37/13): rows are not cost. fb_marketplace_listing_details holds ~0.5 MB a row (the page HTML), so its
+        // ~500-row, 230 MB seed was re-seeded every ~30 min with a few new rows and every peer pulled all of it each time:
+        // a scoped consumer laptop took ~5 GB overnight and filled its disk. The any-diff rule also needs a small file
+        // (the announced torrent size; an older peer that sends none is judged on rows alone). A big file with few rows
+        // waits until a quarter of its rows are new or newer (never more than minDiffRows), so it still arrives, at most
+        // a few times a day instead of every re-seed.
+        const smallSeed = s.rows > 0 && s.rows <= SMALL_DIFF_SEED_ROWS && !(Number(s.size) > SMALL_DIFF_SEED_BYTES);
+        const minDiff = smallSeed ? 1 : s.rows > 0 ? Math.min(tableCfg.minDiffRows, Math.ceil(s.rows / 4)) : tableCfg.minDiffRows;
         if (tableDiff(t, { missing: rule2SpaceOk() }) < minDiff) continue;   // new + ingestable newer (keepsOneRowPerKey) + missing sightings (rule 2)
       }
 
