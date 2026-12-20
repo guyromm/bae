@@ -1531,7 +1531,7 @@ self.onmessage = async (e) => {
             if (only && only !== app) continue;
             const st = json(await meta('import_remote_status:' + s.id)) || {};
             add({ app, kind: 'import', action: `import ${s.name || s.id}`, every: `${s.every_minutes || 30} min`, last_run: st.at ?? null,
-                  next_at: plus(st.at, Number(s.every_minutes) || 30), status: !s.enabled ? 'off' : st.ok === false ? 'error' : st.at ? 'ok' : null,
+                  next_at: s.enabled ? plus(st.at, Number(s.every_minutes) || 30) : null, status: !s.enabled ? 'off' : st.ok === false ? 'error' : st.at ? 'ok' : null,
                   new_items: st.rows ?? null, note: [s.target_table, st.error ? String(st.error).slice(0, 160) : null].filter(Boolean).join('; ') });
           }
         }
@@ -1539,7 +1539,7 @@ self.onmessage = async (e) => {
           for (const s of (await db.query(`SELECT id, name, every_minutes, enabled FROM queue_remote ORDER BY id`)).rows) {
             const st = json(await meta('queue_remote_status:' + s.id)) || {};
             add({ app: 'engine', kind: 'import', action: `pull queue ${s.name || s.id}`, every: `${s.every_minutes || 5} min`, last_run: st.at ?? null,
-                  next_at: plus(st.at, Number(s.every_minutes) || 5), status: !s.enabled ? 'off' : st.ok === false ? 'error' : st.at ? 'ok' : null,
+                  next_at: s.enabled ? plus(st.at, Number(s.every_minutes) || 5) : null, status: !s.enabled ? 'off' : st.ok === false ? 'error' : st.at ? 'ok' : null,
                   new_items: st.items ?? st.rows ?? null, note: st.error ? String(st.error).slice(0, 160) : null });
           }
         }
