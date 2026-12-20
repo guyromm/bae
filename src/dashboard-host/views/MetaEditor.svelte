@@ -9,7 +9,7 @@
   let rows = $state([]), err = $state(''), loading = $state(false), msg = $state('');
   let show = $state(readViewKey('mshow', ['settings', 'state', 'undeclared', 'all'], 'settings'));
   let filter = $state(new URLSearchParams((location.hash || '').replace(/^#\/?\??/, '')).get('mq') || '');
-  let editing = $state(null), draft = $state('');
+  let editing = $state(null), draft = $state(''), saving = $state(false);
 
   async function load() {
     loading = true; err = '';
@@ -29,11 +29,13 @@
 
   function startEdit(r) { editing = r.key; draft = r.declared?.secret ? '' : String(r.value ?? ''); msg = ''; }
   async function save(r) {
+    if (saving) return;
+    saving = true; msg = `saving ${r.key}…`;
     try {
       const res = await chrome.runtime.sendMessage({ type: 'config:meta-set', key: r.key, value: draft, who: 'ui' });
       if (!res || res.error) throw new Error(res?.error || 'no answer');
       msg = `${r.key} saved`; editing = null; await load();
-    } catch (e) { msg = e.message; }
+    } catch (e) { msg = e.message; } finally { saving = false; }
   }
   async function clearKey(r) {
     if (!confirm(`Clear ${r.key}? Do it only after looking at what stopped the collector.`)) return;
@@ -46,6 +48,7 @@
   // The edit control takes focus as it opens; Enter saves (Ctrl/Cmd+Enter in the JSON box), Escape cancels.
   function focusOnOpen(el) { el.focus(); if (el.select && el.type !== 'password') el.select(); }
   function editKeys(e, r) {
+    if (saving) { e.preventDefault(); return; }
     if (e.key === 'Escape') { e.preventDefault(); editing = null; }
     else if (e.key === 'Enter' && (e.currentTarget.tagName !== 'TEXTAREA' || e.ctrlKey || e.metaKey)) { e.preventDefault(); save(r); }
   }
@@ -69,7 +72,7 @@
           <td class="key">{r.key}</td>
           <td class="val">
             {#if editing === r.key}
-              <div class="edit">
+              <div class="edit" class:busy={saving}>
               {#if r.declared?.type === 'bool'}
                 <select bind:value={draft} use:focusOnOpen onkeydown={(e) => editKeys(e, r)}><option value="1">on (1)</option><option value="0">off (0)</option></select>
               {:else if r.declared?.type === 'enum'}
@@ -80,7 +83,7 @@
                 <input type={r.declared?.secret ? 'password' : 'text'} bind:value={draft} autocomplete={r.declared?.secret ? 'new-password' : 'off'}
                        use:focusOnOpen onkeydown={(e) => editKeys(e, r)} title="Enter saves, Esc cancels" />
               {/if}
-                <button onclick={() => save(r)}>Save</button><button onclick={() => (editing = null)}>Cancel</button>
+                <button onclick={() => save(r)} disabled={saving}>{saving ? 'Saving…' : 'Save'}</button><button onclick={() => (editing = null)} disabled={saving}>Cancel</button>
               </div>
             {:else if r.hidden}
               <span class="hidden">{r.isSet ? `‹hidden: ${r.hidden}›` : 'not set'}</span>
@@ -116,6 +119,7 @@
   .edit { display: flex; gap: 4px; align-items: flex-start; }
   .edit input { flex: 1; min-width: 160px; }
   button.inline { margin-left: 6px; }
+  .edit.busy { opacity: 0.6; cursor: progress; }
   .edit button, button.inline { background: #fff; border: 1px solid #ccc; border-radius: 4px; padding: 3px 10px; cursor: pointer; font-size: 12px; }
   .hidden { color: #8a6d00; }
   .badge { background: #eee; border-radius: 3px; padding: 0 4px; font-size: 11px; color: #555; }
