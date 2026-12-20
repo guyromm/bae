@@ -22,8 +22,25 @@
 const PUSH_BODY_MAX = 2 * 1024 * 1024;
 const PUSH_TIMEOUT_MS = 120000;
 // Per-remote set of columns the remote rejected with PGRST204 (see sendBatch) — omitted from its pushes.
-const _rejectedCols = new Map();   // remote.id → Set<column>
-function rejectedColumns(id) { let s = _rejectedCols.get(id); if (!s) _rejectedCols.set(id, s = new Set()); return s; }
+// A LEARNED DROP EXPIRES (12-20). It used to last as long as the offscreen document: a remote that added the column
+// an hour later still got every row without it until Chrome restarted (12-19: a receiver added import_source and
+// import_peer_name at ~21:00Z, and the live push kept sending NULL lineage for 2,882 rows). After REJECT_RETRY_MS
+// the column is sent again; if the remote still lacks it, the PGRST204 retry drops it for another period.
+const REJECT_RETRY_MS = 60 * 60 * 1000;
+const _rejectedCols = new Map();   // remote.id → Map<column, droppedAtMs>
+function rejectedColumns(id) {
+  let m = _rejectedCols.get(id);
+  if (!m) _rejectedCols.set(id, m = new Map());
+  return {
+    has(col) {
+      const t = m.get(col);
+      if (t === undefined) return false;
+      if (Date.now() - t > REJECT_RETRY_MS) { m.delete(col); return false; }
+      return true;
+    },
+    add(col) { m.set(col, Date.now()); return this; },
+  };
+}
 
 let queryWorker = null;   // (sql, params) → { rows }
 let execWorker = null;    // (type, payload) → result   (type 'db:exec' / 'db:query')
