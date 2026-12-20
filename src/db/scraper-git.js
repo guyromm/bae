@@ -14,6 +14,7 @@
 import { applyScraperPackage } from './migrations.js';
 import { asApp, syncAppGuard, adoptPrivateRawRows } from './app-guard.js';
 import { appMigrationStatus, appMigrateDown, consentKey } from './app-migrations.js';
+import { engineUpdateTrust } from './app-developers.js';
 
 // Append a code-transfer audit row (p2p_code_history) — the code-side analogue of
 // p2p_ingest_history. Best-effort: never let an audit-write failure break the operation
@@ -805,8 +806,36 @@ export async function importBundle(db, bundle, { sourceKind = 'peer', sourceRef 
       }
     } catch { /* ancestry unknown (e.g. truncated) → the head-closure guard below still applies */ }
   }
+  // DEVELOPER TRUST (#1164/1): the accepted refs move only when every NEW commit they bring (not reachable from anything
+  // this install held before) is by a trusted developer. Otherwise nothing is written (refs, installed_sha) and the update
+  // waits on Apps > Updates (_meta engine_update_pending) for the user. A check that fails also holds it (shown there).
+  let engineHeld = null;
+  if (engPendingRefs && !engRefsAllRejected && !engineNotForward) {
+    const moved = engPendingRefs.filter((r) => !refsReject.has(r.ref) && prev0.get(r.ref) !== r.sha && /^[0-9a-f]{40}$|^[0-9a-f]{64}$/.test(r.sha));
+    if (moved.length) {
+      const held = [...new Set([engPrevHead, ...prev0.values()].filter((x) => /^[0-9a-f]{40}$|^[0-9a-f]{64}$/.test(x || '')))];
+      let t = null, err = null;
+      try {
+        const { objects } = await loadRepo(db, scraperId);
+        const grafts = await loadGrafts(db, 'engine');
+        const have = new Set();
+        for (const h of held) if (!have.has(h)) for (const a of await ancestorSet(objects, h, grafts)) have.add(a);
+        const fresh = new Set();
+        for (const r of moved) for (const a of await ancestorSet(objects, r.sha, grafts)) if (!have.has(a)) fresh.add(a);
+        t = fresh.size ? await engineUpdateTrust(db, [...fresh], held) : { ok: true };
+      } catch (e) { err = String(e?.message || e).slice(0, 300); }
+      if (err || !t.ok) {
+        engineHeld = { head: head || moved[0].sha, refs: moved, from: sourceRef || null, at: new Date().toISOString(), error: err,
+                       developers: t?.developers || [], untrusted: t?.untrusted || [], commits: t?.commits || [], count: t?.count || 0 };
+        const declined = (await db.query(`SELECT value FROM _meta WHERE key = 'engine_update_declined'`)).rows?.[0]?.value;
+        if (declined !== engineHeld.head) {
+          await db.query(`INSERT INTO _meta (key, value) VALUES ('engine_update_pending', $1) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, [JSON.stringify(engineHeld)]);
+        }
+      }
+    }
+  }
   // Write the engine refs the checks accepted, only now (see engPendingRefs above).
-  if (engPendingRefs && !engRefsAllRejected) {
+  if (engPendingRefs && !engRefsAllRejected && !engineHeld) {
     for (const r of engPendingRefs) {
       if (refsReject.has(r.ref) || prev0.get(r.ref) === r.sha) continue;
       await db.query(`INSERT INTO scraper_git_ref (scraper_id, ref, sha) VALUES ($1, $2, $3)
@@ -848,7 +877,7 @@ export async function importBundle(db, bundle, { sourceKind = 'peer', sourceRef 
     newlyRegistered = true;
   } else if (slug !== 'engine' && effHead && appRefs.length) {
     await db.query(`UPDATE scraper SET installed_sha = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2 AND installed_sha IS NULL`, [effHead, slug]);
-  } else if (slug === 'engine' && effHead && !engineNotForward) {
+  } else if (slug === 'engine' && effHead && !engineNotForward && !engineHeld) {
     // ENGINE ONLY: advance installed_sha to the received HEAD. importObjectsAndRefs already moved
     // the engine's scraper_git_ref HEAD, but for an already-registered row installed_sha stayed
     // frozen — and installed_sha is what BOTH engine-autoupdate.sh's db_head() and the P2P engine-
@@ -863,7 +892,34 @@ export async function importBundle(db, bundle, { sourceKind = 'peer', sourceRef 
       [effHead]
     );
   }
-  return { scraperId, slug, objImported, totalObjects, head: effHead, headTruncated: !!head && !headUsable, newlyRegistered, refsKept, refCheckError };
+  return { scraperId, slug, objImported, totalObjects, head: effHead, headTruncated: !!head && !headUsable, newlyRegistered, refsKept, refCheckError,
+           heldForTrust: engineHeld ? { untrusted: engineHeld.untrusted.map((d) => d.label), error: engineHeld.error } : null };
+}
+
+// THE USER APPLIES A HELD ENGINE UPDATE (#1164/1, Apps > Updates). Same forward-only rule as importBundle: each held ref
+// is written only if it is a fast-forward of what that ref is now (an update that arrived meanwhile wins), and
+// installed_sha moves to the held head only if it descends from the current one. Returns what was written.
+export async function applyHeldEngineUpdate(db, held) {
+  const scraperId = 'engine';
+  const cur = new Map(((await db.query(`SELECT ref, sha FROM scraper_git_ref WHERE scraper_id = $1`, [scraperId])).rows || []).map((r) => [r.ref, r.sha]));
+  const inst = (await db.query(`SELECT installed_sha FROM scraper WHERE id = 'engine'`)).rows?.[0]?.installed_sha || null;
+  const { objects } = await loadRepo(db, scraperId);
+  const grafts = await loadGrafts(db, 'engine');
+  const written = [], refused = [];
+  for (const r of held.refs || []) {
+    if (r.ref === 'HEAD' || !/^[0-9a-f]{40}$|^[0-9a-f]{64}$/.test(r.sha || '')) continue;
+    const ours = cur.get(r.ref);
+    if (ours === r.sha) continue;
+    if (ours && /^[0-9a-f]{40}$|^[0-9a-f]{64}$/.test(ours) && !(await ancestorSet(objects, r.sha, grafts)).has(ours)) { refused.push(r.ref); continue; }
+    await db.query(`INSERT INTO scraper_git_ref (scraper_id, ref, sha) VALUES ($1, $2, $3) ON CONFLICT (scraper_id, ref) DO UPDATE SET sha = excluded.sha`, [scraperId, r.ref, r.sha]);
+    written.push(r.ref);
+  }
+  let advanced = false;
+  if (held.head && held.head !== inst && (!inst || (await ancestorSet(objects, held.head, grafts)).has(inst))) {
+    await db.query(`UPDATE scraper SET installed_sha = $1, updated_at = CURRENT_TIMESTAMP WHERE id = 'engine'`, [held.head]);
+    advanced = true;
+  }
+  return { written, refused, advanced, head: held.head };
 }
 
 // GRAFTS (#185 plan 11.2, the B2 cutover): p2p_code_graft rows give a commit extra parents for the engine's ancestry
