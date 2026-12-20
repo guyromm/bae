@@ -21,6 +21,10 @@
   import { getHashParam, setHashParam } from '../lib/hashstate.js';
 
   let apps = $state([]);
+  // SUB-TABS (12-20): one section at a time, each loading only its own data.
+  const ATABS = [['gallery', 'Apps'], ['installed', 'Installed'], ['access', 'Data access'], ['updates', 'Updates'], ['peers', 'Peers'], ['trust', 'Trust groups']];
+  let atab = $state(ATABS.some(([k]) => k === getHashParam('atab')) ? getHashParam('atab') : 'gallery');
+  function setTab(k) { atab = k; setHashParam('atab', k === 'gallery' ? '' : k); }
   let engineRepo = $state(null);   // the 'engine' repo row (the RUNTIME, not an app)
   // The git sha the RUNNING extension was built from (_meta.running_build_sha, baked in at build
   // time by vite). Compared against the engine repo HEAD to detect a stale install.
@@ -47,7 +51,7 @@
     tgLabel = ''; tgSecret = ''; await loadTrustGroups();
   }
   async function dropTrustGroup(label) { await removeTrustSecret(label); await loadTrustGroups(); }
-  onMount(() => { loadTrustGroups(); const t = setInterval(loadTrustGroups, 15000); return () => clearInterval(t); });
+  $effect(() => { if (atab !== 'trust') return; loadTrustGroups(); const t = setInterval(loadTrustGroups, 15000); return () => clearInterval(t); });
 
   // PENDING UPDATES FROM UNTRUSTED SOURCES (#185 plan section 13, consent model). An untrusted peer's update is
   // downloaded only (refs/remotes/untrusted-*); nothing changes until the user decides here, on the effective delta.
@@ -69,7 +73,16 @@
   async function keepUpdate(u) { try { await updSend({ type: 'scraper:update-keep', slug: u.slug, sha: u.head }); } catch (e) { updMsg = e.message; } await loadUpdates(); }
   async function purgeUpdate(u) { try { await updSend({ type: 'scraper:update-purge', slug: u.slug, ref: u.ref }); } catch (e) { updMsg = e.message; } await loadUpdates(); }
   const RELATION = { continuation: 'continues what you have', older: 'OLDER than what you have (a rollback)', diverged: 'a different line of changes (diverged)', unrelated: 'UNRELATED history: not a continuation of what you have' };
-  onMount(() => { loadUpdates(); const t = setInterval(loadUpdates, 60000); return () => clearInterval(t); });
+  // The cards (tree diffs) are built only on the Updates tab; elsewhere only the count, for the tab's badge.
+  let updLoading = $state(false);
+  let updCount = $state(0);
+  async function loadUpdCount() { try { updCount = ((await updSend({ type: 'scraper:update-candidates' }))?.candidates || []).length; } catch {} }
+  $effect(() => {
+    if (atab !== 'updates') return;
+    updLoading = true; loadUpdates().finally(() => { updLoading = false; });
+    const t = setInterval(loadUpdates, 120000); return () => clearInterval(t);
+  });
+  onMount(() => { loadUpdCount(); });
   let error = $state('');
   let loading = $state(true);
   let busy = $state('');               // slug currently acting on
@@ -121,6 +134,8 @@
   // (scraper:gallery). Category filter and the open card are URL keys (gcat, gapp), so a refresh returns to them.
   let gallery = $state([]);
   let gCat = $state(getHashParam('gcat') || '');
+  let galleryLoading = $state(false);
+  $effect(() => { if (atab === 'gallery') { galleryLoading = true; loadGallery().finally(() => { galleryLoading = false; }); } });
   async function loadGallery() {
     try { const r = await chrome.runtime.sendMessage({ type: 'scraper:gallery' }); if (Array.isArray(r?.apps)) gallery = r.apps; } catch { /* keep the last */ }
   }
@@ -220,8 +235,7 @@
       const allRepos = (await query(`
         SELECT s.id, s.name, s.description, s.scraper_id, s.table_prefix,
                s.installed_sha, s.enabled, s.source_kind, s.source_ref,
-               (SELECT COUNT(*) FROM scraper_git_object o WHERE o.scraper_id = s.scraper_id) AS objects,
-               (SELECT COUNT(*) FROM scraper_git_ref r WHERE r.scraper_id = s.scraper_id) AS refs
+               (s.installed_sha IS NOT NULL) AS has_code
         FROM scraper s ORDER BY s.id
       `)).rows;
       // 'engine' is the RUNTIME's own repo (autoupdate/genealogy), NOT an installable app —
@@ -253,7 +267,7 @@
 
   onMount(() => {
     mermaid.initialize({ startOnLoad: false, theme: 'default', securityLevel: 'loose', gitGraph: { showCommitLabel: true } });
-    refresh().then(() => { if (zbOpen) zbLoad(); loadGallery(); loadAccess(); });   // panel restored from the URL (zipb=1) needs the app list first
+    refresh().then(() => { if (zbOpen) zbLoad(); loadAccess(); });   // panel restored from the URL (zipb=1) needs the app list first
   });
 
   const short = (sha) => (sha ? String(sha).slice(0, 10) : '—');
@@ -268,6 +282,7 @@
   // the apps approved here; an app asks in its manifest ("access": {"reads": [...]}) and waits for the user's decision.
   let access = $state({ rows: [], private: [] });
   let accessMsg = $state('');
+  const accessPending = $derived(access.rows.filter((r) => r.status === 'pending').length);
   async function loadAccess() {
     try {
       const r = await chrome.runtime.sendMessage({ type: 'scraper:access-list' });
@@ -644,8 +659,17 @@
   {#if error}<div class="err">Error: {error}</div>{/if}
   {#if loading}<p class="hint">Loading…</p>{/if}
 
+  <!-- SUB-TABS (the maintainer 12-20: the page loaded forever and Data access was lost below the fold). Each tab
+       loads only what it shows; the tab is in the URL (atab). -->
+  <nav class="atabs">
+    {#each ATABS as [k, label]}
+      <button class:on={atab === k} onclick={() => setTab(k)}>{label}{#if k === 'access' && accessPending}<span class="badge">{accessPending}</span>{/if}{#if k === 'updates' && updCount}<span class="badge">{updCount}</span>{/if}</button>
+    {/each}
+  </nav>
+
+  {#if atab === 'gallery'}
   <!-- 0. GALLERY (#37/10) -->
-  {#if gallery.length}
+  {#if !gallery.length}<p class="hint">{galleryLoading ? 'Loading the apps…' : 'No apps.'}</p>{:else}
   <section class="gallery">
     <h3>Apps <span class="sub">{gallery.filter((g) => g.enabled).length} enabled of {gallery.filter((g) => !g.offered).length} on this install{#if gallery.some((g) => g.offered)}, {gallery.filter((g) => g.offered).length} more offered by peers{/if}</span></h3>
     <div class="g-cats">
@@ -691,6 +715,9 @@
   </section>
   {/if}
 
+  {/if}
+
+  {#if atab === 'installed'}
   <!-- 1. LOCAL -->
   <section>
     <h3>Local</h3>
@@ -698,18 +725,18 @@
       <p class="hint">No scrapers installed.</p>
     {:else}
       <table>
-        <thead><tr><th></th><th>App</th><th>Repo / prefix</th><th class="num">Objects</th><th>HEAD</th><th>Source</th><th></th></tr></thead>
+        <thead><tr><th></th><th>App</th><th>Repo / prefix</th><th class="num">Code</th><th>HEAD</th><th>Source</th><th></th></tr></thead>
         <tbody>
           {#each apps as a (a.id)}
             <tr>
               <td><span class="dot" class:on={!!a.enabled} title={a.enabled ? 'enabled' : 'disabled'}></span></td>
               <td><div class="name">{a.name || a.id}</div><div class="slug">{a.id}</div></td>
               <td><code>{a.scraper_id}</code><div class="slug">{a.table_prefix}</div></td>
-              <td class="num">{(a.objects ?? 0).toLocaleString()}</td>
+              <td class="num">{a.has_code ? 'yes' : '—'}</td>
               <td><code title={a.installed_sha || ''}>{short(a.installed_sha)}</code></td>
               <td class="src">{a.source_kind || '—'}</td>
               <td>
-                {#if a.objects > 0}
+                {#if a.has_code}
                   <button disabled={busy === a.id} onclick={() => doEnable(a.id, !a.enabled)}>
                     {a.enabled ? 'Disable' : 'Enable'}
                   </button>
@@ -724,8 +751,11 @@
     {/if}
   </section>
 
+  {/if}
+
+  {#if atab === 'access'}
   <!-- DATA ACCESS BETWEEN APPS (#1158/1) -->
-  {#if access.rows.length || access.private.length}
+  {#if !access.rows.length && !access.private.length}<p class="hint">No app asks to read another app's data.</p>{:else}
   <section>
     <h3>Data access <span class="sub">private apps' data stays in this browser and is readable only by the apps you approve here</span></h3>
     {#if access.private.length}<p class="hint">Private apps: {access.private.join(', ')}. Their tables and logins are never shared over P2P.</p>{/if}
@@ -752,8 +782,11 @@
   </section>
   {/if}
 
+  {/if}
+
+  {#if atab === 'updates'}
   <!-- PENDING UPDATES (consent model, #185 plan 13) -->
-  {#if updates.length}
+  {#if updLoading && !updates.length}<p class="hint">Reading the waiting updates…</p>{:else if !updates.length}<p class="hint">No update is waiting for your decision.</p>{:else}
   <section>
     <h3>Updates waiting for your decision <span class="sub">from sources you don't trust; downloaded only, nothing changed yet</span></h3>
     {#if updMsg}<p class="hint">{updMsg}</p>{/if}
@@ -790,6 +823,9 @@
   </section>
   {/if}
 
+  {/if}
+
+  {#if atab === 'peers'}
   <!-- 2. REMOTE -->
   <section>
     <h3>Remote <span class="sub">advertised by peers (persists offline)</span></h3>
@@ -797,7 +833,7 @@
       <p class="hint">No peer apps seen yet. (Connect in the Network tab; peers' apps appear here.)</p>
     {:else}
       <table>
-        <thead><tr><th>Peer</th><th>App</th><th>Repo</th><th>HEAD</th><th class="num">Objects</th><th>Auto-pull</th><th></th></tr></thead>
+        <thead><tr><th>Peer</th><th>App</th><th>Repo</th><th>HEAD</th><th class="num">Code</th><th>Auto-pull</th><th></th></tr></thead>
         <tbody>
           {#each peerScrapers as ps, i (ps.peer_id + ps.slug)}
             <tr>
@@ -825,6 +861,9 @@
     {/if}
   </section>
 
+  {/if}
+
+  {#if atab === 'trust'}
   <!-- TRUST GROUPS -->
   <section>
     <h3>Trust groups <span class="sub">anyone holding the same secret is trusted peer-wide (app code + data), whatever identity it shows</span></h3>
@@ -878,6 +917,9 @@
     </section>
   {/if}
 
+  {/if}
+
+  {#if atab === 'peers'}
   <!-- 3. RELATIONS -->
   {#if analysis}
     <section>
@@ -941,6 +983,7 @@
       {/if}
     </section>
   {/if}
+  {/if}
 
   <p class="hint footnote">
     Each app is a git repo in the extension DB. <b>Clone</b> keeps the origin repo identity
@@ -981,6 +1024,10 @@
   .engine-rev code { font-size: 12px; }
   .er-new { color: #b3261e; font-weight: 600; margin-left: 4px; }
   .er-ok { color: #188038; margin-left: 4px; }
+  .atabs { display: flex; gap: 4px; border-bottom: 1px solid #ccc; margin: 8px 0 12px; flex-wrap: wrap; }
+  .atabs button { border: 1px solid #ccc; border-bottom: none; background: #f4f4f4; padding: 6px 14px; cursor: pointer; border-radius: 4px 4px 0 0; }
+  .atabs button.on { background: #fff; font-weight: 600; }
+  .atabs .badge { margin-inline-start: 6px; background: #d33; color: #fff; border-radius: 8px; padding: 0 6px; font-size: 11px; }
   /* #37/10 app gallery */
   .g-cats { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 10px; }
   .g-cats button { border: 1px solid #dadce0; background: #fff; border-radius: 14px; padding: 3px 10px; font-size: 12px; cursor: pointer; }
