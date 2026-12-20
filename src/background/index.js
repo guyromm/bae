@@ -1677,7 +1677,7 @@ async function recoverDeadWorkerTabs() {
       appHasLiveWorker[a.slug] = false;
       staleApps.add(a.slug);
       try {
-        const onHost = (await chrome.tabs.query({})).filter(t => onAppHost(a, hostOf(t.url || '')));
+        const onHost = (await chrome.tabs.query({})).filter(t => onAppHost(a, hostOf(t.url || '')) && !isUserTabOfPrivateApp(t));
         for (const t of onHost) if (t?.id != null && !candidates.has(t.id)) candidates.set(t.id, null);
         console.warn(`[background] ${a.slug} collector silent ${Math.round(lastMs / 60000)}min — re-homing worker tab`);
       } catch {}
@@ -2926,6 +2926,34 @@ async function handleNavCold(msg, sender, sendResponse) {
   }
 }
 
+// THE USER'S OWN TABS ON A PERSONAL-ACCOUNT APP'S SITE (#1158, 12-20). An app whose site the user browses logged in
+// (a bank, a card issuer: manifest collection.userTabs = true) shares its hosts with the user's own tabs. The worker
+// reconcile closed every unassigned tab on an app's hosts as "surplus" and could adopt a lone unmarked one as the worker
+// (navigating it away): it closed the user's three logged-in tabs minutes after the apps were enabled. For such an app a
+// tab is the engine's only when it carries the app's worker marker or is a tracked worker tab; any other tab on its
+// hosts is the user's and is never closed, adopted or re-homed.
+function isUserTabOfPrivateApp(tab) {
+  try {
+    const url = String(tab?.url || tab?.pendingUrl || '');
+    const host = new URL(url).hostname;
+    for (const rt of _scraperRuntimes) {
+      const m = rt.manifest;
+      if (!m?.collection?.userTabs) continue;
+      const pats = m.collector?.matches || m.match?.hosts || [];
+      const onHost = pats.some((p) => {
+        const mh = String(p).replace(/^\*:\/\//, '').replace(/\/.*$/, '').replace(/^\*\./, '');
+        return mh && mh !== '*' && (host === mh || host.endsWith('.' + mh));
+      });
+      if (!onHost) continue;
+      const marker = m.collection?.workerHash;
+      if (marker && url.includes(marker)) return false;
+      if ([...workerTabIds.values()].includes(tab.id)) return false;
+      return true;
+    }
+  } catch {}
+  return false;
+}
+
 // Launch worker tabs with dedup — reuse existing yad2 tabs for each worker
 async function handleLaunchWorkerTabs(msg, sendResponse) {
   try {
@@ -2946,7 +2974,8 @@ async function handleLaunchWorkerTabs(msg, sendResponse) {
       for (const w of workers) { try { origins.add(new URL(w.url).origin + '/*'); } catch {} }
       pats = [...origins];
     }
-    const existingTabs = pats.length ? await chrome.tabs.query({ url: pats }) : [];
+    // The user's own tabs on a personal-account app's site are not worker candidates at all (isUserTabOfPrivateApp).
+    const existingTabs = (pats.length ? await chrome.tabs.query({ url: pats }) : []).filter((t) => !isUserTabOfPrivateApp(t));
     // TABS STILL LOADING COUNT TOO (2026-10-19). query({url}) matches the COMMITTED url; a worker tab
     // created seconds ago has url ''/about:blank and its target only in pendingUrl, so a launch right
     // after another one saw no workers and opened a second full set (every slot doubled at boot on both
