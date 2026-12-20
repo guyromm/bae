@@ -43,6 +43,12 @@
       msg = `${r.key} cleared`; await load();
     } catch (e) { msg = e.message; }
   }
+  // The edit control takes focus as it opens; Enter saves (Ctrl/Cmd+Enter in the JSON box), Escape cancels.
+  function focusOnOpen(el) { el.focus(); if (el.select && el.type !== 'password') el.select(); }
+  function editKeys(e, r) {
+    if (e.key === 'Escape') { e.preventDefault(); editing = null; }
+    else if (e.key === 'Enter' && (e.currentTarget.tagName !== 'TEXTAREA' || e.ctrlKey || e.metaKey)) { e.preventDefault(); save(r); }
+  }
 </script>
 
 <div class="wrap">
@@ -63,29 +69,29 @@
           <td class="key">{r.key}</td>
           <td class="val">
             {#if editing === r.key}
+              <div class="edit">
               {#if r.declared?.type === 'bool'}
-                <select bind:value={draft}><option value="1">on (1)</option><option value="0">off (0)</option></select>
+                <select bind:value={draft} use:focusOnOpen onkeydown={(e) => editKeys(e, r)}><option value="1">on (1)</option><option value="0">off (0)</option></select>
               {:else if r.declared?.type === 'enum'}
-                <select bind:value={draft}>{#each r.declared.values || [] as v}<option value={String(v)}>{v}</option>{/each}</select>
+                <select bind:value={draft} use:focusOnOpen onkeydown={(e) => editKeys(e, r)}>{#each r.declared.values || [] as v}<option value={String(v)}>{v}</option>{/each}</select>
               {:else if r.declared?.type === 'json'}
-                <textarea rows="4" bind:value={draft}></textarea>
+                <textarea rows="4" bind:value={draft} use:focusOnOpen onkeydown={(e) => editKeys(e, r)} title="Ctrl+Enter saves, Esc cancels"></textarea>
               {:else}
-                <input type={r.declared?.secret ? 'password' : 'text'} bind:value={draft} autocomplete="off" />
+                <input type={r.declared?.secret ? 'password' : 'text'} bind:value={draft} autocomplete={r.declared?.secret ? 'new-password' : 'off'}
+                       use:focusOnOpen onkeydown={(e) => editKeys(e, r)} title="Enter saves, Esc cancels" />
               {/if}
+                <button onclick={() => save(r)}>Save</button><button onclick={() => (editing = null)}>Cancel</button>
+              </div>
             {:else if r.hidden}
               <span class="hidden">{r.isSet ? `‹hidden: ${r.hidden}›` : 'not set'}</span>
             {:else if !r.isSet}<span class="hint">not set</span>
             {:else}<code>{r.value}</code>{#if r.truncated}<span class="hint"> … ({r.length.toLocaleString()} chars)</span>{/if}{/if}
+            {#if editing !== r.key && r.editable}<button class="inline" onclick={() => startEdit(r)}>{r.declared?.secret ? (r.isSet ? 'Replace' : 'Set') : 'Edit'}</button>{/if}
           </td>
           <td>{r.declared?.type || ''}{#if r.declared?.secret} <span class="badge">secret</span>{/if}{#if r.declared?.kind === 'state'} <span class="badge">runtime</span>{/if}</td>
           <td class="about">{r.declared?.description || (r.declared ? '' : 'undeclared: read-only')}</td>
           <td class="act">
-            {#if editing === r.key}
-              <button onclick={() => save(r)}>Save</button> <button onclick={() => (editing = null)}>Cancel</button>
-            {:else}
-              {#if r.editable}<button onclick={() => startEdit(r)}>{r.declared?.secret ? (r.isSet ? 'Replace' : 'Set') : 'Edit'}</button>{/if}
-              {#if r.clearable && r.isSet}<button onclick={() => clearKey(r)}>Clear</button>{/if}
-            {/if}
+            {#if editing !== r.key && r.clearable && r.isSet}<button onclick={() => clearKey(r)}>Clear</button>{/if}
           </td>
         </tr>
       {/each}
@@ -107,6 +113,10 @@
   td.val { max-width: 480px; word-break: break-all; }
   td.about { color: #555; max-width: 380px; }
   td.act { white-space: nowrap; }
+  .edit { display: flex; gap: 4px; align-items: flex-start; }
+  .edit input { flex: 1; min-width: 160px; }
+  button.inline { margin-left: 6px; }
+  .edit button, button.inline { background: #fff; border: 1px solid #ccc; border-radius: 4px; padding: 3px 10px; cursor: pointer; font-size: 12px; }
   .hidden { color: #8a6d00; }
   .badge { background: #eee; border-radius: 3px; padding: 0 4px; font-size: 11px; color: #555; }
   .hint { color: #888; }
