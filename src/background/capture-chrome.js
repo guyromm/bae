@@ -8,6 +8,7 @@ import { extractOpName } from '../shared/op-name.js';
 import { contentKey } from '../shared/content-key.js';
 import { appForUrlWith } from '../shared/app-attribution.js';
 import { extractJsonScriptBlocks, normalizeMarkers } from '../shared/html-json-blocks.js';
+import { compileCaptureScopes, captureScopeFor } from '../shared/capture-scope.js';
 
 // Capture filter is driven by the installed scrapers' manifests (#29) via
 // getCaptureConfigs() — one normalized config per enabled scraper: { hostPattern,
@@ -51,6 +52,8 @@ function captureCfg() {
         .filter(Boolean),
       maxBodyBytes: Math.max(...cfgs.map(c => c.maxBodyBytes || 0), 100 * 1024 * 1024),
       // APP-DECLARED CONTENT KEYS (2026-11-13, #269/1): op → { items, fields }. See shared/content-key.js.
+      // PRIVATE CAPTURE SCOPE (src/shared/capture-scope.js): apps that capture only listed URLs and/or no headers.
+      scopes: compileCaptureScopes(cfgs),
       contentKeys: new Map(cfgs.flatMap(c => c.contentKeys || []).flatMap(k => k.ops.map(op => [op, k]))),
       byApp,
     };
@@ -312,11 +315,15 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     const { requestId, request } = params;
     // Only track yad2 domain requests — skip third-party (ads, trackers, CDNs)
     if (!TARGET_PATTERN.test(request.url)) return;
+    // An app that captures only listed URLs (match.only): anything else on its hosts is never tracked.
+    const scope = captureScopeFor(captureCfg().scopes, request.url);
+    if (scope.skip) return;
     const key = tabId + ':' + requestId;
     pendingRequests.set(key, {
       url: request.url,
       method: request.method,
-      req_h: request.headers,
+      req_h: scope.noHeaders ? null : request.headers,
+      no_headers: scope.noHeaders,
       // Request POST body (e.g. Facebook GraphQL carries fb_api_req_friendly_name +
       // variables here — no other way to identify/parse the query). Generic: any app
       // that needs the request payload reads r.req_body. Absent for GETs.
@@ -351,7 +358,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
       return;
     }
 
-    req.resp_h = response.headers;
+    req.resp_h = req.no_headers ? null : response.headers;
     req.s = response.status;
     pendingResponses.set(key, { response });
 
