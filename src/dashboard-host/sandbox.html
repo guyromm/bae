@@ -56,6 +56,9 @@
       openUrl(url) { parentWin.postMessage({ __appdash: true, kind: 'open-url', url: String(url || '') }, '*'); },
       // Open one of this app's own screens (an appState) in a NEW tab, e.g. on ctrl/cmd/middle-click of an
       // in-app link. The host builds the URL (same dashboard, this app), since this iframe can't open one.
+      // Save a file the app made (an export) to the user's Downloads. This iframe has no allow-downloads, so the host
+      // saves it: text only (string), with a plain file name; the host caps the size.
+      download(name, text, mime) { parentWin.postMessage({ __appdash: true, kind: 'download', name: String(name || 'export.txt'), text: String(text ?? ''), mime: String(mime || 'text/plain') }, '*'); },
       openAppState(state) { parentWin.postMessage({ __appdash: true, kind: 'open-appstate', state: { ...(state || {}) } }, '*'); },
       appState: {
         get() { return { ...appState }; },

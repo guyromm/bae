@@ -335,6 +335,19 @@
           const u = new URL(String(d.url || ''));
           if (u.protocol === 'http:' || u.protocol === 'https:') chrome.tabs.create({ url: u.href });
         } catch { /* malformed url — ignore rather than open anything */ }
+      } else if (d.kind === 'download') {
+        // SAVE AN APP'S EXPORT (#1158/1). The sandbox has no allow-downloads (it runs peer-distributed code), so the
+        // host saves the file. Untrusted input: text only, at most 50 MB, a plain file name, a text/* or JSON type.
+        try {
+          const text = String(d.text ?? '');
+          if (text.length > 50 * 1024 * 1024) throw new Error('export too large');
+          const name = String(d.name || 'export.txt').replace(/[^\w.\- ]+/g, '_').slice(0, 120) || 'export.txt';
+          const mime = /^(text\/[\w.+-]+|application\/json)$/.test(String(d.mime)) ? String(d.mime) : 'text/plain';
+          const url = URL.createObjectURL(new Blob([text], { type: mime + ';charset=utf-8' }));
+          const a = document.createElement('a');
+          a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 60000);
+        } catch (err) { console.warn('[shell] app download refused:', err?.message); }
       } else if (d.kind === 'open-appstate') {
         // OPEN ONE OF THE APP'S OWN SCREENS IN A NEW TAB (ctrl/cmd/middle-click on an in-app link, 2026-10-20).
         // A link inside the sandboxed iframe can't do it: the new tab would inherit the sandbox (and lose the
