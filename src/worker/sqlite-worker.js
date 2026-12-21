@@ -1350,6 +1350,10 @@ self.onmessage = async (e) => {
         } else {
           await db.query(`INSERT INTO _meta (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, [key, chk.value]);
         }
+        // A setting the user just changed (a login added) must not wait out the app's worker sleep (a once-a-day round
+        // asleep until tomorrow): end the sleep, and the service worker's next ensure pass (<= 2 min) opens its tab.
+        const wh = rts.find((rt) => rt.slug === owner?.slug)?.manifest?.collection?.workerHash;
+        if (wh) await db.query(`DELETE FROM _meta WHERE key = $1`, ['worker_sleep_until:' + wh]);
         logEvent({ source: 'config', event: 'config.meta_set', msg: `${key} set by ${who}: ${shown(old)} -> ${shown(chk.value)}`, fields: { key, who } });
         result = { ok: true, key };
         break;
