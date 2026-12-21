@@ -791,7 +791,6 @@
   // Per-peer cost over the last hour (#1102 item 6). Engine scope only: peers are shared by every app.
   let peerCost = $state({ now: Date.now(), rows: [] });
   async function loadPeerCost() { if (scope && scope !== 'engine') return; try { peerCost = await p2p.fetchPeerCost(); } catch { /* P2P off */ } }
-  const fmtBytes = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n >= 1e3 ? `${Math.round(n / 1e3)} kB` : `${n} B`);
 
   // Load seeds when Network tab is shown, auto-refresh every 30s
   const SEEDS_REFRESH_MS = 30_000;
