@@ -15,7 +15,7 @@
 // Not covered (quick_check covers them): index entries that point at no row, freelist and page-ownership bookkeeping.
 //
 // Progress is kept in .db-quick-check/chunk-state.json, so a run that stops (time budget, Chrome restart) resumes at
-// the next range on the next run. A finished table starts over on the following run.
+// the next range on the next run. Unfinished tables go first; a finished table starts over after the others finish.
 //
 // Usage: node tools/db-chunk-check.mjs [--tables t1,t2] [--max-minutes 120] [--rows 20000] [--pause-ms 500]
 //   default tables: .db-quick-check/deferred.txt (the tables quick_check could not finish inside its cap)
@@ -60,6 +60,11 @@ const t0 = Date.now();
 let corruptFound = false;
 const log = (s) => console.log(`${new Date().toISOString().slice(0, 19)}Z ${s}`);
 
+// A table whose pass is unfinished goes first, then the one finished longest ago: re-reading a finished table before
+// the unfinished one would spend each night's budget on tables already checked and never finish the last one.
+const rank = (t) => { const s = state[t]; return !s ? 1 : !s.done ? 0 : 2; };
+const fin = (t) => Date.parse(state[t]?.finished || 0) || 0;
+tables = tables.map((t, i) => ({ t, i })).sort((a, b) => rank(a.t) - rank(b.t) || fin(a.t) - fin(b.t) || a.i - b.i).map((x) => x.t);
 for (const t of tables) {
   if (Date.now() - t0 > MAX_MS) break;
   const cols = q(`SELECT name FROM pragma_table_info('${t}')`).map((r) => r.name);
