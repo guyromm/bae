@@ -117,6 +117,11 @@ export function checkValue(decl, raw) {
     case 'int': if (!/^-?\d+$/.test(s.trim())) return { ok: false, error: 'int expected' }; return { ok: true, value: String(parseInt(s, 10)) };
     case 'number': if (!Number.isFinite(Number(s))) return { ok: false, error: 'number expected' }; return { ok: true, value: String(Number(s)) };
     case 'json': try { return { ok: true, value: JSON.stringify(JSON.parse(s)) }; } catch (e) { return { ok: false, error: 'JSON: ' + e.message }; }
+    case 'login': {   // a site login: {"user": "...", "pass": "..."}, both required (the Config page has two fields)
+      let o; try { o = JSON.parse(s); } catch { return { ok: false, error: 'login: user and password' }; }
+      if (!o || typeof o.user !== 'string' || typeof o.pass !== 'string' || !o.user.trim() || !o.pass) return { ok: false, error: 'login: user and password are both required' };
+      return { ok: true, value: JSON.stringify({ user: o.user.trim(), pass: o.pass }) };
+    }
     case 'enum': if (!(decl.values || []).map(String).includes(s)) return { ok: false, error: `one of ${(decl.values || []).join(', ')}` }; return { ok: true, value: s };
     default: return { ok: true, value: s };
   }

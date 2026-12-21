@@ -11,6 +11,7 @@
 // Enforcement is sqlite3_set_authorizer (sqlite-db.js): each statement is prepared on behalf of a principal (null =
 // the engine, else an app slug), and appGuardCheck() below decides per table touched. The state here is a cache of
 // app_private + app_access, reloaded by loadAppGuard() after any change.
+import { findDecl } from '../worker/meta-keys.js';
 
 const _state = { privateByPrefix: [], grants: new Set(), apps: [] };   // apps: [{ slug, prefix }] (all installed)
 
@@ -109,6 +110,13 @@ export async function syncAppGuard(db, slug, manifest) {
 
 // The manifest's secret settings that live in app_secret: config.keys entries with secret: true that are not runtime
 // state (an app's own captured session tokens stay in _meta, where its code keeps them).
+// Is `key` one of the app's secret settings? Exact keys, or a declared pattern (e.g. "mizrahi_login:*": one login per
+// account, as many as the user adds).
+export function isSecretSetting(raw, key) {
+  const keys = Array.isArray(raw?.config?.keys) ? raw.config.keys : [];
+  const d = findDecl(String(key || ''), keys);
+  return !!d && keys.includes(d) && d.secret === true && d.kind !== 'state';
+}
 export function secretSettingKeys(raw) {
   const keys = Array.isArray(raw?.config?.keys) ? raw.config.keys : [];
   return keys.filter((d) => d && d.secret === true && d.kind !== 'state' && typeof d.key === 'string').map((d) => d.key);
