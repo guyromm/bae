@@ -27,7 +27,7 @@ import { generateMasterSecret, encryptJson, decryptJson, generateReaderKeyPair, 
 //   - The in-memory log ring + DB-persisted log table.
 
 import { openSqliteDb, exportDb, importDb, DB_PATH, reduceUnusedCapacity, releaseSqlitePool, setAuthPolicy } from '../db/sqlite-db.js';
-import { appGuardCheck, appMayTouch, loadAppGuard, isPrivateApp, secretSettingKeys } from '../db/app-guard.js';
+import { appGuardCheck, appMayTouch, loadAppGuard, isPrivateApp, secretSettingKeys, isSecretSetting } from '../db/app-guard.js';
 setAuthPolicy(appGuardCheck);
 import { SCHEMA_VERSION, runMigrations, engineMigrationStatus, engineMigrationConsent, engineMigrateDown } from '../db/migrations.js';
 import { appMigrationStatusFor, appMigrationConsent, appMigrateDownFor } from '../db/scraper-git.js';
@@ -1301,10 +1301,10 @@ self.onmessage = async (e) => {
           const r = await db.query(`SELECT key, substr(value, 1, 20000) AS value, length(value) AS len FROM _meta ORDER BY key`);
           // An app's secret settings live in app_secret (app-guard.js); listed here like the rest, value hidden.
           if (app) {
-            const sk = new Set(secretSettingKeys({ config: { keys: app.decls } }));
-            r.rows = r.rows.filter((x) => !sk.has(x.key));
+            const isSk = (k) => isSecretSetting({ config: { keys: app.decls } }, k);
+            r.rows = r.rows.filter((x) => !isSk(x.key));
             const sr = await db.query(`SELECT key, value, length(value) AS len FROM app_secret WHERE app = $1`, [app.slug]);
-            r.rows.push(...sr.rows.filter((x) => sk.has(x.key)));
+            r.rows.push(...sr.rows.filter((x) => isSk(x.key)));
             r.rows.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
           }
           const rows = [];
@@ -1315,7 +1315,10 @@ self.onmessage = async (e) => {
             d.length = Number(x.len) || 0;
             rows.push(d);
           }
-          result = { scope, rows };
+          // Settings the user adds one by one (a declared pattern with addable: true, e.g. one login per account).
+          const addable = app ? app.decls.filter((d) => d.pattern && d.addable && d.kind !== 'state')
+            .map((d) => ({ pattern: d.pattern, type: d.type || 'string', secret: !!d.secret, description: d.description || '', label: d.label || '' })) : [];
+          result = { scope, rows, addable };
           break;
         }
         const key = String(payload?.key || '');
@@ -1323,7 +1326,7 @@ self.onmessage = async (e) => {
         const decl = findDecl(key, owner?.decls || []);
         const who = String(payload?.who || 'unknown').slice(0, 60);
         // A secret setting of an app is stored in app_secret, not _meta (app-guard.js).
-        const inSecrets = !!owner && secretSettingKeys({ config: { keys: owner.decls } }).includes(key);
+        const inSecrets = !!owner && isSecretSetting({ config: { keys: owner.decls } }, key);
         const old = inSecrets
           ? (await db.query(`SELECT value FROM app_secret WHERE app = $1 AND key = $2`, [owner.slug, key])).rows[0]?.value ?? null
           : (await db.query(`SELECT value FROM _meta WHERE key = $1`, [key])).rows[0]?.value ?? null;
@@ -1337,6 +1340,7 @@ self.onmessage = async (e) => {
           break;
         }
         if (!decl) throw new Error(`${key} is not declared: undeclared keys are read-only`);
+        if (decl.pattern && !/^[A-Za-z0-9_:.-]{1,80}$/.test(key)) throw new Error(`${key}: letters, digits and _ : . - only`);
         if (decl.kind === 'state') throw new Error(`${key} is runtime state: editing it by hand skips or repeats work`);
         const chk = checkValue(decl, payload?.value);
         if (!chk.ok) throw new Error(`${key}: ${chk.error}`);
@@ -1357,8 +1361,17 @@ self.onmessage = async (e) => {
         const key = String(payload?.key || '');
         if (!appCaller) throw new Error('scraper:secret-get: for app collectors only');
         const raw = (await enabledScraperRuntimes(db)).find((rt) => rt.slug === appCaller)?.manifest?.raw;
-        if (!raw || !secretSettingKeys(raw).includes(key)) throw new Error(`${key}: not a secret setting of ${appCaller}`);
+        if (!raw || !isSecretSetting(raw, key)) throw new Error(`${key}: not a secret setting of ${appCaller}`);
         result = { value: (await db.query(`SELECT value FROM app_secret WHERE app = $1 AND key = $2`, [appCaller, key])).rows[0]?.value ?? null };
+        break;
+      }
+      // The names (never the values) of the asking app's stored secret settings, e.g. every "mizrahi_login:*" the user
+      // added, so its collector can go through them.
+      case 'scraper:secret-list': {
+        if (!appCaller) throw new Error('scraper:secret-list: for app collectors only');
+        const raw = (await enabledScraperRuntimes(db)).find((rt) => rt.slug === appCaller)?.manifest?.raw;
+        const keys = (await db.query(`SELECT key FROM app_secret WHERE app = $1 AND value IS NOT NULL AND value <> '' ORDER BY key`, [appCaller])).rows.map((x) => x.key);
+        result = { keys: raw ? keys.filter((k) => isSecretSetting(raw, k)) : [] };
         break;
       }
 
