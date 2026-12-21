@@ -749,7 +749,7 @@
             {#if g.developers?.length}
               <div class="g-devs">by {#each g.developers as d, i (d.id)}{i ? ', ' : ''}{#if d.verified}<a href={'https://github.com/' + d.github} target="_blank" rel="noopener" title="Verified: {d.signed} of {d.commits} commit(s) signed with a key the GitHub account {d.github} publishes">{d.label} ✓</a>{:else}<b class="unv" title="UNVERIFIED: {d.id.startsWith('key:') ? 'signed with a key no known GitHub account publishes' : d.bad ? 'a signature that does not verify' : 'unsigned commits'}. {d.commits} commit(s) · {d.emails.join(', ')}">{d.label}</b>{/if}{#if !d.trusted}<span class="untr" title="Not trusted for this app: its P2P updates wait for you"> (not trusted)</span>{/if}{/each}</div>
             {/if}
-            {#if g.sharing}<div class="g-p2p" title="Over P2P the app's code is offered to other installs; the tables named here are exchanged with your trusted peers only. Raw captured traffic is never shared.">{g.sharing.private ? 'P2P: code only. Private: none of its data leaves this browser' : g.sharing.usesP2p ? `P2P: code, and ${g.sharing.shared.length} table(s) with trusted peers: ${g.sharing.shared.join(', ')}` : 'P2P: code only, no data'}</div>{/if}
+            {#if g.sharing}<div class="g-p2p" title="Over P2P the app's code is offered to other installs; the tables named here are exchanged with your trusted peers only. Raw captured traffic is never shared.">{g.sharing.private ? 'P2P: code only. Private: the engine never shares its data' : g.sharing.usesP2p ? `P2P: code, and ${g.sharing.shared.length} table(s) with trusted peers: ${g.sharing.shared.join(', ')}` : 'P2P: code only, no data'}</div>{/if}
             <div class="g-act">
               <span class="g-state">{#if g.peers}offered by {g.peers} peer{g.peers === 1 ? '' : 's'}{/if}</span>
               <button class="g-switch" class:on={g.enabled} role="switch" aria-checked={g.enabled} disabled={busy === g.slug}
@@ -1118,7 +1118,7 @@
         <h4>What it shares over P2P</h4>
         {#if trustAsk.sharing?.error}<p class="hint">Could not read its manifest: {trustAsk.sharing.error}</p>
         {:else if trustAsk.sharing}
-          <p><b>{trustAsk.sharing.private ? 'Private app: none of its data leaves this browser.' : trustAsk.sharing.usesP2p ? 'Uses P2P for data.' : 'Shares no data over P2P.'}</b></p>
+          <p><b>{trustAsk.sharing.private ? 'Private app: the engine never shares its data over P2P.' : trustAsk.sharing.usesP2p ? 'Uses P2P for data.' : 'Shares no data over P2P.'}</b></p>
           <p class="hint">{trustAsk.sharing.code}</p>
           <p class="hint">{trustAsk.sharing.data}</p>
           {#if trustAsk.sharing.tables.length}
