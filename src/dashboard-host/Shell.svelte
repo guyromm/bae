@@ -32,9 +32,7 @@
     { id: 'logs',     label: 'Logs' },
   ];
   const KIND_IDS = KINDS.map((k) => k.id);
-  // 'home' (#1158/1) is the screen the dashboard opens on; it has its own button at the left of the bar.
   const TOOLS = [
-    { id: 'home',      label: 'Home' },
     { id: 'apps',      label: 'Apps' },
     { id: 'db',        label: 'DB' },        // Info / SQL / HTTP-log retire (DbInfo sub-tabs)
     { id: 'assistant', label: 'Assistant' }, // local-LLM chat (the maintainer, 11-29: keep, under Tools)
@@ -158,6 +156,7 @@
   function getHash() {
     const h = hashParams();
     const tool = h.get('tool'), scope = h.get('scope');
+    if (tool === 'home') return { kind: 'tab', scope: 'engine', tab: 'overview' };   // links from the first Home build
     if (tool && TOOL_IDS.includes(tool)) return { kind: 'tool', id: tool };
     if (scope) return { kind: 'tab', scope, tab: KIND_IDS.includes(h.get('tab')) ? h.get('tab') : 'overview' };
     return null;   // resolved after apps load
@@ -506,8 +505,8 @@
   });
 
   // With no screen in the URL, open Home (the maintainer 12-21): installed apps with their numbers, or the available
-  // apps when none is installed.
-  function defaultActive() { return { kind: 'tool', id: 'home' }; }
+  // apps when none is installed. Home is the engine scope's Overview: one button, "Home", for the engine-wide screens.
+  function defaultActive() { return { kind: 'tab', scope: 'engine', tab: 'overview' }; }
 
   // App slug -> table prefix, for the app-scoped Data and P2P tabs (SnapshotsView filters by prefix). One snap:tables
   // read (manifest-derived, no table scan); retried once later in case the worker wasn't ready.
@@ -534,7 +533,7 @@
   // whose those screens are, of the engine or the chosen app"). The screen tabs always act on the chosen scope (the
   // engine when a tool is open, as pickTab does), so they sit in a box tinted like the chosen scope's tab, headed with its name.
   const kindsScope = $derived(active?.kind === 'tab' ? active.scope : 'engine');
-  const kindsScopeLabel = $derived(kindsScope === 'engine' ? 'Engine' : kindsScope);
+  const kindsScopeLabel = $derived(kindsScope === 'engine' ? 'Home (all apps)' : kindsScope);
 
   // When the active app changes, (re)load its dashboard bundle. The sandbox iframe is
   // keyed on the app id (+ a reload nonce) so switching apps OR a dev hot-reload remounts a clean iframe.
@@ -591,9 +590,8 @@
 <div class="shell">
   <header class="engine-header">
     <span class="brand" title="engine">◆</span>
-    <button class="tab" class:active={active?.kind === 'tool' && active.id === 'home'} onclick={() => pick({ kind: 'tool', id: 'home' })}>Home</button>
     <div class="scopes">
-      <button class="tab" class:active={active?.kind === 'tab' && active.scope === 'engine'} onclick={() => pickScope('engine')}>Engine</button>
+      <button class="tab" class:active={active?.kind === 'tab' && active.scope === 'engine'} onclick={() => pickScope('engine')}>Home</button>
       <span class="divider"></span>
       {#if apps.length <= APP_TABS_MAX}
         {#each apps as a (a.slug)}
@@ -632,7 +630,7 @@
     </div>
     <div class="tools" title="Engine tools">
       <span class="tools-of">engine:</span>
-      {#each TOOLS.filter((t) => t.id !== 'home') as t (t.id)}
+      {#each TOOLS as t (t.id)}
         <button class="tab tool" class:active={active?.kind === 'tool' && active.id === t.id}
           onclick={() => pick({ kind: 'tool', id: t.id })}>{t.label}{#if t.id === 'apps' && engineUpdate}<span class="updot" title="A newer version of the extension is available — open Apps for the update instructions">●</span>{/if}</button>
       {/each}
@@ -641,8 +639,7 @@
 
   <main>
     {#if active?.kind === 'tool'}
-      {#if active.id === 'home'}<HomeView onOpenApp={(slug) => pick({ kind: 'tab', scope: slug, tab: 'overview' })} onOpenApps={() => pick({ kind: 'tool', id: 'apps' })} />
-      {:else if active.id === 'apps'}<AppsView />
+      {#if active.id === 'apps'}<AppsView />
       {:else if active.id === 'db'}<DbInfo />
       {:else if active.id === 'assistant'}<LlmView />{/if}
     {:else if active?.kind === 'tab' && active.scope === 'engine'}
