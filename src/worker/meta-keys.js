@@ -39,7 +39,7 @@ export const ENGINE_META_KEYS = [
   ...['agg_wm:*', 'mat_full:*', 'mat_lastrun:*', 'mat_rowid:*', 'mat_wm:*', 'rollup_wm:*', 'scan_floor:*', 'scan_window:*',
       'snap_ingest_cursor:*', 'snap_ingest_window:*', 'snap_local_wm:*', 'snap_scan:*', 'snaptbl_count:*', 'snaptbl_ver:*',
       'rederive_cursor:*', 'p2p_range_rows:*', 'app_migration_epoch:*', 'priority_list_status:*', '*_next_round_at:*',
-      'bot_wall_streak:*']
+      'bot_wall_streak:*', 'bot_wall_probe:*']
     .map((pattern) => ({ pattern, type: 'string', kind: 'state', description: 'Runtime cursor / watermark / pace mark. Editing it by hand skips or repeats work.' })),
   ...['running_build', 'running_build_sha', 'sw_running_build', 'schema_version', 'storage_persisted', 'probe_write_test',
       'r_backup_last_id', 'rederived_tables', 'sync_push_rr_cursor', 'p2p_display_name', 'p2p_active_seeds', 'p2p_analyze_results',
