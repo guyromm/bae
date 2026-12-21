@@ -17,7 +17,8 @@ import { fingerprint as ikFingerprint, verifyObject as ikVerify } from '../share
 import { joinRoom as joinRoomRaw, selfId, getRelaySockets } from 'trystero/nostr';
 import { createBudget } from '../shared/p2p-budget.js';
 import { validateInbound } from '../shared/p2p-validate.js';
-import { createDedupe } from '../shared/p2p-dedupe.js';
+import { createDedupe, textOf } from '../shared/p2p-dedupe.js';
+import { createCost, sizeOf } from '../shared/p2p-cost.js';
 import { createBackoff, jittered } from '../shared/p2p-backoff.js';
 import WebTorrent from 'webtorrent';
 import parseTorrent from 'parse-torrent';
@@ -1109,7 +1110,17 @@ const _budget = createBudget();
 const _budgetNoted = new Map();      // identity -> last refusal log time (one line a minute per identity)
 // #1102 item 5: an identical message from the same connection inside 15 s is dropped after one hash (src/shared/p2p-dedupe.js).
 const _dedupe = createDedupe();
-setInterval(() => { try { _budget.prune(); _dedupe.pruneStats(); } catch {} }, 10 * 60_000);
+// #1102 item 6: per identity over the last hour: messages, bytes in and out, handler time (src/shared/p2p-cost.js).
+const _cost = createCost();
+setInterval(() => { try { _budget.prune(); _dedupe.pruneStats(); _cost.prune(); } catch {} }, 10 * 60_000);
+// The last hour's per-peer cost, the top 10, stored every 5 min for the alarm (tools/p2p-heal.sh reads _meta p2p_peer_cost).
+setInterval(() => {
+  try {
+    const top = p2pPeerCost().slice(0, 10);
+    if (_queryWorker) _queryWorker(`INSERT INTO _meta (key, value) VALUES ('p2p_peer_cost', $1) ON CONFLICT (key) DO UPDATE SET value = $1`,
+      [JSON.stringify({ at: new Date().toISOString(), top })]).catch?.(() => {});
+  } catch {}
+}, 5 * 60_000);
 function budgetKey(peerId, gated, payload) {
   const fp = _peerFpVerified.get(peerId);
   if (fp) return `fp:${fp}`;
@@ -1120,7 +1131,14 @@ function budgetKey(peerId, gated, payload) {
 function budgetedAction(action, room, type, gated) {
   let handler = null;
   return {
-    send: (...args) => action.send(...args),
+    send: (data, opts, ...rest) => {
+      try {
+        const to = typeof opts === 'string' ? opts : opts?.target;
+        if (typeof to === 'string') _cost.outbound(budgetKey(to, gated, null), peerDisplayName(to) || to.slice(0, 8), sizeOf(data));
+        else _cost.outbound(`broadcast:${room}`, `everyone in ${room}`, sizeOf(data));
+      } catch {}
+      return action.send(data, opts, ...rest);
+    },
     get onMessage() { return handler; },
     set onMessage(fn) {
       handler = fn;
@@ -1134,7 +1152,9 @@ function budgetedAction(action, room, type, gated) {
           if (bad) r = _budget.strike(key, room, type, `${type}: malformed (${bad})`);
         }
         // #1102 item 5: a repeat of what this connection sent seconds ago is dropped (counted, not logged: honest peers repeat too).
-        if (r.ok && _dedupe.check(key, context?.peerId || '', room, type, data).dup) return;
+        // One serialisation serves the dedupe key and the byte count (#1102 items 5 and 6).
+        const text = r.ok ? textOf(data, Infinity) : null;
+        if (r.ok && _dedupe.check(key, context?.peerId || '', room, type, data, text).dup) return;
         if (!r.ok) {
           const last = _budgetNoted.get(key) || 0;
           if (r.newlyPenalised || Date.now() - last > 60_000) {
@@ -1143,7 +1163,15 @@ function budgetedAction(action, room, type, gated) {
           }
           return;
         }
-        return fn(data, context);
+        const pid = String(context?.peerId || '');
+        const label = peerDisplayName(pid) || pid.slice(0, 8);
+        const bytes = text != null ? text.length : sizeOf(data);
+        const t0 = performance.now();
+        const done = () => { try { _cost.inbound(key, label, bytes, performance.now() - t0); } catch {} };
+        let res;
+        try { res = fn(data, context); } catch (e) { done(); throw e; }
+        if (res && typeof res.then === 'function') res.then(done, done); else done();
+        return res;
       } : null;
     },
     get onReceiveProgress() { return action.onReceiveProgress; },
@@ -1156,6 +1184,15 @@ function joinRoom(cfg, name, opts) {
   const make = room.makeAction.bind(room);
   room.makeAction = (type, ...rest) => budgetedAction(make(type, ...rest), name, type, gated);
   return room;
+}
+// Per identity over the last hour (#1102 item 6): cost (messages, bytes, handler time and its share of the hour) joined
+// with the budget's refusals and the dedupe's dropped repeats.
+function p2pPeerCost() {
+  const bud = new Map(p2pBudgetStats().map((b) => [b.identity, b]));
+  return _cost.hour().map((c) => {
+    const b = bud.get(c.identity);
+    return { ...c, refused: b?.refused || 0, dupes: b?.dupes || 0, ignoredForS: b?.ignoredForS || 0, lastReason: b?.lastReason || null };
+  });
 }
 function p2pBudgetStats() {
   try {
@@ -6424,6 +6461,10 @@ async function handleMessage(msg) {
     // ON-DEMAND SEED PROTOTYPE (board #36): regenerate a seed's frames from the DB and check them (msg.maxFrames to sample).
     case 'p2p:seed-verify-frames':
       return verifySeedFrames(msg.seedId, msg.maxFrames);
+
+    // What each peer identity cost us over the last hour (#1102 item 6), for the P2P screen. In memory, no DB query.
+    case 'p2p:peer-cost':
+      return { now: Date.now(), rows: p2pPeerCost() };
 
     case 'p2p:peers': {
       const st = getState();

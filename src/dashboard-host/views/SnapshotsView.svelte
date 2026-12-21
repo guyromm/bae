@@ -788,6 +788,10 @@
   const shownQueue = $derived((p2pState.dlQueue || []).filter((q) => inScope(q.table)));
   const shownWaits = $derived((rangeWaits.waits || []).filter((w) => !scope || scope === 'engine' || String(w.table || '').startsWith(scope)));
   async function loadRangeWaits() { try { rangeWaits = await p2p.fetchRangeWaits(); } catch { /* P2P off: keep the last */ } }
+  // Per-peer cost over the last hour (#1102 item 6). Engine scope only: peers are shared by every app.
+  let peerCost = $state({ now: Date.now(), rows: [] });
+  async function loadPeerCost() { if (scope && scope !== 'engine') return; try { peerCost = await p2p.fetchPeerCost(); } catch { /* P2P off */ } }
+  const fmtBytes = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n >= 1e3 ? `${Math.round(n / 1e3)} kB` : `${n} B`);
 
   // Load seeds when Network tab is shown, auto-refresh every 30s
   const SEEDS_REFRESH_MS = 30_000;
@@ -798,10 +802,12 @@
     if (subTab !== 'network') return;
     loadSeeds();
     loadRangeWaits();
+    loadPeerCost();
     seedsNextRefresh = Date.now() + SEEDS_REFRESH_MS;
     const refreshTimer = setInterval(() => {
       loadSeeds();
       loadRangeWaits();
+      loadPeerCost();
       seedsNextRefresh = Date.now() + SEEDS_REFRESH_MS;
     }, SEEDS_REFRESH_MS);
     const tickTimer = setInterval(() => {
@@ -1542,6 +1548,29 @@
       </div>
     {/if}
 
+    {#if (!scope || scope === 'engine') && peerCost.rows.length}
+      <div class="section">
+        <h3>Peer cost (last hour)</h3>
+        <p class="hint">Per peer identity: messages handled, bytes in and out, and how long their handlers ran (mostly database
+          work, shared with capture). Share = handler time over the hour; one peer above 20% raises an alarm. Refused = over a
+          limit or malformed; repeats = identical messages dropped.</p>
+        <table class="peer-cost">
+          <thead><tr><th>Peer</th><th class="num">Messages</th><th class="num">In</th><th class="num">Out</th><th class="num">Handler time</th><th class="num">Share</th><th class="num">Refused</th><th class="num">Repeats</th><th>Note</th></tr></thead>
+          <tbody>
+            {#each peerCost.rows as c (c.identity)}
+              <tr class:long={c.sharePct >= 20 || c.ignoredForS > 0}>
+                <td title={c.identity}>{c.label || c.identity}</td>
+                <td class="num">{c.msgs.toLocaleString()}</td><td class="num">{fmtBytes(c.bytesIn)}</td><td class="num">{fmtBytes(c.bytesOut)}</td>
+                <td class="num">{(c.ms / 1000).toFixed(1)} s</td><td class="num">{c.sharePct}%</td>
+                <td class="num">{c.refused || ''}</td><td class="num">{c.dupes || ''}</td>
+                <td>{c.ignoredForS ? `ignored for ${c.ignoredForS} s more` : ''}{c.lastReason ? `${c.ignoredForS ? '; ' : ''}last refusal: ${c.lastReason}` : ''}</td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    {/if}
+
     <!-- Seeds section -->
     <div class="section">
       <div class="seeds-header">
@@ -2135,6 +2164,10 @@
   .dl-slot-cancel { background: none; border: none; cursor: pointer; color: #c00; font-size: 13px; padding: 0 4px; line-height: 1; }
   .dl-queue-summary { font-size: 11px; color: #666; padding: 4px 0; border-top: 1px solid #eee; margin-top: 4px; }
   .range-waits { margin-top: 6px; font-size: 11px; }
+  .peer-cost { width: 100%; border-collapse: collapse; font-size: 11px; }
+  .peer-cost th, .peer-cost td { text-align: left; padding: 2px 6px; border-bottom: 1px solid #eee; }
+  .peer-cost .num { text-align: right; }
+  .peer-cost tr.long td { background: #fff4f4; }
   .range-waits summary { cursor: pointer; color: #555; }
   .range-waits table { width: 100%; border-collapse: collapse; margin-top: 4px; }
   .range-waits th, .range-waits td { padding: 2px 6px; border-bottom: 1px solid #f0f0f0; text-align: left; }
