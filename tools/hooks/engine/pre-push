@@ -7,7 +7,7 @@
 #    Emergency override (loud, never default): ALLOW_UNMIGRATED_SCHEMA=1 git push …
 # 2. PUBLIC REMOTE ONLY (#185, requirement 10): a push to the public GitHub repo also has to pass
 #    tools/public-secret-scan.mjs (export rules + gitleaks over the pushed commits). The public remote is matched by
-#    URL: git config scraperengine.publicRemote (a regex), default github.com[:/]owner/scraper-engine. There is no
+#    URL: git config scraperengine.publicRemote (a regex), default any GitHub repo named bae (or its old name, scraper-engine). There is no
 #    override for this one.
 set -u
 HOOKS="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
@@ -16,7 +16,7 @@ REFS="$(cat)"                                         # stdin is read once and f
 printf '%s\n' "$REFS" | "$HOOKS/app/pre-push" "$@" || exit $?
 
 URL="${2:-}"
-PUB="$(git config --get scraperengine.publicRemote || echo 'github\.com[:/]owner/scraper-engine(\.git)?$')"
+PUB="$(git config --get scraperengine.publicRemote || echo 'github\.com[:/][^/]+/(bae|scraper-engine)(\.git)?$')"
 [[ "$URL" =~ $PUB ]] || exit 0
 Z=0000000000000000000000000000000000000000
 rc=0
