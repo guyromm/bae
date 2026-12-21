@@ -1,4 +1,4 @@
-# How to write a scraper-engine app (HARD RULES)
+# How to write a Bae app (HARD RULES)
 
 Every app under `apps/<slug>/` is built the same way. Read this before you write the first line of a new
 app, and again before you add a new kind of data to an existing one. Companion docs:
