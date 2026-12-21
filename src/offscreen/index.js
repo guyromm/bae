@@ -963,7 +963,25 @@ async function autoLaunchWorkerTabsOnce() {
       const coolingMarkers = new Set();
       try {
         const cr = await queryWorker(`SELECT key, value FROM _meta WHERE key LIKE 'bot_wall_cooldown:%'`);
-        for (const row of (cr.rows || [])) if (Number(row.value) > Date.now()) coolingMarkers.add(String(row.key).slice('bot_wall_cooldown:'.length));
+        // AN ENDED BACK-OFF STAYS SHUT UNTIL ITS HOME PROBE SAYS SO (#162/19/2, 12-21 23:10Z: the probe found the
+        // wall still up, but three yad2 worker tabs had already been opened into it while the probe loaded).
+        // Once the back-off ends, the SW opens the site's home page first. Until a probe record dated after the end
+        // shows no wall, this launcher opens nothing for that marker. A walled probe arms the next back-off anyway.
+        // Safety valve: 10 min after the end with no probe record (SW gone, record write lost), launch as before,
+        // so a lost record can never stop a source for good.
+        const probes = new Map();
+        try {
+          const pr = await queryWorker(`SELECT key, value FROM _meta WHERE key LIKE 'bot_wall_probe:%'`);
+          for (const row of (pr.rows || [])) { try { probes.set(String(row.key).slice('bot_wall_probe:'.length), JSON.parse(row.value)); } catch {} }
+        } catch {}
+        const now = Date.now();
+        for (const row of (cr.rows || [])) {
+          const mk = String(row.key).slice('bot_wall_cooldown:'.length), until = Number(row.value) || 0;
+          if (until > now) { coolingMarkers.add(mk); continue; }
+          if (!until || now - until > 10 * 60 * 1000) continue;
+          const p = probes.get(mk), at = Date.parse(p?.at || '') || 0;
+          if (at < until || p?.walled) { coolingMarkers.add(mk); console.warn(`[offscreen] ${mk}: back-off ended, waiting for the home-page probe before reopening tabs`); }
+        }
       } catch {}
 
       // An app asleep until its next round (worker:sleep, #355/18/1: worker_sleep_until:<marker>) opens no tab until then.
