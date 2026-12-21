@@ -17,6 +17,7 @@ import { fingerprint as ikFingerprint, verifyObject as ikVerify } from '../share
 import { joinRoom as joinRoomRaw, selfId, getRelaySockets } from 'trystero/nostr';
 import { createBudget } from '../shared/p2p-budget.js';
 import { validateInbound } from '../shared/p2p-validate.js';
+import { createDedupe } from '../shared/p2p-dedupe.js';
 import { createBackoff, jittered } from '../shared/p2p-backoff.js';
 import WebTorrent from 'webtorrent';
 import parseTorrent from 'parse-torrent';
@@ -1106,7 +1107,9 @@ async function signedIdentity(displayName, scrapers) {
 // in a gated room (trust group, zip) the peer's advertised name, else the one shared 'public' identity.
 const _budget = createBudget();
 const _budgetNoted = new Map();      // identity -> last refusal log time (one line a minute per identity)
-setInterval(() => { try { _budget.prune(); } catch {} }, 10 * 60_000);
+// #1102 item 5: an identical message from the same connection inside 15 s is dropped after one hash (src/shared/p2p-dedupe.js).
+const _dedupe = createDedupe();
+setInterval(() => { try { _budget.prune(); _dedupe.pruneStats(); } catch {} }, 10 * 60_000);
 function budgetKey(peerId, gated, payload) {
   const fp = _peerFpVerified.get(peerId);
   if (fp) return `fp:${fp}`;
@@ -1130,6 +1133,8 @@ function budgetedAction(action, room, type, gated) {
           const bad = validateInbound(type, data);
           if (bad) r = _budget.strike(key, room, type, `${type}: malformed (${bad})`);
         }
+        // #1102 item 5: a repeat of what this connection sent seconds ago is dropped (counted, not logged: honest peers repeat too).
+        if (r.ok && _dedupe.check(key, context?.peerId || '', room, type, data).dup) return;
         if (!r.ok) {
           const last = _budgetNoted.get(key) || 0;
           if (r.newlyPenalised || Date.now() - last > 60_000) {
@@ -1152,7 +1157,12 @@ function joinRoom(cfg, name, opts) {
   room.makeAction = (type, ...rest) => budgetedAction(make(type, ...rest), name, type, gated);
   return room;
 }
-function p2pBudgetStats() { try { return _budget.stats(); } catch { return []; } }
+function p2pBudgetStats() {
+  try {
+    const dup = new Map(_dedupe.stats().map((d) => [d.identity, d]));
+    return _budget.stats().map((b) => ({ ...b, dupes: dup.get(b.identity)?.dupes || 0 }));
+  } catch { return []; }
+}
 
 // Verify a peer's signed status: its key matches the fingerprint the status names, and the signature holds.
 // Returns { fp, verified, build, at } or null when the peer sent none (an older engine).
