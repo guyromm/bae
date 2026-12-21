@@ -877,9 +877,93 @@ async function loadBotWallCooldowns() {
       }
       const mk = key.slice('bot_wall_cooldown:'.length);
       const until = Number(row.value) || 0;
-      if (until > Date.now()) _botWallCooldownUntil.set(mk, until);
+      if (until > 0) _botWallCooldownUntil.set(mk, until);   // an expired one too: its retry still needs the home-page probe
     }
   } catch { /* DB busy — cooldowns re-arm on the next wall detection anyway */ }
+}
+
+// HOME-PAGE PROBE BEFORE EVERY RETRY (the maintainer 12-21, #13862 item 2; #162/19/2). When a walled slot's back-off
+// ends, open the site's home page in a fresh, normal, background tab (no worker marker, no collector work) and look
+// at where it lands. On a challenge host the wall is still up: that probe counts as the retry, and the next back-off
+// step is armed (20 min doubling to 2 h, never stopping), so no worker tab is pushed back into the challenge. If the
+// page loads, the wall is gone and the launcher reopens the worker tabs at their usual pace. A load error (network)
+// is neither: the retry goes ahead and the error-page handling takes over. Each outcome is kept in
+// _meta bot_wall_probe:<marker> ({at, ok, walled, host, probes}) for the dashboard, the monitors and the 24 h ask.
+const BOT_WALL_PROBE_TIMEOUT_MS = 45 * 1000;
+const _botWallProbedUntil = new Map();   // marker -> the cooldown end already probed for (one probe per retry)
+
+function botWallHomeUrls(marker) {
+  const urls = new Set();
+  for (const r of _scraperRuntimes) {
+    const m = r.manifest || {};
+    const c = m.collection || {};
+    const mk = c.selfDrive ? (c.workerHash || '_w') : '_w';
+    if (mk !== marker || !m.collector) continue;
+    try {
+      if (c.baseUrl) { urls.add(new URL(c.baseUrl).origin + '/'); continue; }
+      const pat = (m.collector.matches || m.match?.hosts || [])[0];
+      const host = pat && String(pat).match(/^[^:]+:\/\/([^/]+)/)?.[1];
+      if (host) urls.add('https://' + host.replace(/^\*\./, 'www.') + '/');
+    } catch {}
+  }
+  return [...urls];
+}
+
+async function probeBotWallHome(url) {
+  let tabId = null;
+  try {
+    const tab = await chrome.tabs.create({ url, active: false });
+    tabId = tab.id;
+    const final = await new Promise((resolve) => {
+      let done = false;
+      const finish = (t) => { if (done) return; done = true; chrome.tabs.onUpdated.removeListener(onUpd); clearTimeout(timer); resolve(t); };
+      const onUpd = (id, info, t) => {
+        if (id !== tabId) return;
+        if (isBotWallUrl(t.url || info.url || '')) finish(t);
+        else if (info.status === 'complete') finish(t);
+      };
+      const timer = setTimeout(async () => { let t = null; try { t = await chrome.tabs.get(tabId); } catch {} finish(t); }, BOT_WALL_PROBE_TIMEOUT_MS);
+      chrome.tabs.onUpdated.addListener(onUpd);
+    });
+    const finalUrl = final?.url || final?.pendingUrl || '';
+    let errored = false;
+    try { errored = !!(await chrome.webNavigation.getFrame({ tabId, frameId: 0 }))?.errorOccurred; } catch {}
+    const walled = isBotWallUrl(finalUrl);
+    let host = '';
+    try { host = new URL(finalUrl).hostname; } catch {}
+    return { walled, ok: !walled && !errored && final?.status === 'complete', host };
+  } catch (e) {
+    return { walled: false, ok: false, host: '', error: String(e?.message || e) };
+  } finally {
+    if (tabId != null) { try { await chrome.tabs.remove(tabId); } catch {} }
+  }
+}
+
+async function probeExpiredBotWalls() {
+  const now = Date.now();
+  for (const [mk, until] of [..._botWallCooldownUntil.entries()]) {
+    if (until > now || _botWallProbedUntil.get(mk) === until) continue;
+    _botWallProbedUntil.set(mk, until);
+    const urls = botWallHomeUrls(mk);
+    if (!urls.length) continue;
+    let prevProbes = 0;
+    try {
+      const r = await workerRequest({ type: 'db:query', sql: `SELECT value FROM _meta WHERE key = 'bot_wall_probe:' || ?`, params: [mk] }, 8000);
+      prevProbes = Number(JSON.parse(r?.rows?.[0]?.value || '{}').probes) || 0;
+    } catch {}
+    const res = await probeBotWallHome(urls[0]);
+    const rec = { at: new Date().toISOString(), url: urls[0], ok: res.ok, walled: res.walled, host: res.host,
+                  probes: prevProbes + 1, ...(res.error ? { error: res.error } : {}) };
+    console.warn(`[background] bot-wall home probe ${mk} ${urls[0]}: ${res.walled ? 'STILL WALLED' : res.ok ? 'loaded, wall gone' : 'load failed'}`);
+    try {
+      await workerRequest({ type: 'db:exec', sql: `INSERT INTO _meta (key,value) VALUES ('bot_wall_probe:' || ?, ?)
+              ON CONFLICT(key) DO UPDATE SET value=excluded.value`, params: [mk, JSON.stringify(rec)] }, 10000);
+    } catch {}
+    if (res.walled) {
+      await armBotWallBackoff([mk], { slots: ['home:' + (res.host || '?')], closed: 0, source: 'home-probe' });
+      _botWallProbedUntil.set(mk, _botWallCooldownUntil.get(mk));
+    }
+  }
 }
 
 function isBotWallUrl(url) {
@@ -946,6 +1030,15 @@ async function reportBotWall(walled) {
     try { await chrome.tabs.remove(t.id); closed++; } catch {}
   }
 
+  await armBotWallBackoff(markers, { slots: [...bySlot.keys()], closed, source: 'worker-tab' });
+}
+
+/**
+ * Arm the growing back-off for the walled markers and persist it (bot_wall_state, bot_wall_cooldown:*, bot_wall_streak:*).
+ * Called when a worker tab is found on a challenge page, and when the home-page probe that precedes a retry is walled too
+ * (each counts as one retry: 20 min, doubling to the 2 h cap, never stopping).
+ */
+async function armBotWallBackoff(markers, info) {
   // Arm a cooldown per walled marker: hold that slot's relaunch until it expires, then retry.
   // GROWING BACK-OFF (2026-10-06). A fixed 10 min retried a PERSISTENT yad2 wall every ~13 min forever
   // (relaunch at 05:03 -> walled 05:06 -> relaunch 05:16 -> ...): each retry is a fresh captcha hit that
@@ -965,11 +1058,11 @@ async function reportBotWall(walled) {
 
   const wasArmed = _botWallArmed;
   _botWallArmed = true;
-  const slots = [...bySlot.keys()].sort().join(', ');
+  const slots = [...(info.slots || [])].sort().join(', ');
   const cooldownMin = Math.round(cooldownMs / 60000);
   if (!wasArmed) console.error('[background] *** BOT WALL DETECTED ***');
-  console.error(`[background] BOT WALL: ${bySlot.size} worker slot(s) hit a captcha (${slots}); `
-    + `closed ${closed} tab(s). Backing off ${cooldownMin}min then retrying from a fresh tab `
+  console.error(`[background] BOT WALL (${info.source}): ${slots || 'no slot'} hit a challenge; `
+    + `closed ${info.closed || 0} tab(s). Backing off ${cooldownMin}min then retrying from a fresh tab `
     + `(markers: ${[...markers].sort().join(', ') || 'unknown'}).`);
 
   // Persist for the dashboard/monitors + survive an SW respawn. Best-effort; never block the guard.
@@ -978,7 +1071,7 @@ async function reportBotWall(walled) {
       type: 'db:exec',
       sql: `INSERT INTO _meta (key,value) VALUES ('bot_wall_state', ?)
               ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
-      params: [JSON.stringify({ at: new Date().toISOString(), slots: [...bySlot.keys()], closed,
+      params: [JSON.stringify({ at: new Date().toISOString(), slots: info.slots || [], closed: info.closed || 0, source: info.source,
                                 markers: [...markers], streak, cooldown_min: cooldownMin,
                                 retry_at: new Date(until).toISOString() })],
     }, 10000);
@@ -1108,6 +1201,7 @@ async function ensureWorkerTabsPresent() {
     try { await reloadWorkerTabsOnErrorPages(await chrome.tabs.query({ url: getWorkerTabPatterns() })); } catch {}
     await loadBotWallCooldowns();                  // honour a back-off that survived an SW respawn
     await loadWorkerSleeps();                      // an app asleep until its next round needs no tab (#355/18/1)
+    try { await probeExpiredBotWalls(); } catch (e) { console.warn('[background] bot-wall home probe failed:', e?.message); }
     const pats = getWorkerTabPatterns();
     if (!pats.length) return;                      // no app loaded → nothing to ensure
     // Identify GENUINE worker tabs by their marker HASH (#<workerHash>=...), NOT by the app's host
