@@ -9,6 +9,7 @@ import { conflictKeepsOneRowPerKey, conflictKeepsRowPerSighting, parseRule2Table
 import { zDecompress } from '../shared/zstd-codec.js';
 import { iterFrames, StreamDecoder, ZSTD_FRAME_RAW } from '../shared/zstd-frames.js';
 import { compressFrame } from '../shared/zstd-write.js';
+import { tableSharedOverP2p } from '../shared/p2p-policy.js';
 // Level 3, each frame read back; a frame zstdify cannot decode is written raw instead (see zstd-write.js).
 // LEVEL 0 ON THE DB WORKER (2026-10-21, same as agent-a's 3c52dd3): this file compresses on the worker thread that
 // owns the ONE connection. Level 3 + read-back + the raw re-write held it 2-3 min per r segment on dev-a (PROBE-FAIL),
