@@ -945,7 +945,15 @@ async function probeExpiredBotWalls() {
     if (until > now || _botWallProbedUntil.get(mk) === until) continue;
     _botWallProbedUntil.set(mk, until);
     const urls = botWallHomeUrls(mk);
-    if (!urls.length) continue;
+    if (!urls.length) {
+      // Nothing to probe: record that, so the offscreen launcher (which waits for a probe dated after the back-off) goes ahead.
+      try {
+        await workerRequest({ type: 'db:exec', sql: `INSERT INTO _meta (key,value) VALUES ('bot_wall_probe:' || ?, ?)
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
+                params: [mk, JSON.stringify({ at: new Date().toISOString(), ok: null, walled: false, skipped: 'no home url' })] }, 10000);
+      } catch {}
+      continue;
+    }
     let prevProbes = 0;
     try {
       const r = await workerRequest({ type: 'db:query', sql: `SELECT value FROM _meta WHERE key = 'bot_wall_probe:' || ?`, params: [mk] }, 8000);
