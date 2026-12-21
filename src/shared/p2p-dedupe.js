@@ -24,7 +24,7 @@ function fnv1a(s) {
 }
 
 // The message's text, or null when it is not deduped (binary, unserialisable, or too big).
-function textOf(data, maxChars) {
+export function textOf(data, maxChars = DEFAULTS.maxChars) {
   if (data == null) return 'null';
   if (typeof data === 'string') return data.length <= maxChars ? 's' + data : null;
   if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) return null;
@@ -43,11 +43,12 @@ export function createDedupe(opts = {}, clock = () => Date.now()) {
     for (const [k, t] of seen) { if (now - t < O.windowMs && seen.size <= O.maxEntries) break; seen.delete(k); }
   }
 
-  /** Is this message a repeat to drop? → { dup: boolean } */
-  function check(identity, peerId, room, type, data) {
+  /** Is this message a repeat to drop? → { dup: boolean }. `text` (optional): the message's JSON text when the caller
+   *  already made it (null = not dedupable), so a message is serialised once. */
+  function check(identity, peerId, room, type, data, text) {
     const now = clock();
     prune(now);
-    const s = textOf(data, O.maxChars);
+    const s = text === undefined ? textOf(data, O.maxChars) : (typeof text === 'string' && text.length <= O.maxChars ? text : null);
     if (s == null) return { dup: false };
     const key = `${identity}\u0000${peerId}\u0000${room}\u0000${type}\u0000${s.length}:${fnv1a(s)}`;
     const t = seen.get(key);

@@ -63,6 +63,12 @@ export async function fetchRangeWaits() {
   return r?.waits ? r : { now: Date.now(), minMs: 0, waits: [] };
 }
 
+/** What each peer identity cost over the last hour: messages, bytes in/out, handler time, refusals, repeats (#1102 item 6). */
+export async function fetchPeerCost() {
+  const r = await send({ type: 'p2p:peer-cost' });
+  return r?.rows ? r : { now: Date.now(), rows: [] };
+}
+
 // ---- RPC helpers ----
 
 async function send(msg) {

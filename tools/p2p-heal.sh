@@ -108,10 +108,38 @@ fast_heal_check() {
   notify "handshake with a TRUSTED peer failed — ${hit:0:200} → coturn: $c; re-announce: ${r:-no reply}"
 }
 
+# PEER COST ALARM (#1102 item 6): the node stores the last hour's per-peer cost every 5 min (_meta p2p_peer_cost:
+# {at, top: [{identity, label, msgs, bytesIn, bytesOut, ms, sharePct, refused, dupes}]}). One peer whose handlers took
+# more than COST_ALARM_PCT of the hour is eating the DB connection capture shares: alarm before capture suffers.
+# Once per identity per hour. Stale summaries (P2P down, node not writing) are skipped, not judged.
+COST_ALARM_PCT="${COST_ALARM_PCT:-20}"
+cost_check() {
+  local lc; lc=$(st_get last_cost_check); lc=${lc:-0}
+  [ $(( $(date +%s) - lc )) -lt 300 ] && return
+  st_set last_cost_check "$(date +%s)"
+  local v; v=$(q "SELECT value FROM _meta WHERE key = 'p2p_peer_cost'") || return
+  [ -z "$v" ] && return
+  local hits; hits=$(printf '%s' "$v" | node -e '
+    let s = ""; process.stdin.on("data", (d) => s += d).on("end", () => {
+      let o; try { o = JSON.parse(s); } catch { return; }
+      if (!o || Date.now() - Date.parse(o.at) > 15 * 60000) return;
+      for (const c of o.top || []) if (c.sharePct >= Number(process.argv[1]))
+        console.log(`${c.identity}	${c.label || c.identity}: ${c.sharePct}% of the last hour in its handlers (${Math.round(c.ms / 1000)} s, ${c.msgs} messages, ${c.refused} refused, ${c.dupes} repeats)`);
+    });' "$COST_ALARM_PCT" 2>/dev/null)
+  [ -z "$hits" ] && return
+  while IFS=$'\t' read -r id line; do
+    local k="cost_${id//[^A-Za-z0-9]/_}" last; last=$(st_get "$k"); last=${last:-0}
+    [ $(( $(date +%s) - last )) -lt 3600 ] && continue
+    st_set "$k" "$(date +%s)"
+    notify "PEER COST: one peer is taking the DB — $line. Capture shares this connection. See Data > P2P > Peer cost."
+  done <<< "$hits"
+}
+
 say "started (interval ${INTERVAL}s, stall ${STALL_MIN}min, TURN $TURN_HOST)"
 while true; do
   touch "$HB_DIR/p2p-heal"
   fast_heal_check
+  cost_check
   lp=$(st_get last_presence); lp=${lp:-0}
   if [ $(( $(date +%s) - lp )) -lt "$INTERVAL" ]; then sleep "$EVENT_S"; continue; fi
   st_set last_presence "$(date +%s)"
