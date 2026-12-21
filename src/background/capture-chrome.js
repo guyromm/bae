@@ -125,7 +125,7 @@ function clearTab(tabId) {
   }
 }
 // PICTURES FROM THE BROWSER'S OWN CACHE (#729, the maintainer 12-10: "taking cached browser pics is the standard practice for
-// scraper engine apps whenever pics are needed"). An app asks for the bytes of pictures its page has ALREADY shown
+// Bae apps whenever pics are needed"). An app asks for the bytes of pictures its page has ALREADY shown
 // ({type:'img:cached', urls}); nothing here ever makes a request to the site. Two reads, both over the debugger
 // capture already holds on the tab, so cross-origin CDN pictures (fbcdn, cdninstagram, img.yad2) work as well as
 // same-origin ones:

@@ -73,7 +73,7 @@ export async function downloadExtensionZip(onProgress = null, { scope = null, tr
   // Version-stamped filename from the extension manifest.
   let version = '0';
   try { version = (chrome.runtime.getManifest?.().version) || '0'; } catch {}
-  const name = `scraper-engine-v${version}.zip`;
+  const name = `bae-v${version}.zip`;
 
   if (trigger) triggerDownload(blob, name);
   return { blob, fileCount: done, bytes: blob.size, name, skipped, bootstrapWarning };
@@ -232,7 +232,7 @@ export async function buildConsumerZipFromStore({ trigger = true, scope = null }
   if (bootstrap) zip.file('bootstrap.json', JSON.stringify(bootstrap, null, 2));
 
   const blob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
-  const name = `scraper-engine-${String(res.sha).slice(0, 8)}.zip`;
+  const name = `bae-${String(res.sha).slice(0, 8)}.zip`;
   if (trigger) triggerDownload(blob, name);
   return { blob, sha: res.sha, fileCount: res.files.length, name, bootstrapWarning: warning };
 }
@@ -253,7 +253,7 @@ export async function buildSelfUpdateZip({ trigger = true } = {}) {
   for (const f of res.files) if (f.path !== 'bootstrap.json') zip.file(f.path, hexToBytes(f.hex));
   try { const b = await fetch(chrome.runtime.getURL('bootstrap.json')); if (b.ok) zip.file('bootstrap.json', await b.text()); } catch { /* no bootstrap here */ }
   const blob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
-  const name = `scraper-engine-${String(res.sha).slice(0, 7)}.zip`;
+  const name = `bae-${String(res.sha).slice(0, 7)}.zip`;
   if (trigger) triggerDownload(blob, name);
   let running = null;
   try { const t = await fetch(chrome.runtime.getURL('build-stamp.txt')); if (t.ok) running = Number(String(await t.text()).trim()) || null; } catch {}
@@ -310,7 +310,7 @@ export async function downloadDevEnv(onProgress = null) {
       '  In each app dir: git checkout -f HEAD   # materialize its working tree\n'
     : 'apps/ are not included — pull them over P2P.\n';
   zip.file('SETUP.txt',
-    'scraper-engine dev env (a git repo).\n\n' +
+    'Bae dev env (a git repo).\n\n' +
     '  1. unzip\n' +
     '  2. git checkout -f HEAD     # materialize the working tree from history\n' +
     '  3. npm install\n' +
@@ -318,7 +318,7 @@ export async function downloadDevEnv(onProgress = null) {
     '  5. load dist/ unpacked at chrome://extensions (Developer Mode on)\n\n' +
     'Full git history is present (git log). ' + appsLine);
   const blob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
-  const name = `scraper-engine-devenv-${String(res.sha).slice(0, 8)}.zip`;
+  const name = `bae-devenv-${String(res.sha).slice(0, 8)}.zip`;
   triggerDownload(blob, name);
   return { fileCount: res.files.length, bytes: blob.size, name, sha: res.sha, bundledApps };
 }
