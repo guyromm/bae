@@ -477,7 +477,9 @@
   onMount(async () => {
     window.addEventListener('message', onMessage);
     chrome.runtime.onMessage.addListener(onRuntimeMsg);
-    window.addEventListener('hashchange', () => { active = getHash() || defaultActive(); dataSub = dataSubFromHash(); targetsSub = hashParams().get('tsub') || ''; });
+    // A URL typed, pasted or followed that changes only the app's own state (same app) fires hashchange: hand that state
+    // to the app too, as Back/Forward does, or it keeps showing the previous screen under the new URL.
+    window.addEventListener('hashchange', onPopState);
     window.addEventListener('popstate', onPopState);   // browser Back/Forward through our pushState entries
     // Draw the last known app list (and the screen in the URL) at once; loadApps() below confirms or corrects it.
     const cached = cachedApps();
