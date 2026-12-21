@@ -3,6 +3,7 @@
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA5AbZzcevgVcOCdu7JdoaGk7X0ch4c3Czu1I2PVBjWQw7YHfoxkkYWzghavs3uVRKO4e7G3CUxWsN8O1k6/nrivZEeTg0yaeB0nGSCmj2bWYnxTTnK7cqzBtmv71we1WtKGQDda/H5T+nIRbNBChPiMB+kR4MYCJ3J9JHPDlqLU3hkg7gkw1Cdle/2QsQ4FyHKNuDfRiQ4eSYQJr2qU7SgLG/kIIoLZOm6vpPUqx/lBg6+lpZj6SsMKMc/G5ckVjtifspzTeeuJHC5HhftymoVlkN7lNTUITZki/dZm4Ym5xo4ArlEpQPeelbpKTdUzB9+owZMfL1kn3snoX9d5ZtUwIDAQAB",
   "name": "Bae - Browser App Engine",
   "version": "2.0.0",
+  "icons": { "16": "src/icons/bae-16.png", "32": "src/icons/bae-32.png", "48": "src/icons/bae-48.png", "128": "src/icons/bae-128.png" },
   "description": "Records what sites send to the browser into a local SQLite database, and runs apps that turn it into tables",
   "permissions": [
     "debugger",

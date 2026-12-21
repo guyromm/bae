@@ -1,5 +1,7 @@
 # Bae: Browser App Engine
 
+<p align="center"><img src="docs/bae-logo.png" alt="Bae: Browser App Engine" width="480"></p>
+
 Bae is a browser extension that runs **apps** on your own data, inside your own browser.
 
 An app is a small package with its own version history. It works with one website you already use, such as your bank,
