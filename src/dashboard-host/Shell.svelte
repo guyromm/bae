@@ -1,4 +1,5 @@
 <script>
+  import baeIcon from '../icons/bae-48.png';
   // Engine dashboard SHELL (#431 step 1, doc:ext-ui-review). ONE navigation model: a SCOPE switch (Engine, or one
   // app) and the SAME screen kinds at every scope (Overview, Data, Targets, Recurring, P2P, Config, Logs), plus engine-only
   // TOOLS (Apps, DB, Assistant). URL: #/?scope=engine|<slug>&tab=<kind>, or #/?tool=<id>. The pre-#431 #/?eview=… and
@@ -589,7 +590,7 @@
 
 <div class="shell">
   <header class="engine-header">
-    <span class="brand" title="engine">◆</span>
+    <img class="brand" src={baeIcon} alt="Bae" title="Bae - Browser App Engine" />
     <div class="scopes">
       <button class="tab" class:active={active?.kind === 'tab' && active.scope === 'engine'} onclick={() => pickScope('engine')}>Home</button>
       <span class="divider"></span>
@@ -727,7 +728,7 @@
   .shell { display: flex; flex-direction: column; height: 100vh; }
   .engine-header { display: flex; align-items: center; gap: 6px; padding: 6px 10px;
     background: #1e1e2e; color: #cdd6f4; flex: none; }
-  .brand { font-size: 16px; color: #89b4fa; }
+  .brand { width: 22px; height: 22px; border-radius: 5px; }
   .scopes, .kinds, .tools { display: flex; gap: 4px; align-items: center; }
   .tools { margin-left: 10px; padding-left: 10px; border-left: 1px solid #45475a; }
   .tool { font-size: 12px; color: #a6adc8; }
