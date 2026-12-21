@@ -1450,10 +1450,18 @@ self.onmessage = async (e) => {
           if (only && only !== slug) continue;
           // Collection
           const col = raw.collection || {};
-          if (col.autocollectKey || col.workerHash) {
-            const ac = await meta(col.autocollectKey);
+          // Effort apps (a collector, not self-driving, e.g. yad2) have no collection block: the service worker opens
+          // their tabs on the shared '_w' slot, so they are listed too.
+          const effort = !!raw.collector && !col.selfDrive && !!(raw.collector.matches || raw.match?.hosts || []).length;
+          if (col.autocollectKey || col.workerHash || effort) {
+            const ac = col.autocollectKey ? await meta(col.autocollectKey) : null;
             const sleep = col.workerHash ? Number(await meta('worker_sleep_until:' + col.workerHash)) || 0 : 0;
-            const wall = json(await meta(`${pfx}wall`));
+            // Two kinds of wall: one a collector records itself (<prefix>wall, needs a person), and the service
+            // worker's bot-wall back-off per worker slot (bot_wall_cooldown:<marker> = epoch ms, streak alongside).
+            let wall = json(await meta(`${pfx}wall`));
+            const marker = col.workerHash || '_w';
+            const coolUntil = Number(await meta('bot_wall_cooldown:' + marker)) || 0;
+            if (coolUntil > Date.now()) wall = { retry_at: msIso(coolUntil), streak: json(await meta('bot_wall_streak:' + marker))?.n ?? wall?.streak };
             let last = null;
             for (const t of (byApp.find((a) => a.prefix === pfx)?.tables || [])) {
               const obs = keyMeta.get(t)?.observedAt || 'seen_at';
@@ -1464,8 +1472,8 @@ self.onmessage = async (e) => {
               if (m && (!last || String(m) > String(last))) last = String(m);
             }
             const off = col.autocollectKey && !(ac === '1' || ac === 'true');
-            const walled = wall && wall.retry_at && Date.parse(wall.retry_at) > Date.now();
-            add({ app: slug, kind: 'collection', action: col.selfDrive ? 'collection (worker tabs)' : 'collection',
+            const walled = !!wall && (!wall.retry_at || Date.parse(wall.retry_at) > Date.now());   // no retry time = held until a person clears it
+            add({ app: slug, kind: 'collection', action: col.selfDrive ? 'collection (worker tabs)' : effort && !col.workerHash ? 'collection (worker tabs, shared slot)' : 'collection',
               last_run: last, next_at: off ? null : walled ? wall.retry_at : sleep > Date.now() ? msIso(sleep) : null,
               status: off ? 'off' : walled ? 'walled' : sleep > Date.now() ? 'asleep' : 'on',
               note: [off ? `${col.autocollectKey} is off` : null, walled ? `bot wall, streak ${wall.streak ?? '?'}` : null,
