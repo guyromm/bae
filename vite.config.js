@@ -1,8 +1,8 @@
 import { defineConfig } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import webExtension from 'vite-plugin-web-extension';
-import { writeFileSync, renameSync, rmSync, mkdirSync, existsSync, readFileSync, readdirSync, statSync } from 'fs';
-import { join, resolve } from 'path';
+import { writeFileSync, renameSync, rmSync, mkdirSync, existsSync, readFileSync, readdirSync, statSync, copyFileSync } from 'fs';
+import { join, resolve, dirname } from 'path';
 import { execSync } from 'child_process';
 
 const ROOT = resolve(import.meta.dirname || '.');
@@ -233,6 +233,21 @@ function atomicSwapPlugin() {
       const outDir = options.dir || DIST_TMP;
       // Write the build stamp into the temp output (same value as the __BUILD_STAMP__ define).
       writeFileSync(join(outDir, 'build-stamp.txt'), BUILD_STAMP);
+
+      // MANIFEST ICONS (12-21): the web-extension plugin does not copy the manifest's `icons` / `action.default_icon`
+      // files, and Chrome refuses to load an extension whose icon is missing ("Could not load icon"): capture down. Copy
+      // each from the source tree, and stop the build before the swap if one is still missing, so dist/ is never replaced
+      // by an output Chrome cannot load.
+      {
+        const man = JSON.parse(readFileSync(join(outDir, 'manifest.json'), 'utf8'));
+        const di = man.action?.default_icon;
+        const paths = [...Object.values(man.icons || {}), ...(typeof di === 'string' ? [di] : Object.values(di || {}))];
+        for (const rel of new Set(paths)) {
+          const src = join(ROOT, rel), dst = join(outDir, rel);
+          if (!existsSync(dst) && existsSync(src)) { mkdirSync(dirname(dst), { recursive: true }); copyFileSync(src, dst); }
+          if (!existsSync(dst)) throw new Error(`manifest icon missing from the build: ${rel} (dist/ left as it was)`);
+        }
+      }
 
       // Atomic swap: dist → dist._old, dist._tmp → dist, rm dist._old
       const DIST_OLD = join(ROOT, 'dist._old');
