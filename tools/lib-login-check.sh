@@ -7,7 +7,7 @@
 # below. Without one, login_record only prints the change of state to the worker's own log.
 #   usage: login_record <login> ok|fail <detail> [every]   -> always returns 0 (a reporting outage never stops a worker)
 login_record() {
-  local dir="${XDG_CACHE_HOME:-$HOME/.cache}/scraper-engine/login-check" name="$1" st="$2" prev=""
+  local dir="${XDG_CACHE_HOME:-$HOME/.cache}/bae/login-check" name="$1" st="$2" prev=""
   mkdir -p "$dir"; [ -f "$dir/$name.local" ] && read -r prev < "$dir/$name.local"
   [ "$prev" = "$st" ] && return 0
   echo "$st" > "$dir/$name.local"

@@ -53,7 +53,7 @@ const hit = [...(terms.identity || []), ...(terms.hosts || [])].filter(Boolean)
 if (hit) die(`the subject of ${sha.slice(0, 7)} has an identity/host term; not published (fix the next merge message)`);
 
 // Mirror of the public repo.
-const mirror = path.join(os.homedir(), '.cache', 'github-sync', 'scraper-engine.git');
+const mirror = path.join(os.homedir(), '.cache', 'github-sync', 'bae.git');
 if (!fs.existsSync(mirror)) { fs.mkdirSync(path.dirname(mirror), { recursive: true }); git([], ['init', '-q', '--bare', mirror]); }
 const mg = (g, e) => git(['-C', mirror], g, e);
 mg(['fetch', '-q', '--no-tags', cfg.url, '+refs/heads/master:refs/heads/master'], { env: sshEnv });

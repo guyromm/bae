@@ -15,7 +15,7 @@
 source "$(dirname "${BASH_SOURCE[0]}")/lib-login-check.sh"
 auth_gate() {
   local remote="$1" name="$2" now until=0 wait=0 out
-  local state="${XDG_CACHE_HOME:-$HOME/.cache}/scraper-engine/${name}.auth-pause"
+  local state="${XDG_CACHE_HOME:-$HOME/.cache}/bae/${name}.auth-pause"
   mkdir -p "$(dirname "$state")"
   now=$(date +%s)
   [ -f "$state" ] && read -r until wait < "$state"
