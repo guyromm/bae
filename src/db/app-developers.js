@@ -14,6 +14,7 @@
 //     itself runs on its signature).
 //   - A P2P update applies by itself only when every developer of the app at the new head is trusted for it
 //     (devTrustCheck); otherwise it waits on the Apps page with what it adds (update-candidates.js).
+import { tableSharedOverP2p } from '../shared/p2p-policy.js';
 import { parseCommitMeta, inflate, bytesToStr } from './scraper-git.js';
 import { verifyCommitSignature } from '../shared/sshsig.js';
 
@@ -229,7 +230,7 @@ export function appSharing(co) {
     return { doc: docs.replace(/\s+/g, ' ').slice(0, 1200), columns };
   };
   const tables = (Array.isArray(m.snapshotMap) ? m.snapshotMap : []).filter((s) => s?.table).map((s) => {
-    const shared = !priv && s.p2p !== false;
+    const shared = tableSharedOverP2p(m, s);
     const { doc, columns } = docOf(s.table);
     return {
       table: prefix + s.table, shared, doc, columns,
@@ -242,7 +243,7 @@ export function appSharing(co) {
     code: 'The app\'s code (its git repository) is offered to other installs over P2P so they can install and update it.',
     data: tables.some((t) => t.shared)
       ? 'The tables marked shared below are exchanged with peers you trust (a shared trust group or a peer you allowed): they receive these rows from you and you receive theirs. Untrusted peers receive none of it. Raw captured traffic (r) is never shared.'
-      : 'None of this app\'s data leaves this browser over P2P.',
+      : 'The engine shares none of this app\'s data over P2P. (That is the engine\'s P2P only: an app\'s own code can still reach the network.)',
     tables,
   };
 }

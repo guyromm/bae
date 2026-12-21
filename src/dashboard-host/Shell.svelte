@@ -15,7 +15,7 @@
   import TableBrowser from './lib/TableBrowser.svelte';
   import { readViewKey, writeViewKey } from './lib/view-state.js';
   import ConfigTab from './views/ConfigTab.svelte';
-  import EngineOverview from './views/EngineOverview.svelte';
+  import HomeView from './views/HomeView.svelte';
   import EngineTargets from './views/EngineTargets.svelte';
   import EngineRecurring from './views/EngineRecurring.svelte';
   import AppLogs from './views/AppLogs.svelte';
@@ -32,7 +32,9 @@
     { id: 'logs',     label: 'Logs' },
   ];
   const KIND_IDS = KINDS.map((k) => k.id);
+  // 'home' (#1158/1) is the screen the dashboard opens on; it has its own button at the left of the bar.
   const TOOLS = [
+    { id: 'home',      label: 'Home' },
     { id: 'apps',      label: 'Apps' },
     { id: 'db',        label: 'DB' },        // Info / SQL / HTTP-log retire (DbInfo sub-tabs)
     { id: 'assistant', label: 'Assistant' }, // local-LLM chat (the maintainer, 11-29: keep, under Tools)
@@ -444,7 +446,7 @@
         if (next.map(a => a.slug).join(',') !== apps.map(a => a.slug).join(',')) {
           apps = next;
           rememberApps(next);
-          if (!active || (active.kind === 'tool' && active.id === 'apps' && apps.length && !hashParams().has('tool'))) {
+          if (!active) {
             active = getHash() || defaultActive();
           }
         }
@@ -503,15 +505,9 @@
     return () => { clearInterval(appPoll); clearInterval(hotPoll); window.removeEventListener('message', onMessage); chrome.runtime.onMessage.removeListener(onRuntimeMsg); };
   });
 
-  // With no screen in the URL, open the app whose dashboard was used last (kept in this browser's localStorage, a UI
-  // preference like the screen itself), else the first app's Overview, else the Apps tool (install an app first).
-  const LAST_APP_KEY = 'dash_last_app';
-  function defaultActive() {
-    let last = null; try { last = localStorage.getItem(LAST_APP_KEY); } catch {}
-    const slug = apps.some((a) => a.slug === last) ? last : apps[0]?.slug;
-    return slug ? { kind: 'tab', scope: slug, tab: 'overview' } : { kind: 'tool', id: 'apps' };
-  }
-  $effect(() => { const s = appScopeOf(active); if (s) try { localStorage.setItem(LAST_APP_KEY, s); } catch {} });
+  // With no screen in the URL, open Home (the maintainer 12-21): installed apps with their numbers, or the available
+  // apps when none is installed.
+  function defaultActive() { return { kind: 'tool', id: 'home' }; }
 
   // App slug -> table prefix, for the app-scoped Data and P2P tabs (SnapshotsView filters by prefix). One snap:tables
   // read (manifest-derived, no table scan); retried once later in case the worker wasn't ready.
@@ -595,6 +591,7 @@
 <div class="shell">
   <header class="engine-header">
     <span class="brand" title="engine">◆</span>
+    <button class="tab" class:active={active?.kind === 'tool' && active.id === 'home'} onclick={() => pick({ kind: 'tool', id: 'home' })}>Home</button>
     <div class="scopes">
       <button class="tab" class:active={active?.kind === 'tab' && active.scope === 'engine'} onclick={() => pickScope('engine')}>Engine</button>
       <span class="divider"></span>
@@ -635,7 +632,7 @@
     </div>
     <div class="tools" title="Engine tools">
       <span class="tools-of">engine:</span>
-      {#each TOOLS as t (t.id)}
+      {#each TOOLS.filter((t) => t.id !== 'home') as t (t.id)}
         <button class="tab tool" class:active={active?.kind === 'tool' && active.id === t.id}
           onclick={() => pick({ kind: 'tool', id: t.id })}>{t.label}{#if t.id === 'apps' && engineUpdate}<span class="updot" title="A newer version of the extension is available — open Apps for the update instructions">●</span>{/if}</button>
       {/each}
@@ -644,12 +641,13 @@
 
   <main>
     {#if active?.kind === 'tool'}
-      {#if active.id === 'apps'}<AppsView />
+      {#if active.id === 'home'}<HomeView onOpenApp={(slug) => pick({ kind: 'tab', scope: slug, tab: 'overview' })} onOpenApps={() => pick({ kind: 'tool', id: 'apps' })} />
+      {:else if active.id === 'apps'}<AppsView />
       {:else if active.id === 'db'}<DbInfo />
       {:else if active.id === 'assistant'}<LlmView />{/if}
     {:else if active?.kind === 'tab' && active.scope === 'engine'}
       {#if active.tab === 'overview'}
-        <EngineOverview onOpenApp={(slug) => pick({ kind: 'tab', scope: slug, tab: 'overview' })} />
+        <HomeView onOpenApp={(slug) => pick({ kind: 'tab', scope: slug, tab: 'overview' })} onOpenApps={() => pick({ kind: 'tool', id: 'apps' })} />
       {:else if active.tab === 'targets'}
         <EngineTargets onOpenApp={(slug) => pick({ kind: 'tab', scope: slug, tab: 'targets' })} />
       {:else if active.tab === 'recurring'}
