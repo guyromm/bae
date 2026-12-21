@@ -25,11 +25,25 @@
       loadedAt = new Date();
     } catch (e) { error = e.message; }
   }
+  // What each app runs again and again (collection rounds, its own actions, imports, exports, derived tables): the
+  // Recurring screen's rows (scraper:recurring), grouped by app, for the Schedule column.
+  let recurring = $state(null);
+  async function loadRecurring() {
+    try { const r = await chrome.runtime.sendMessage({ type: 'scraper:recurring' }); if (Array.isArray(r?.rows)) recurring = r.rows; } catch { /* keep the last */ }
+  }
+  const schedOf = $derived.by(() => { const m = new Map(); for (const r of recurring || []) { if (!m.has(r.app)) m.set(r.app, []); m.get(r.app).push(r); } return m; });
+  const ts = (v) => { if (!v) return null; const t = typeof v === 'number' ? v : Date.parse(String(v).replace(' ', 'T') + (/[zZ]|[+-]\d\d:?\d\d$/.test(String(v)) ? '' : 'Z')); return Number.isFinite(t) ? t : null; };
+  function inRel(v) {
+    const t = ts(v); if (t == null) return '';
+    const s = (t - Date.now()) / 1000, a = Math.abs(s);
+    const w = a < 90 ? `${Math.round(a)} s` : a < 5400 ? `${Math.round(a / 60)} min` : a < 172800 ? `${Math.round(a / 3600)} h` : `${Math.round(a / 86400)} d`;
+    return s >= 0 ? `in ${w}` : `${w} overdue`;
+  }
   async function loadGallery() {
     try { const r = await chrome.runtime.sendMessage({ type: 'scraper:gallery' }); if (Array.isArray(r?.apps)) gallery = r.apps; }
     catch (e) { if (!gallery) error = e.message; }
   }
-  onMount(() => { loadOverview(); loadGallery(); const t = setInterval(loadOverview, 60000); return () => clearInterval(t); });
+  onMount(() => { loadOverview(); loadGallery(); loadRecurring(); const t = setInterval(() => { loadOverview(); loadRecurring(); }, 60000); return () => clearInterval(t); });
 
   const name = (g) => g.gallery?.name || g.name || g.slug;
   const category = (g) => g.gallery?.category || (g.offered ? 'Offered by peers' : 'Other');
@@ -90,7 +104,7 @@
   <header>
     <h2>Home</h2>
     {#if ov}<span class="engine">engine {String(ov.build || '').slice(0, 7) || '?'}{#if ov.migrationBlocked} · <b class="bad">migration blocked</b>{/if}</span>{/if}
-    <button class="btn" onclick={() => { loadOverview(); loadGallery(); }}>Refresh</button>
+    <button class="btn" onclick={() => { loadOverview(); loadGallery(); loadRecurring(); }}>Refresh</button>
     {#if loadedAt}<span class="hint">as of {loadedAt.toISOString().slice(11, 19)} UTC</span>{/if}
     <span class="sp"></span>
     <button class="btn" onclick={onOpenApps}>Manage apps</button>
@@ -108,7 +122,7 @@
       <h3>Installed <span class="sub">{instShown.length === installed.length ? installed.length : `${instShown.length} of ${installed.length}`}</span></h3>
       {#if instShown.length}
         <table>
-          <thead><tr><th>App</th><th>New today (UTC)</th><th>New yesterday</th><th>Last capture</th><th>Worker tabs</th><th>Walls</th><th>Developers</th><th>P2P</th></tr></thead>
+          <thead><tr><th>App</th><th>New today (UTC)</th><th>New yesterday</th><th>Last capture</th><th>Worker tabs</th><th>Walls</th><th title="What the app runs again and again, how often, and when next (the app's Recurring screen)">Schedule</th><th>Developers</th><th>P2P</th></tr></thead>
           <tbody>
             {#each instShown as g (g.slug)}
               {@const a = stat.get(g.slug)}
@@ -121,6 +135,11 @@
                 <td title={a?.lastCapture || ''}>{a ? ago(a.lastCapture) : ''}</td>
                 <td class:bad={exp != null && open != null && open < exp}>{#if a}{open == null ? '—' : open}{#if exp != null} / {exp}{/if}{#if a.autocollect === false} <span class="hint">(autocollect off)</span>{/if}{/if}</td>
                 <td class:bad={!!a?.wall}>{#if a?.wall}{a.wall.kind || 'wall'}{#if a.wall.at} since {ago(a.wall.at)}{/if}{:else}—{/if}</td>
+                <td class="sched">
+                  {#if recurring == null}<span class="hint">…</span>
+                  {:else if !(schedOf.get(g.slug) || []).length}<span class="hint">nothing recurring</span>
+                  {:else}{#each schedOf.get(g.slug) as r, i (i)}<div class:off={r.status === 'off'} title={[r.status, r.note].filter(Boolean).join(' · ')}>{r.action}{#if r.every} <b>every {r.every}</b>{/if}{#if r.status === 'off'} <span class="hint">(off)</span>{:else if r.next_at} <span class="hint" class:bad={(ts(r.next_at) ?? Infinity) < Date.now() - 5 * 60000}>· next {inRel(r.next_at)}</span>{/if}</div>{/each}{/if}
+                </td>
                 <td class="devs">{@render who(g)}</td>
                 <td title={p2pTitle(g)}>{p2p(g)}</td>
               </tr>
@@ -182,6 +201,8 @@
   .doms { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 3px; }
   .dom { font-size: 11px; color: #3c4043; background: #f1f3f4; border-radius: 10px; padding: 0 6px; }
   .devs { font-size: 12px; max-width: 220px; }
+  .sched { font-size: 12px; max-width: 300px; }
+  .sched .off { opacity: 0.5; }
   .devs a { color: #0645ad; }
   .untr { color: #a60; }
   .lbl { color: #777; font-size: 12px; }
