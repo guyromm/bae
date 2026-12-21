@@ -294,13 +294,18 @@
     // Reset initPosted too — switching apps MUST be allowed to init the (reloaded) sandbox again;
     // the once-guard is per loaded bundle, not for the lifetime of the shell.
     dashError = null; bundle = null; bundleSlug = null; sandboxReady = false; initPosted = false; appManifest = null;
+    const ticket = ++dashLoadTicket;
     try {
       const res = await chrome.runtime.sendMessage({ type: 'scraper:dashboard-bundle', slug });
+      // The user switched apps while this (slow, e.g. a big yad2 bundle) reply was on its way: drop it, or the old app's
+      // code would be handed to the new app's frame and its dashboard shown under the new app's tab.
+      if (ticket !== dashLoadTicket || appScopeOf(active) !== slug) return;
       if (res?.none) { dashError = 'none'; return; }   // ships no dashboard: placeholder, not an error
       if (!res || res.error) throw new Error(res?.error || 'no dashboard bundle');
       bundle = res; bundleSlug = slug; appManifest = res.manifest || null; initSandbox();
-    } catch (e) { dashError = e.message; }
+    } catch (e) { if (ticket === dashLoadTicket) dashError = e.message; }
   }
+  let dashLoadTicket = 0;
 
   function onMessage(e) {
     const d = e.data;
@@ -496,10 +501,15 @@
     return () => { clearInterval(appPoll); clearInterval(hotPoll); window.removeEventListener('message', onMessage); chrome.runtime.onMessage.removeListener(onRuntimeMsg); };
   });
 
+  // With no screen in the URL, open the app whose dashboard was used last (kept in this browser's localStorage, a UI
+  // preference like the screen itself), else the first app's Overview, else the Apps tool (install an app first).
+  const LAST_APP_KEY = 'dash_last_app';
   function defaultActive() {
-    // default: the first app's Overview if any, else the Apps tool (install an app first)
-    return apps.length ? { kind: 'tab', scope: apps[0].slug, tab: 'overview' } : { kind: 'tool', id: 'apps' };
+    let last = null; try { last = localStorage.getItem(LAST_APP_KEY); } catch {}
+    const slug = apps.some((a) => a.slug === last) ? last : apps[0]?.slug;
+    return slug ? { kind: 'tab', scope: slug, tab: 'overview' } : { kind: 'tool', id: 'apps' };
   }
+  $effect(() => { const s = appScopeOf(active); if (s) try { localStorage.setItem(LAST_APP_KEY, s); } catch {} });
 
   // App slug -> table prefix, for the app-scoped Data and P2P tabs (SnapshotsView filters by prefix). One snap:tables
   // read (manifest-derived, no table scan); retried once later in case the worker wasn't ready.
