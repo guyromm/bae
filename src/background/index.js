@@ -821,7 +821,7 @@ const BOT_WALL_HOSTS = [/(^|\.)perfdrive\.com$/i];
 // often clears the wall). We hold the walled app's worker slot back ONLY while its cooldown is active;
 // when it expires ensureWorkerTabsPresent relaunches the slot. Per-marker so a yad2 wall never blocks
 // FB/IG. Cooldown is stored in _meta ('bot_wall_cooldown:<marker>' = epoch-ms until which to hold).
-const BOT_WALL_COOLDOWN_MS = 10 * 60 * 1000;   // 10 min back-off before retrying a walled slot
+const BOT_WALL_COOLDOWN_MS = 20 * 60 * 1000;   // 20 min first back-off before retrying a walled slot (the maintainer 12-21: from 20 min, doubling to 2 h)
 const BOT_WALL_COOLDOWN_MAX_MS = 120 * 60 * 1000;   // cap of the doubling back-off
 const BOT_WALL_STREAK_RESET_MS = 60 * 60 * 1000;    // wall >1h after the last back-off ended = fresh streak
 const _botWallStreak = new Map();                    // marker -> { n, endedAt } (mirrored in _meta bot_wall_streak:*)
