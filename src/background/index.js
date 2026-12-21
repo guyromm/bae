@@ -960,8 +960,10 @@ async function probeExpiredBotWalls() {
               ON CONFLICT(key) DO UPDATE SET value=excluded.value`, params: [mk, JSON.stringify(rec)] }, 10000);
     } catch {}
     if (res.walled) {
+      // The new back-off is NOT marked probed: its end is in the future, so the check above already skips it until
+      // then, and when it expires that retry needs its own probe (marking it skipped every other probe and sent the
+      // 20:08Z retry, 12-21, straight into the wall with three worker tabs).
       await armBotWallBackoff([mk], { slots: ['home:' + (res.host || '?')], closed: 0, source: 'home-probe' });
-      _botWallProbedUntil.set(mk, _botWallCooldownUntil.get(mk));
     }
   }
 }
