@@ -1049,7 +1049,9 @@ async function armBotWallBackoff(markers, info) {
   let streak = 1;
   for (const mk of markers) {
     const prev = _botWallStreak.get(mk);
-    const n = (prev && now - prev.endedAt < BOT_WALL_STREAK_RESET_MS) ? prev.n + 1 : 1;
+    // A wall inside a still-running back-off is another tab that was already open when the first one walled,
+    // not a retry: keep the step (two parallel tabs doubled 20 -> 40 min four minutes in, 12-21).
+    const n = !prev ? 1 : now < prev.endedAt ? prev.n : (now - prev.endedAt < BOT_WALL_STREAK_RESET_MS) ? prev.n + 1 : 1;
     if (n > streak) streak = n;
   }
   const cooldownMs = Math.min(BOT_WALL_COOLDOWN_MS * 2 ** (streak - 1), BOT_WALL_COOLDOWN_MAX_MS);
