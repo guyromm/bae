@@ -1315,6 +1315,15 @@ self.onmessage = async (e) => {
             d.length = Number(x.len) || 0;
             rows.push(d);
           }
+          // Declared settings with no value yet (a login not entered) are listed too, as "not set": the user can only
+          // enter a setting the page shows.
+          if (app) {
+            const have = new Set(rows.map((x) => x.key));
+            for (const dk of app.decls) {
+              if (dk && typeof dk.key === 'string' && dk.kind !== 'state' && !have.has(dk.key)) rows.push(describeMeta(dk.key, null, app.decls));
+            }
+            rows.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+          }
           // Settings the user adds one by one (a declared pattern with addable: true, e.g. one login per account).
           const addable = app ? app.decls.filter((d) => d.pattern && d.addable && d.kind !== 'state')
             .map((d) => ({ pattern: d.pattern, type: d.type || 'string', secret: !!d.secret, description: d.description || '', label: d.label || '' })) : [];
@@ -1711,9 +1720,11 @@ self.onmessage = async (e) => {
         for (const item of out) {
           if (item.offered || item.error) continue;
           try {
+            // Decide first: an app in use is recorded with its current developers trusted ('existing'), and the list
+            // read after it shows that (read before, the first view said "not trusted" for a developer it had just trusted).
+            item.trustDecided = await appTrustDecided(db, item.slug);
             const devs = await appDevelopers(db, item.slug);
             item.developers = devs.map((d) => ({ id: d.id, label: d.label, verified: d.verified, github: d.github, emails: d.emails, commits: d.commits, signed: d.signed, bad: d.bad, trusted: d.trusted, trustedAll: d.trustedAll }));
-            item.trustDecided = await appTrustDecided(db, item.slug, devs);
           } catch (e) { item.developersError = String(e?.message || e).slice(0, 120); }
         }
         result = { apps: out };
