@@ -143,7 +143,8 @@ const local = {
     {
       const on = ensureSigning(null);
       const known = sqlRows(`SELECT sha FROM scraper_git_ref WHERE scraper_id='${qq(sid)}' AND ref LIKE 'refs/%'`).map((r) => r.sha);
-      const bad = unsignedCommits(null, [sha], known);
+      // a side branch answers only for what it adds to the store; the branches peers install from, for their whole history
+      const bad = unsignedCommits(null, [sha], known, !['refs/heads/master', 'refs/heads/ext-sqlite', 'refs/heads/build'].includes(dstRef));
       if (bad.length) throw new Error(refusal(SLUG, bad, on));
     }
     // SCHEMA MIGRATION GATE (docs/APP-SCHEMA-MIGRATIONS.md): an app OR ENGINE rev published into the DB
