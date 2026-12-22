@@ -46,6 +46,19 @@ async function loadRepo(db, scraperId) {
   return { objects, refs };
 }
 
+// The repo's COMMIT objects only, for ancestry walks. loadRepo reads every file version ever stored; for the engine that is
+// 551 MB of file contents turned into hex and back on the thread that owns the database, against 1 MB of commits. An
+// engine import did it up to five times, and the database answered nobody for 2.5-3 minutes (12-22).
+async function loadCommits(db, scraperId) {
+  const objects = new Map();
+  const o = await db.query(`SELECT sha, hex(content) AS hex FROM scraper_git_object WHERE scraper_id = $1 AND type = 'commit'`, [scraperId]);
+  for (const row of o.rows) {
+    if (row.hex == null) throw new Error(`git object ${row.sha}: content unreadable`);
+    objects.set(row.sha, hexToBytes(row.hex));
+  }
+  return objects;
+}
+
 // Inflate a zlib-deflated loose object and split into { type, payload }.
 async function readObject(objects, sha) {
   const z = objects.get(sha);
@@ -724,6 +737,9 @@ export async function importBundle(db, bundle, { sourceKind = 'peer', sourceRef 
     appRefs = cur?.installed_sha ? [] : peerAppRefs(bundle);
   }
   const { objImported, totalObjects } = await importObjectsAndRefs(db, scraperId, bundle.objects, appRefs);
+  // Read once, after the bundle's objects are in; nothing below adds any.
+  let commitsP = null;
+  const storeCommits = () => (commitsP ||= loadCommits(db, scraperId));
 
   let engineNotForward = false, engRefsAllRejected = false;
   const refsKept = [];   // refs the per-ref check put back (reported in the worker's 'imported bundle' log line)
@@ -749,7 +765,7 @@ export async function importBundle(db, bundle, { sourceKind = 'peer', sourceRef 
       if (bref && prev.get('refs/heads/build') !== bref.sha) {
         let ok = false;
         try {
-          const bo = await readObject((await loadRepo(db, scraperId)).objects, bref.sha);
+          const bo = await readObject(await storeCommits(), bref.sha);
           const eng = (/^Engine-Sha: ([0-9a-f]{40})$/m.exec(bytesToStr(bo?.payload || new Uint8Array())) || [])[1];
           ok = !!eng && eng === head;
           // ...and only when that head is not BEHIND ours (12-16): a peer still on b5e6a9c sent its build of b5e6a9c after
@@ -760,7 +776,7 @@ export async function importBundle(db, bundle, { sourceKind = 'peer', sourceRef 
           const hs = String(prev.get('HEAD') || '');
           const ours = (hs.startsWith('ref:') ? prev.get(hs.slice(4).trim()) : hs) || engPrevHead;
           if (ok && ours && ours !== head) {
-            ok = (await ancestorSet((await loadRepo(db, scraperId)).objects, head, await loadGrafts(db, 'engine'))).has(ours);
+            ok = (await ancestorSet(await storeCommits(), head, await loadGrafts(db, 'engine'))).has(ours);
           }
         } catch { ok = false; }
         if (ok) {
@@ -778,7 +794,7 @@ export async function importBundle(db, bundle, { sourceKind = 'peer', sourceRef 
         const old = prev.get(r.ref);
         let forward = false;
         if (r.ref !== 'HEAD' && !String(old).startsWith('ref:') && !String(r.sha).startsWith('ref:')) {
-          objs = objs || (await loadRepo(db, scraperId)).objects;
+          objs = objs || await storeCommits();
           grafts = grafts || await loadGrafts(db, 'engine');
           forward = (await ancestorSet(objs, r.sha, grafts)).has(old);
         }
@@ -798,7 +814,7 @@ export async function importBundle(db, bundle, { sourceKind = 'peer', sourceRef 
   }
   if (slug === 'engine' && head && engPrevHead && engPrevHead !== head && engPrevRefs) {
     try {
-      const { objects: allObjs } = await loadRepo(db, scraperId);
+      const allObjs = await storeCommits();
       const ancTheirs = await ancestorSet(allObjs, head, await loadGrafts(db, 'engine'));
       if (!ancTheirs.has(engPrevHead)) {
         engineNotForward = true;   // peer is behind us or diverged → do not move our engine backwards/sideways
@@ -816,7 +832,7 @@ export async function importBundle(db, bundle, { sourceKind = 'peer', sourceRef 
       const held = [...new Set([engPrevHead, ...prev0.values()].filter((x) => /^[0-9a-f]{40}$|^[0-9a-f]{64}$/.test(x || '')))];
       let t = null, err = null;
       try {
-        const { objects } = await loadRepo(db, scraperId);
+        const objects = await storeCommits();
         const grafts = await loadGrafts(db, 'engine');
         const have = new Set();
         for (const h of held) if (!have.has(h)) for (const a of await ancestorSet(objects, h, grafts)) have.add(a);
@@ -903,7 +919,7 @@ export async function applyHeldEngineUpdate(db, held) {
   const scraperId = 'engine';
   const cur = new Map(((await db.query(`SELECT ref, sha FROM scraper_git_ref WHERE scraper_id = $1`, [scraperId])).rows || []).map((r) => [r.ref, r.sha]));
   const inst = (await db.query(`SELECT installed_sha FROM scraper WHERE id = 'engine'`)).rows?.[0]?.installed_sha || null;
-  const { objects } = await loadRepo(db, scraperId);
+  const objects = await loadCommits(db, scraperId);
   const grafts = await loadGrafts(db, 'engine');
   const written = [], refused = [];
   for (const r of held.refs || []) {
@@ -961,7 +977,7 @@ function acrossGraft(grafts, ancA, ancB) {
 export async function compareCommits(db, slug, a, b) {
   if (a === b) return { relation: 'same', base: a };
   const { scraperId } = await repoIdFor(db, slug);
-  const { objects } = await loadRepo(db, scraperId);
+  const objects = await loadCommits(db, scraperId);
   const grafts = await loadGrafts(db, slug);
   const ancestorsOf = (start) => ancestorSet(objects, start, grafts);
   const ancA = await ancestorsOf(a), ancB = await ancestorsOf(b);
@@ -976,7 +992,7 @@ function firstCommon(setA, setB) { for (const s of setA) if (setB.has(s)) return
  *  upsert). Throws when the commit is not in the store. */
 export async function commitAncestors(db, slug, sha) {
   const { scraperId } = await repoIdFor(db, slug);
-  const { objects } = await loadRepo(db, scraperId);
+  const objects = await loadCommits(db, scraperId);
   const first = await readObject(objects, sha);
   if (!first || first.type !== 'commit') throw new Error(`commit ${sha} not in ${slug}'s store`);
   return ancestorSet(objects, sha, await loadGrafts(db, slug));
