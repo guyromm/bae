@@ -69,13 +69,17 @@
       const answers = (u.developers || []).filter((d) => !d.trusted && updTrust[`${u.ref}|${d.id}`]).map((d) => ({ dev: d.id, scope: updTrust[`${u.ref}|${d.id}`] }));
       if (answers.length) { const tr = await updSend({ type: 'scraper:dev-trust-set', slug: u.slug, answers, decided: false }); if (tr?.error) throw new Error(tr.error); }
       const r = await updSend({ type: 'scraper:merge', slug: u.slug, bundle: { scraperId: u.scraperId, head: u.head, objects: [], refs: [] }, peerLabel: u.ref.split('/')[2], message: `Apply update ${u.head.slice(0, 8)} from ${u.ref.split('/')[2]} (user consent)` });
-      updMsg = `${u.slug}: ${r?.status}${r?.relation ? ' (' + r.relation + ')' : ''}${r?.conflicts ? ', ' + r.conflicts.length + ' conflict(s): resolve below' : ''}`;
+      updMsg = `${u.slug}: ${r?.status}${r?.reason ? ', ' + r.reason : ''}${r?.relation ? ' (' + r.relation + ')' : ''}${r?.conflicts ? ', ' + r.conflicts.length + ' conflict(s): resolve below' : ''}`;
     } catch (e) { updMsg = e.message; }
     await loadUpdates();
   }
   // ENGINE UPDATE HELD FOR DEVELOPER TRUST (#1164/1): a trusted peer's engine whose new commits are not all by developers
   // you trust waits here; Apply trusts whom you picked and moves the engine, Decline stops offering that version.
   let engUpd = $state(null);
+  // Who wrote the engine this install has: the same list the app cards show.
+  let engineDevs = $state([]);
+  async function loadEngineDevs() { try { engineDevs = (await updSend({ type: 'scraper:developers', slug: 'engine' }))?.developers || []; } catch { engineDevs = []; } }
+  loadEngineDevs();
   async function loadEngUpd() { try { engUpd = (await updSend({ type: 'scraper:engine-update-pending' }))?.pending || null; } catch (e) { updMsg = e.message; } }
   async function applyEngUpd() {
     updMsg = '';
@@ -603,12 +607,17 @@
   const relLabel = { same: 'identical', ahead: 'we are ahead', behind: 'we are behind (clone/ff)', diverged: 'diverged', unrelated: 'unrelated' };
 </script>
 
+{#snippet devList(devs, what)}
+  <div class="g-devs">by {#each devs as d, i (d.id)}{i ? ', ' : ''}{#if d.verified}<a href={'https://github.com/' + d.github} target="_blank" rel="noopener" title="Verified: {d.signed} of {d.commits} commit(s) signed with a key the GitHub account {d.github} publishes">{d.label} ✓</a>{:else}<b class="unv" title="UNVERIFIED: {d.id.startsWith('key:') ? 'signed with a key no known GitHub account publishes' : d.bad ? 'a signature that does not verify' : 'unsigned commits'}. {d.commits} commit(s) · {d.emails.join(', ')}">{d.label}</b>{/if}{#if !d.trusted}<span class="untr" title="Not trusted for {what}: its P2P updates wait for you"> (not trusted)</span>{/if}{/each}</div>
+{/snippet}
+
 <div class="apps">
   <div class="header">
     <h2>Apps <span class="sub">scraper git-seeds — local & peer repos</span></h2>
     <div class="engine-rev" title="The engine (this extension) this install runs, and the newest engine it has received from peers">
       Engine <code>{runningSha ? runningSha.slice(0, 7) : 'unknown'}</code>{#if buildTime} · built {buildTime}{/if}
       {#if engineStale}<span class="er-new">· newer available: <code>{engineHead.slice(0, 7)}</code></span>{:else if engineHead}<span class="er-ok">· up to date</span>{/if}
+      {#if engineDevs.length}{@render devList(engineDevs, 'the engine')}{/if}
     </div>
     <div class="actions">
       <label class="ai"><input type="checkbox" checked={autoInstall} onchange={toggleAutoInstall} /> auto-install peer apps (disabled)</label>
@@ -746,9 +755,7 @@
                 {/if}
               </div>
             {/if}
-            {#if g.developers?.length}
-              <div class="g-devs">by {#each g.developers as d, i (d.id)}{i ? ', ' : ''}{#if d.verified}<a href={'https://github.com/' + d.github} target="_blank" rel="noopener" title="Verified: {d.signed} of {d.commits} commit(s) signed with a key the GitHub account {d.github} publishes">{d.label} ✓</a>{:else}<b class="unv" title="UNVERIFIED: {d.id.startsWith('key:') ? 'signed with a key no known GitHub account publishes' : d.bad ? 'a signature that does not verify' : 'unsigned commits'}. {d.commits} commit(s) · {d.emails.join(', ')}">{d.label}</b>{/if}{#if !d.trusted}<span class="untr" title="Not trusted for this app: its P2P updates wait for you"> (not trusted)</span>{/if}{/each}</div>
-            {/if}
+            {#if g.developers?.length}{@render devList(g.developers, 'this app')}{/if}
             {#if g.sharing}<div class="g-p2p" title="Over P2P the app's code is offered to other installs; the tables named here are exchanged with your trusted peers only. Raw captured traffic is never shared.">{g.sharing.private ? 'P2P: code only. Private: the engine never shares its data' : g.sharing.usesP2p ? `P2P: code, and ${g.sharing.shared.length} table(s) with trusted peers: ${g.sharing.shared.join(', ')}` : 'P2P: code only, no data'}</div>{/if}
             <div class="g-act">
               <span class="g-state">{#if g.peers}offered by {g.peers} peer{g.peers === 1 ? '' : 's'}{/if}</span>
@@ -866,7 +873,8 @@
         <summary>Commits</summary>
         <ul>{#each engUpd.commits || [] as c (c.sha)}<li><code>{c.sha.slice(0, 8)}</code> {c.subject} <span class="sub">{c.author}{c.time ? ', ' + new Date(c.time * 1000).toISOString().slice(0, 16).replace('T', ' ') : ''} · {c.signed}</span></li>{/each}</ul>
       </details>
-      <p><button onclick={applyEngUpd}>Apply</button> <button onclick={declineEngUpd}>Decline (don't offer this version again)</button></p>
+      {#if engUpd.unsigned?.length}<p class="flags"><b>Refused: {engUpd.unsigned.length} new commit(s) without a valid signature ({engUpd.unsigned.slice(0, 5).map((c) => c.sha.slice(0, 8)).join(', ')}). The developer has to sign them.</b></p>{/if}
+      <p><button onclick={applyEngUpd} disabled={!!engUpd.unsigned?.length}>Apply</button> <button onclick={declineEngUpd}>Decline (don't offer this version again)</button></p>
     </div>
   </section>
   {/if}
@@ -881,6 +889,7 @@
         {:else}
           <p><b>{u.slug}</b> from <b>{u.ref.split('/')[2].replace(/^(untrusted|pending)-/, '')}</b> {u.reason === 'developers' ? '(a trusted peer, but not every developer is trusted)' : '(not a trusted source)'}: {RELATION[u.relation] || u.relation}{#if u.kept} · kept for later{/if}</p>
           {#if u.allTrustedSigned}<p><b>All commits signed by trusted signers</b> ({[...new Set(u.commits.map((c) => c.signer))].join(', ')})</p>{:else if u.commits.some((c) => c.sigStatus === 'bad')}<p class="flags"><b>BAD SIGNATURE on at least one commit: review in detail before applying</b></p>{/if}
+          {#if u.unsigned?.length}<p class="flags"><b>Refused: {u.unsigned.length} new commit(s) without a valid signature ({u.unsigned.slice(0, 5).map((c) => c.sha.slice(0, 8)).join(', ')}). The developer has to sign them.</b></p>{/if}
           {#if u.developers?.length}
             <div class="upd-devs">
               <p>{u.developersTrusted ? 'Every developer of this app is trusted by you.' : 'Developers you have not trusted for this app (why it waits):'}</p>

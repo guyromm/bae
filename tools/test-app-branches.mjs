@@ -3,12 +3,14 @@
 //   M1 -> D1 -> D2      dev (app-dev auto-commits)
 //   M1 -> M2            master (an approved review)
 // The producer runs dev (installed D2, store HEAD -> dev). Usage: node tools/test-app-branches.mjs
+import { signTests } from './test-signing.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, readdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { registerHooks } from 'node:module';
+signTests();
 // scraper-git.js imports src/db/migrations.js, which uses Vite's import.meta.glob (build-time only): stubbed to {} here.
 registerHooks({ load(url, ctx, next) {
   const r = next(url, ctx);
@@ -148,6 +150,14 @@ const crashing = { d: eCrash.d, query: async (sql, params) => {
 try { await importBundle(crashing, bOld); } catch { /* the stop */ }
 ok(objsIn && refsOf(eCrash, 'engine')['refs/heads/ext-sqlite'] === M2 && refsOf(eCrash, 'engine')['refs/heads/master'] === M2,
   `engine: a stop mid-import of a behind peer leaves our refs at M2 (got ${String(refsOf(eCrash, 'engine')['refs/heads/ext-sqlite']).slice(0, 7)} / ${String(refsOf(eCrash, 'engine')['refs/heads/master']).slice(0, 7)})`);
+
+// By itself the extension never makes a commit (it can't sign one): a diverged pair waits for a merge in the repo (12-22).
+{
+  const d = mkdb(); await seedStore(d, 'app', [['refs/heads/master', M2], ['HEAD', 'ref: refs/heads/master']], M2);
+  const b = { ...(await exportBundle(prod, 'app')), head: D2 };
+  const r = await mergeScraper(d, 'app', b, { branch: 'refs/heads/master', auto: true });
+  ok(r.status === 'refused' && installedOf(d) === M2 && refsOf(d)['refs/heads/master'] === M2, `auto merge of a diverged pair: refused, nothing moved (got ${r.status})`);
+}
 
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

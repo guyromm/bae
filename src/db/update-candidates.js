@@ -165,6 +165,7 @@ export async function updateCandidate(db, slug, ref) {
   return {
     slug, scraperId, ref, base, head, relation, related, unrelatedHistory: relation === 'unrelated',
     developers: trust?.developers?.map((d) => ({ id: d.id, label: d.label, verified: d.verified, github: d.github, emails: d.emails, commits: d.commits, trusted: d.trusted })) || [],
+    unsigned: trust?.unsigned || [],   // new commits without a valid signature: this update can't be applied
     developersTrusted: !!trust?.ok, reason: String(ref).startsWith('refs/remotes/pending-') ? 'developers' : 'source',
     commits, commitsTruncated: truncated,
     // e2 (the maintainer 11-13): every commit the update brings is signed by a default trusted signer, and it continues what is
@@ -173,39 +174,6 @@ export async function updateCandidate(db, slug, ref) {
     filesChanged: files.length, plus, minus, files: files.slice(0, 500),
     newHosts: [...newHosts].sort(), flags: [...new Set(flags)],
   };
-}
-
-/**
- * SIGNATURE REPORT FOR A TRUSTED MERGE (#884/1, 2026-12-13). Trusted-peer auto-merges never checked signatures; the
- * untrusted path above did. This walks the commits a merge brought (reachable from head, not from base) and verifies
- * each against the pinned signers, the same way. Report-only for now: the caller logs what is not signed by a pinned
- * key; enforcing (routing such a head to the candidate branch) follows once every app's commits are signed.
- */
-export async function signatureReport(db, slug, base, head) {
-  const reg = (await db.query(`SELECT scraper_id FROM scraper WHERE id = $1`, [slug])).rows?.[0];
-  const scraperId = reg?.scraper_id || slug;
-  if (!SHA.test(head || '')) throw new Error('bad head');
-  const read = objReader(db, scraperId);
-  const baseAnc = SHA.test(base || '') ? await ancestors(read, base) : new Set();
-  const counts = { trusted: 0, unsigned: 0, 'unknown-key': 0, bad: 0, missing: 0 };
-  const offenders = []; const seen = new Set(); const stack = [head]; let n = 0, truncated = false;
-  while (stack.length) {
-    const sha = stack.shift();
-    if (seen.has(sha) || baseAnc.has(sha)) continue;
-    seen.add(sha);
-    if (n >= MAX_COMMITS) { truncated = true; break; }
-    n++;
-    const c = await read(sha);
-    if (!c || c.type !== 'commit') { counts.missing++; continue; }
-    const text = bytesToStr(c.payload);
-    const v = await verifyCommitSignature(text, ALLOWED);
-    counts[v.status] = (counts[v.status] || 0) + 1;
-    if (v.status !== 'trusted' && offenders.length < 5) {
-      offenders.push({ sha: sha.slice(0, 8), status: v.status, fingerprint: v.fingerprint || null, subject: parseCommitMeta(c.payload).subject?.slice(0, 60) || '' });
-    }
-    stack.push(...parseCommitMeta(c.payload).parents);
-  }
-  return { slug, base, head, commits: n, truncated, counts, allTrusted: n > 0 && !truncated && counts.trusted === n, offenders };
 }
 
 /** The pinned signers' public keys (base64 blobs), for comparing with an external list (e.g. a GitHub account's signing keys). */

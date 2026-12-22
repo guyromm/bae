@@ -5474,7 +5474,7 @@ async function maybeFetchUntrustedUpdate(peerId, s) {
     let card = null;
     try { card = await _execWorker('scraper:update-card', { slug: localSlug, ref: r.ref }); } catch {}
     if (card && !card.error && card.allTrustedSigned && card.developersTrusted && card.relation === 'continuation' && localSlug !== 'engine') {
-      const m = await _execWorker('scraper:merge', { slug: localSlug, bundle: { scraperId: card.scraperId, head: card.head, objects: [], refs: [] }, peerId, peerLabel: remoteName, message: null, branch: 'refs/heads/master' });
+      const m = await _execWorker('scraper:merge', { slug: localSlug, bundle: { scraperId: card.scraperId, head: card.head, objects: [], refs: [] }, peerId, peerLabel: remoteName, message: null, auto: true, branch: 'refs/heads/master' });
       persistP2p('info', `update from ${peerLabel(peerId)} APPLIED (all ${card.commits.length} commit(s) signed by trusted signers: ${[...new Set(card.commits.map((c) => c.signer))].join(', ')}): '${localSlug}' ${m?.status} -> ${String(card.head).slice(0, 8)}`);
       await refreshInstalledSlugs(); await refreshAndBroadcast(); broadcastState();
       return;
@@ -5673,7 +5673,9 @@ async function maybeAutoPullMerge(peerId, catalog) {
         if (fb?.error) throw new Error(fb.error);
         const tc = await _execWorker('scraper:dev-trust-check', { slug: localSlug, head: theirMaster });
         if (!tc?.ok) {
-          persistP2p('info', `update '${localSlug}' -> ${theirMaster.slice(0, 8)} from ${peerLabel(peerId)} WAITS for the user (Apps, Updates): ` +
+          if (tc?.unsigned?.length) persistP2p('warn', `update '${localSlug}' -> ${theirMaster.slice(0, 8)} from ${peerLabel(peerId)} REFUSED: ${tc.unsigned.length} new commit(s) without a valid signature: ` +
+            tc.unsigned.slice(0, 5).map((c) => `${c.sha.slice(0, 8)} by ${c.author}`).join(', '));
+          else persistP2p('info', `update '${localSlug}' -> ${theirMaster.slice(0, 8)} from ${peerLabel(peerId)} WAITS for the user (Apps, Updates): ` +
             `not trusted for it: ${(tc?.untrusted || []).map((d) => `${d.label}${d.verified ? '' : ' (unverified)'}`).join(', ') || tc?.error || 'no developers read'}`);
           _pullBackoff.ok(pullKey);
           broadcastState();
@@ -5689,20 +5691,6 @@ async function maybeAutoPullMerge(peerId, catalog) {
         logMsg(`auto-pull '${localSlug}' from ${peerLabel(peerId)}: refused (${r.reason})`);
       } else {
         logMsg(`auto-pull '${localSlug}' from ${peerLabel(peerId)}: ${r.status}${r.relation?' ('+r.relation+')':''}${r.head?' → '+String(r.head).slice(0,8):''}${r.status!=='noop'?' (re-instantiated if enabled)':''}`);
-        // SIGNATURE CHECK ON THE TRUSTED PATH, REPORT-ONLY (#884/1, 2026-12-13). Trusted auto-merges never checked who
-        // signed what they brought in (only untrusted updates did). Every commit the merge added (from our master before
-        // it to the peer's master) is verified against the pinned signers; anything not signed by a pinned key is
-        // persisted as a warning. Enforcing (sending such a head to the candidate branch instead) follows once every app
-        // repo signs its commits.
-        if (r.status !== 'noop') {
-          _execWorker('scraper:signature-report', { slug: localSlug, base: localHead, head: theirMaster }).then((rep) => {
-            if (!rep || rep.allTrusted) return;
-            const c = rep.counts || {};
-            persistP2p('warn', `signature check (report-only, #884/1): '${localSlug}' from ${peerLabel(peerId)} brought ${rep.commits} commit(s): ` +
-              `${c.trusted || 0} signed by a pinned key, ${c.unsigned || 0} unsigned, ${c['unknown-key'] || 0} unknown key, ${c.bad || 0} bad` +
-              `${rep.truncated ? ' (truncated)' : ''}; e.g. ${(rep.offenders || []).map((o) => `${o.sha} ${o.status}`).join(', ')}`);
-          }).catch((e) => logMsg(`signature check '${localSlug}' failed: ${e?.message || e}`));
-        }
         // SELF-HEAL the whitelist across peer_id rotation: a row may have matched by
         // peer_label (its stored peer_id is a now-dead incarnation of this peer). Rewrite
         // peer_id to the LIVE id (and refresh peer_label) so future exact-id matches work

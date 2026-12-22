@@ -33,7 +33,7 @@ import { SCHEMA_VERSION, runMigrations, engineMigrationStatus, engineMigrationCo
 import { appMigrationStatusFor, appMigrationConsent, appMigrateDownFor } from '../db/scraper-git.js';
 import { generateInstanceKey, validInstanceKey, signObject, generateEncKey, sealFor, openSealed, fingerprint, verifyObject } from '../shared/instance-key.js';
 import { appDevelopers, appTrustDecided, setDevTrust, devTrustCheck, appSharing } from '../db/app-developers.js';
-import { updateCandidate, listUpdateCandidates, keepCandidate, purgeCandidate, isIgnoredUpdate, signatureReport, pinnedSignerKeys } from '../db/update-candidates.js';
+import { updateCandidate, listUpdateCandidates, keepCandidate, purgeCandidate, isIgnoredUpdate, pinnedSignerKeys } from '../db/update-candidates.js';
 import { checkoutScraper, checkoutScraperWithGit, instantiateScraper, exportBundle, importBundle, repoSummary, objectIndex, exportBundlePlan, exportObjects, importObjectsPart, exportGraph, analyzeGenealogy, cloneScraper, mergeScraper, finalizeMerge, fetchPeerAsBranch, recordCodeEvent, missingCommits, headContains, engineBuildRef, commitTimeMs, applyHeldEngineUpdate } from '../db/scraper-git.js';
 import { enabledScraperRuntimes } from './scraper-runtime.js';
 import { describeMeta, findDecl, checkValue, unsetSettings, ENGINE_META_KEYS } from './meta-keys.js';
@@ -1771,7 +1771,7 @@ self.onmessage = async (e) => {
       case 'scraper:developers': {
         const devs = await appDevelopers(db, payload.slug);
         let sharing = null;
-        try { sharing = appSharing(await checkoutScraper(db, payload.slug)); } catch (e) { sharing = { error: String(e?.message || e) }; }
+        if (payload.slug !== 'engine') try { sharing = appSharing(await checkoutScraper(db, payload.slug)); } catch (e) { sharing = { error: String(e?.message || e) }; }
         result = { slug: payload.slug, developers: devs, trustDecided: await appTrustDecided(db, payload.slug, devs), sharing };
         break;
       }
@@ -1878,7 +1878,7 @@ self.onmessage = async (e) => {
         const when = Math.floor(Date.now() / 1000);
         // payload.branch (e.g. 'refs/heads/master', from auto-pull) merges into that branch; the app is re-instantiated
         // only when installed_sha moved with it (r.installed), never for a master that moved under an installed dev.
-        const r = await mergeScraper(db, payload.slug, payload.bundle, { when, message: payload.message || null, branch: payload.branch || null });
+        const r = await mergeScraper(db, payload.slug, payload.bundle, { when, message: payload.message || null, branch: payload.branch || null, auto: !!payload.auto });
         if (r.installed === false && (r.status === 'merged' || r.status === 'fast-forward')) {
           log('scraper', `merge ${payload.slug}: ${payload.branch} moved to ${String(r.head).slice(0, 8)}; the installed ${String((await db.query(`SELECT installed_sha FROM scraper WHERE id = $1`, [payload.slug])).rows[0]?.installed_sha).slice(0, 8)} is another branch and stays (merge master into it to run it)`, 'warn');
         } else if (r.status === 'merged' || r.status === 'fast-forward') {
@@ -1999,7 +1999,6 @@ self.onmessage = async (e) => {
         break;
       }
       case 'scraper:update-card': { result = await updateCandidate(db, payload.slug, payload.ref); break; }
-      case 'scraper:signature-report': { result = await signatureReport(db, payload.slug, payload.base, payload.head); break; }   // #884/1
       case 'scraper:pinned-signers': { result = { signers: pinnedSignerKeys() }; break; }
       case 'identity:get': { const k = await getInstanceKey(); result = { fp: k.fp, pub: k.pub, created: k.created }; break; }   // #884/2
       // APP PAGES SIGN ROWS (#884/3): { table, row } -> { fp, pub, sig } for a table that declares signedRows. Only the

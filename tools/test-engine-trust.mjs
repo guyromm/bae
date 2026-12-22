@@ -8,6 +8,7 @@ import { mkdtempSync, readFileSync, readdirSync, writeFileSync, rmSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { registerHooks } from 'node:module';
+import { signArgs, testKey } from './test-signing.mjs';
 registerHooks({ load(url, ctx, next) {
   const r = next(url, ctx);
   if (url.includes('/src/') && r.source) {
@@ -32,17 +33,20 @@ const mkdb = () => {
 };
 
 const dir = mkdtempSync(join(tmpdir(), 'engine-trust-'));
-const g = (who, ...a) => execFileSync('git', ['-C', dir, '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8',
+let sign = true;
+const g = (who, ...a) => execFileSync('git', ['-C', dir, ...(sign ? signArgs(who) : ['-c', 'commit.gpgsign=false']), ...a], { encoding: 'utf8',
   env: { ...process.env, GIT_AUTHOR_NAME: who, GIT_AUTHOR_EMAIL: `${who}@x`, GIT_COMMITTER_NAME: who, GIT_COMMITTER_EMAIL: `${who}@x` } }).trim();
 g('t', 'init', '-q', '-b', 'ext-sqlite');
 const commit = (who, f) => { writeFileSync(join(dir, f), f); g(who, 'add', '-A'); g(who, 'commit', '-q', '-m', `add ${f}`); return g(who, 'rev-parse', 'HEAD'); };
 const A1 = commit('alice', 'a1'), A2 = commit('alice', 'a2'), A3 = commit('alice', 'a3'), B4 = commit('bob', 'b4');
+sign = false; const U5 = commit('alice', 'u5'); sign = true;   // unsigned, naming a trusted developer
 const objects = [];
 for (const ab of readdirSync(join(dir, '.git/objects')).filter((x) => /^[0-9a-f]{2}$/.test(x)))
   for (const rest of readdirSync(join(dir, '.git/objects', ab)))
     objects.push({ sha: ab + rest, type: g('t', 'cat-file', '-t', ab + rest), hex: readFileSync(join(dir, '.git/objects', ab, rest)).toString('hex') });
 rmSync(dir, { recursive: true, force: true });
 
+const keyOf = Object.fromEntries(['alice', 'bob'].map((w) => [w, 'key:' + execFileSync('ssh-keygen', ['-lf', testKey(w) + '.pub'], { encoding: 'utf8' }).split(' ')[1]]));
 const setup = async () => {
   const db = mkdb();
   for (const o of objects) await db.query(`INSERT INTO scraper_git_object (scraper_id, sha, type, content) VALUES ('engine', ?, ?, x'${o.hex}')`, [o.sha, o.type]);
@@ -61,7 +65,7 @@ const pending = async (db) => { const v = (await db.query(`SELECT value FROM _me
   const r = await importBundle(db, bundle(A3), { sourceKind: 'peer', sourceRef: 'p1' });
   ok(!r.heldForTrust, '1: not held');
   ok(await inst(db) === A3 && await ref(db) === A3, '1: engine moved to A3');
-  ok((await db.query(`SELECT how FROM dev_trust WHERE dev = 'email:alice@x' AND app = 'engine'`)).rows[0]?.how === 'existing', '1: alice seeded as existing');
+  ok((await db.query(`SELECT how FROM dev_trust WHERE dev = '${keyOf.alice}' AND app = 'engine'`)).rows[0]?.how === 'existing', '1: alice seeded as existing');
   ok(!(await pending(db)), '1: nothing pending');
 }
 // 2. A new commit by an untrusted developer: held, nothing moves; Apply with trust moves it.
@@ -80,9 +84,9 @@ const pending = async (db) => { const v = (await db.query(`SELECT value FROM _me
 {
   const db = await setup();
   await importBundle(db, bundle(A2), { sourceKind: 'peer' });   // no-op import: nothing new
-  await db.query(`INSERT INTO dev_trust (dev, app, how) VALUES ('email:bob@x', 'engine', 'user')`);
+  await db.query(`INSERT INTO dev_trust (dev, app, how) VALUES ('${keyOf.bob}', 'engine', 'user')`);
   await db.query(`INSERT INTO app_trust (app, how, head) VALUES ('engine', 'existing', ?)`, [A2]);
-  await db.query(`INSERT INTO dev_trust (dev, app, how) VALUES ('email:alice@x', '*', 'user')`);
+  await db.query(`INSERT INTO dev_trust (dev, app, how) VALUES ('${keyOf.alice}', '*', 'user')`);
   const r = await importBundle(db, bundle(B4), { sourceKind: 'peer' });
   ok(!r.heldForTrust && await inst(db) === B4, '3: trusted bob, applied');
 }
@@ -103,6 +107,18 @@ const pending = async (db) => { const v = (await db.query(`SELECT value FROM _me
   db.query = (sql, params) => { if (/hex\(content\)/.test(sql) && !/sha = /.test(sql)) reads.push(sql); return q(sql, params); };
   await importBundle(db, bundle(A3), { sourceKind: 'peer' });
   ok(reads.length === 1 && /type = 'commit'/.test(reads[0]), `5: one commits-only read of the store: ${reads.length}`);
+}
+// 6. An unsigned new commit is refused even when it names a trusted developer, and Apply refuses it too (12-22).
+{
+  const db = await setup();
+  await db.query(`INSERT INTO app_trust (app, how, head) VALUES ('engine', 'existing', ?)`, [A2]);
+  for (const d of ['email:alice@x', keyOf.alice, keyOf.bob]) await db.query(`INSERT INTO dev_trust (dev, app, how) VALUES (?, '*', 'user')`, [d]);
+  const r = await importBundle(db, bundle(U5), { sourceKind: 'peer' });
+  const p = await pending(db);
+  ok(r.heldForTrust && await inst(db) === A2 && await ref(db) === A2, '6: nothing moved');
+  ok(p?.unsigned?.length === 1 && p.unsigned[0].sha === U5, '6: the unsigned commit is named');
+  let e = null; try { await applyHeldEngineUpdate(db, p); } catch (x) { e = x.message; }
+  ok(/without a valid signature/.test(e || '') && await inst(db) === A2, `6: Apply refused (${e})`);
 }
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

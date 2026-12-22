@@ -52,6 +52,12 @@ while true; do
     since=$(awk -F'\t' -v k="$key" '$1==k {print $2; exit}' "$STATE"); since=${since:-$now}
     newstate+="$key"$'\t'"$since"$'\n'
     mins=$(( (now - since) / 60 ))
+    # Already fetched and waiting on Apps > Updates (developer trust, or an unsigned commit): nothing to merge by hand.
+    waits=$(q "SELECT COUNT(*) FROM scraper_git_ref WHERE sha='$phead' AND ref LIKE 'refs/remotes/pending-%'")
+    if [ "$mins" -ge "$STUCK_MIN" ] && [ "${waits:-0}" != "0" ]; then
+      P+=("app $slug: peer $peer's ${phead:0:8} WAITS FOR APPROVAL on Apps > Updates (${mins}min): a developer not trusted yet, or an unsigned commit; the page says which. Not a merge problem")
+      continue
+    fi
     [ "$mins" -ge "$STUCK_MIN" ] && P+=("app $slug: peer $peer at ${phead:0:8}, ours ${lhead:0:8} — unchanged ${mins}min (diverged/conflict or not pulled). Pull the peer branch (p2p:pull-peer-branch), merge in apps/$slug, push, re-enable")
   done <<< "$heads"
   printf '%s' "$newstate" > "$STATE"

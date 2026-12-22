@@ -3,12 +3,14 @@
 // DISABLED, and the git objects are keyed by the manifest's scraperId. Runs tools/app.mjs for real against a node:sqlite
 // stand-in for tools/db.mjs (same flags: -tA / --json, SQL as argv or stdin), in a temp copy of the tree.
 // Usage: node tools/test-app-push-register.mjs
+import { signTests } from './test-signing.mjs';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, copyFileSync, symlinkSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
+signTests();
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const T = mkdtempSync(join(tmpdir(), 'app-push-reg-'));
@@ -75,6 +77,23 @@ else { st.run(); if (json) process.stdout.write('[]'); }
   mkRepo('clash', { tablePrefix: 'oth_' });
   const r5 = app('clash', 'push');
   ok(r5.code !== 0 && /already used by installed app 'other'/.test(r5.out) && !q(`SELECT 1 FROM scraper WHERE id='clash'`).length, 'prefix clash: refused, no row');
+
+  console.log('unsigned commits');
+  const pushed = () => q(`SELECT sha FROM scraper_git_ref WHERE scraper_id='demo-app' AND ref='refs/heads/master'`)[0]?.sha;
+  const G = (d, ...x) => execFileSync('git', ['-C', d, ...x], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } }).trim();
+  const was = pushed();
+  G(d1, '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'unsigned work');
+  const u = app('demo', 'push');
+  ok(u.code !== 0 && /not signed/.test(u.out) && /unsigned work/.test(u.out) && pushed() === was, 'an unsigned commit: push refused, the store unchanged');
+  G(d1, 'commit', '-q', '--allow-empty', '-m', 'signed on top');
+  const u2 = app('demo', 'push');
+  ok(u2.code !== 0 && /unsigned work/.test(u2.out) && pushed() === was, 'a signed commit on top does not vouch for it: still refused');
+  const d9 = mkRepo('forged', { scraperId: 'forged', name: 'F', description: 'f', tablePrefix: 'forged_' });
+  const raw = G(d9, 'cat-file', 'commit', 'HEAD') + '\n';
+  const bad = execFileSync('git', ['-C', d9, 'hash-object', '-t', 'commit', '-w', '--stdin'], { input: raw.replace(/init\n$/, 'changed\n'), encoding: 'utf8' }).trim();
+  G(d9, 'switch', '-q', '-C', 'master', bad);
+  const u3 = app('forged', 'push');
+  ok(u3.code !== 0 && /does not verify/.test(u3.out) && !q(`SELECT 1 FROM scraper WHERE id='forged'`).length, 'a signature that does not match its commit: refused, nothing registered');
 } finally {
   rmSync(T, { recursive: true, force: true });
 }
