@@ -2,12 +2,14 @@
 // and real git objects. The P2P leg is simulated with the same helpers the offscreen calls through the worker:
 // objectIndex (our have-list) -> exportBundlePlan + exportObjects (peer) -> importObjectsPart (non-final parts) ->
 // mergeScraper (final part: head + refs + its objects). Usage: node tools/test-bundle-v2-pull.mjs
+import { signTests } from './test-signing.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, readdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { registerHooks } from 'node:module';
+signTests();
 // scraper-git.js imports src/db/migrations.js, which uses Vite's import.meta.glob (build-time only): stubbed to {} here.
 registerHooks({ load(url, ctx, next) {
   const r = next(url, ctx);

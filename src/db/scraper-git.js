@@ -15,6 +15,8 @@ import { applyScraperPackage } from './migrations.js';
 import { asApp, syncAppGuard, adoptPrivateRawRows } from './app-guard.js';
 import { appMigrationStatus, appMigrateDown, consentKey } from './app-migrations.js';
 import { engineUpdateTrust } from './app-developers.js';
+import { verifyCommitSignature } from '../shared/sshsig.js';
+import { UNSIGNED_HISTORY } from '../shared/unsigned-history.js';
 
 // Append a code-transfer audit row (p2p_code_history) — the code-side analogue of
 // p2p_ingest_history. Best-effort: never let an audit-write failure break the operation
@@ -31,6 +33,22 @@ export async function recordCodeEvent(db, e = {}) {
     );
   } catch { /* audit is best-effort */ }
 }
+
+// UNSIGNED COMMITS ARE REFUSED (the maintainer 12-22, src/shared/unsigned-history.js), app and engine, whoever sent them and
+// whoever clicks: every path that installs a peer's commits (mergeScraper, importBundle, cloneScraper, a held engine
+// update) calls this with the commits it would newly bring. Who the signer is, is the developer trust's question.
+async function refuseUnsigned(slug, objects, shas) {
+  const bad = [];
+  for (const sha of shas) {
+    if (UNSIGNED_HISTORY.has(sha) || !objects.has(sha)) continue;
+    const o = await readObject(objects, sha);
+    if (o.type !== 'commit') continue;
+    const v = await verifyCommitSignature(bytesToStr(o.payload), []);
+    if (v.status !== 'trusted' && v.status !== 'unknown-key') bad.push(sha);
+  }
+  if (bad.length) throw new Error(`refused '${slug}': ${bad.length} commit(s) without a valid signature (${bad.slice(0, 3).map((s) => s.slice(0, 8)).join(', ')}${bad.length > 3 ? ', …' : ''})`);
+}
+const bundleObjects = (bundle) => new Map((bundle?.objects || []).filter((o) => o?.sha && o?.hex).map((o) => [o.sha, hexToBytes(o.hex)]));
 
 // ---- DB object store (one repo) ----
 async function loadRepo(db, scraperId) {
@@ -735,6 +753,7 @@ export async function importBundle(db, bundle, { sourceKind = 'peer', sourceRef 
   else if (slug !== 'engine') {
     const cur = (await db.query(`SELECT installed_sha FROM scraper WHERE id = $1`, [slug]))?.rows?.[0];
     appRefs = cur?.installed_sha ? [] : peerAppRefs(bundle);
+    if (appRefs.length && head) { const o = bundleObjects(bundle); await refuseUnsigned(slug, o, await ancestorSet(o, head)); }
   }
   const { objImported, totalObjects } = await importObjectsAndRefs(db, scraperId, bundle.objects, appRefs);
   // Read once, after the bundle's objects are in; nothing below adds any.
@@ -842,7 +861,7 @@ export async function importBundle(db, bundle, { sourceKind = 'peer', sourceRef 
       } catch (e) { err = String(e?.message || e).slice(0, 300); }
       if (err || !t.ok) {
         engineHeld = { head: head || moved[0].sha, refs: moved, from: sourceRef || null, at: new Date().toISOString(), error: err,
-                       developers: t?.developers || [], untrusted: t?.untrusted || [], commits: t?.commits || [], count: t?.count || 0 };
+                       developers: t?.developers || [], untrusted: t?.untrusted || [], unsigned: t?.unsigned || [], commits: t?.commits || [], count: t?.count || 0 };
         const declined = (await db.query(`SELECT value FROM _meta WHERE key = 'engine_update_declined'`)).rows?.[0]?.value;
         if (declined !== engineHeld.head) {
           await db.query(`INSERT INTO _meta (key, value) VALUES ('engine_update_pending', $1) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, [JSON.stringify(engineHeld)]);
@@ -921,6 +940,12 @@ export async function applyHeldEngineUpdate(db, held) {
   const inst = (await db.query(`SELECT installed_sha FROM scraper WHERE id = 'engine'`)).rows?.[0]?.installed_sha || null;
   const objects = await loadCommits(db, scraperId);
   const grafts = await loadGrafts(db, 'engine');
+  {
+    const isSha = (x) => /^[0-9a-f]{40}$|^[0-9a-f]{64}$/.test(x || ''), have = new Set(), fresh = new Set();
+    for (const h of [inst, ...cur.values()]) if (isSha(h) && !have.has(h)) for (const a of await ancestorSet(objects, h, grafts)) have.add(a);
+    for (const h of [held.head, ...(held.refs || []).map((r) => r.sha)]) if (isSha(h)) for (const a of await ancestorSet(objects, h, grafts)) if (!have.has(a)) fresh.add(a);
+    await refuseUnsigned('engine', objects, fresh);
+  }
   const written = [], refused = [];
   for (const r of held.refs || []) {
     if (r.ref === 'HEAD' || !/^[0-9a-f]{40}$|^[0-9a-f]{64}$/.test(r.sha || '')) continue;
@@ -1125,7 +1150,7 @@ export async function headContains(db, slug, sha, cap = 20000) {
 // our master, which is what peers pull from us, behind. installed_sha follows only when it was at that branch's tip (a
 // consumer); otherwise the result says installed: false and the developer merges master into dev. Without `branch`, or
 // when our store has no such branch, it merges into the installed head as before.
-export async function mergeScraper(db, slug, bundle, { when = 0, message = null, branch = null } = {}) {
+export async function mergeScraper(db, slug, bundle, { when = 0, message = null, branch = null, auto = false } = {}) {
   const { scraperId, installedSha } = await repoIdFor(db, slug);
   const { objects, refs } = await loadRepoWithBundle(db, scraperId, bundle);
   const branchSha = branch ? refs.get(branch) : null;
@@ -1141,6 +1166,12 @@ export async function mergeScraper(db, slug, bundle, { when = 0, message = null,
   const ancOurs = await ancestorSet(objects, ourHead, grafts);
   const ancTheirs = await ancestorSet(objects, theirHead, grafts);
   if (ancOurs.has(theirHead)) return { status: 'noop', relation: 'ahead', head: ourHead, backfilled: await backfillMissing(db, scraperId, bundle) };
+
+  {
+    const have = new Set(ancOurs);
+    for (const [r, h] of [['installed', installedSha], ...refs]) if (r === 'installed' || r.startsWith('refs/heads/')) if (h && !have.has(h)) for (const a of await ancestorSet(objects, h, grafts)) have.add(a);
+    await refuseUnsigned(slug, objects, [...ancTheirs].filter((x) => !have.has(x)));
+  }
 
   // BEHIND → fast-forward: their head builds on ours. Import their objects, advance ref.
   if (ancTheirs.has(ourHead)) {
@@ -1207,7 +1238,10 @@ export async function mergeScraper(db, slug, bundle, { when = 0, message = null,
     };
   }
 
-  // Clean auto-merge: write the merged tree + a 2-parent merge commit, advance HEAD.
+  // The extension has no signing key, so by itself it never makes a commit (12-22: unsigned commits are refused, and peers
+  // would refuse this one). A diverged pair is merged in the repo, where commits are signed.
+  if (auto) return { status: 'refused', relation: 'diverged', reason: 'both sides have new commits: merge them in the repo, so the merge commit is signed' };
+  // Clean merge asked for by the user: write the merged tree + a 2-parent merge commit, advance HEAD.
   const head = await commitMerge(db, scraperId, slug, merged, [ourHead, theirHead],
     message || `Merge peer ${theirHead.slice(0, 8)} into ${slug}`, when, advance);
   return { status: 'merged', relation: 'diverged', head, base, installed };
@@ -1476,6 +1510,7 @@ export async function cloneScraper(db, bundle, asSlug, { fork = false, tablePref
   // (same repo, shared objects, just a new local name/prefix).
   const targetScraperId = fork ? asSlug : bundle.scraperId;
   const head = peerMasterOf(bundle) || bundle.head || null;   // the peer's master, not its dev (#20/5 part 3)
+  if (head) { const o = bundleObjects(bundle); await refuseUnsigned(asSlug, o, await ancestorSet(o, head)); }
   const { objImported, totalObjects } = await importObjectsAndRefs(db, targetScraperId, bundle.objects, peerAppRefs(bundle));
   await db.query(
     `INSERT INTO scraper (id, scraper_id, table_prefix, installed_sha, enabled, source_kind, source_ref)

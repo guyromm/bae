@@ -22,6 +22,7 @@ import { tmpdir, homedir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkStamp } from './bundle-stamp.mjs';
+import { ensureSigning, unsignedCommits, refusal } from './signed-gate.mjs';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(SCRIPT_DIR, '..');
@@ -111,6 +112,18 @@ function graftedOnto(slug, storeSha, local, dir) {
 function push(slug, dir, { install = false } = {}) {
   dir = dir || defaultDir(slug);
   if (!existsSync(join(dir, '.git'))) die(`${dir} is not a git repo (run: git -C ${dir} init && git -C ${dir} add -A && git -C ${dir} commit)`);
+  // SIGNED COMMITS ONLY (tools/signed-gate.mjs), before anything is written or registered: HEAD's whole history, and what
+  // the other branches add to the store.
+  {
+    const on = ensureSigning(dir);
+    const known = sqlRows(`SELECT sha FROM scraper_git_ref WHERE scraper_id='${q(repoId(slug))}' AND ref LIKE 'refs/%'`).map((r) => r.sha);
+    const head = git(dir, ['rev-parse', 'HEAD']).trim();
+    const heads = git(dir, ['for-each-ref', '--format=%(objectname)', 'refs/heads']).split('\n').filter((s) => s && s !== head && !known.includes(s));
+    const bad = unsignedCommits(dir, [head], known);
+    const seen = new Set(bad.map((b) => b.sha));
+    for (const b of heads.length ? unsignedCommits(dir, heads, known, true) : []) if (!seen.has(b.sha)) bad.push(b);
+    if (bad.length) die(refusal(slug, bad, on));
+  }
   registerIfMissing(slug, dir);
   const sid = repoId(slug);
 

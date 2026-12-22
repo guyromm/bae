@@ -14,9 +14,12 @@
 //     itself runs on its signature).
 //   - A P2P update applies by itself only when every developer of the app at the new head is trusted for it
 //     (devTrustCheck); otherwise it waits on the Apps page with what it adds (update-candidates.js).
+//   - A NEW commit without a valid signature is refused whoever it names, for apps and the engine (the maintainer 12-22):
+//     an email in a commit proves nothing, so trust in an 'email:' developer covers only the history already held.
 import { tableSharedOverP2p } from '../shared/p2p-policy.js';
 import { parseCommitMeta, inflate, bytesToStr } from './scraper-git.js';
 import { verifyCommitSignature } from '../shared/sshsig.js';
+import { UNSIGNED_HISTORY } from '../shared/unsigned-history.js';
 
 const SHA = /^[0-9a-f]{40}$|^[0-9a-f]{64}$/;
 const MAX_WALK = 20000;
@@ -207,12 +210,27 @@ export async function setDevTrust(db, slug, answers = [], { decided = true } = {
   return { ok: true };
 }
 
+const unsignedOf = (rows) => rows.filter((r) => r.status !== 'signed' && !UNSIGNED_HISTORY.has(r.sha))
+  .map((r) => ({ sha: r.sha, status: r.status, author: r.author_email || r.author_name || '?' }));
+
+// The commits an update to `head` would bring (not reachable from what is installed or from our own branches) that have no
+// valid signature. Empty = none.
+async function newUnsigned(db, slug, head) {
+  const reg = await scraperRow(db, slug);
+  const cached = await sigCache(db, reg.scraperId);
+  const ours = ((await db.query(`SELECT sha FROM scraper_git_ref WHERE scraper_id = $1 AND ref LIKE 'refs/heads/%' AND ref NOT LIKE 'refs/heads/peers/%'`, [reg.scraperId])).rows || []).map((r) => r.sha);
+  const have = new Set();
+  for (const h of [reg.installed_sha, ...ours]) if (h && !have.has(h)) for (const r of await commitSigs(db, reg.scraperId, h, cached)) have.add(r.sha);
+  return unsignedOf((await commitSigs(db, reg.scraperId, head, cached)).filter((r) => !have.has(r.sha)));
+}
+
 // May an update to `head` apply by itself? Only when every developer in the app's history at that head is trusted for it.
 export async function devTrustCheck(db, slug, head) {
   await appTrustDecided(db, slug);
   const devs = await appDevelopers(db, slug, { head });
   const untrusted = devs.filter((d) => !d.trusted);
-  return { slug, head, ok: devs.length > 0 && untrusted.length === 0, developers: devs, untrusted: untrusted.map((d) => ({ id: d.id, label: d.label, verified: d.verified, commits: d.commits })) };
+  const unsigned = await newUnsigned(db, slug, head);
+  return { slug, head, ok: devs.length > 0 && untrusted.length === 0 && unsigned.length === 0, unsigned, developers: devs, untrusted: untrusted.map((d) => ({ id: d.id, label: d.label, verified: d.verified, commits: d.commits })) };
 }
 
 // What an app shares over P2P, explained per table, from its manifest and schema files (co = checkoutScraper()).
@@ -282,6 +300,6 @@ export async function engineUpdateTrust(db, shas, held = []) {
     const login = r.status === 'signed' && r.key_b64 ? keys.get(r.key_b64) : null;
     commits.push({ sha: r.sha, subject, author: r.author_name || r.author_email, time: r.time, signed: login ? `signed by ${login} ✓` : r.status });
   }
-  const untrusted = devs.filter((d) => !d.trusted);
-  return { ok: rows.length > 0 && untrusted.length === 0, developers: devs, untrusted: untrusted.map((d) => ({ id: d.id, label: d.label, verified: d.verified, commits: d.commits })), commits, count: rows.length };
+  const untrusted = devs.filter((d) => !d.trusted), unsigned = unsignedOf(rows);
+  return { ok: rows.length > 0 && untrusted.length === 0 && unsigned.length === 0, unsigned, developers: devs, untrusted: untrusted.map((d) => ({ id: d.id, label: d.label, verified: d.verified, commits: d.commits })), commits, count: rows.length };
 }

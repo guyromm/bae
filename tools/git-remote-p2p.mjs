@@ -15,6 +15,7 @@
 // Objects are the EXACT on-disk loose form (zlib "<type> <len>\0<payload>"), moved
 // verbatim hex-encoded — so native git here and the in-extension engine read the same
 // bytes. We read/write the LOCAL repo's .git/objects directly (git sets GIT_DIR).
+import { ensureSigning, unsignedCommits, refusal } from './signed-gate.mjs';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
@@ -138,6 +139,13 @@ const local = {
     const sid = repoId(SLUG);
     const gitDir = localGitDir();
     const sha = execFileSync('git', ['rev-parse', srcRef], { encoding: 'utf8' }).trim();
+    // SIGNED COMMITS ONLY (tools/signed-gate.mjs), checked first: nothing unsigned enters the store.
+    {
+      const on = ensureSigning(null);
+      const known = sqlRows(`SELECT sha FROM scraper_git_ref WHERE scraper_id='${qq(sid)}' AND ref LIKE 'refs/%'`).map((r) => r.sha);
+      const bad = unsignedCommits(null, [sha], known);
+      if (bad.length) throw new Error(refusal(SLUG, bad, on));
+    }
     // SCHEMA MIGRATION GATE (docs/APP-SCHEMA-MIGRATIONS.md): an app OR ENGINE rev published into the DB
     // store reaches peers over P2P (engine: via engine-autoupdate), so a schema change without verified
     // up/down migrations is refused here. The checker detects the engine repo itself (sql/schema +

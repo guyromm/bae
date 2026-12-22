@@ -5,12 +5,14 @@
 //         O2 -> Q       a private commit whose tree equals P2's (the equal-tree hazard)
 // Across the graft (one head public, the other private) only a fast-forward is allowed; anything else is refused.
 // The graft row (P, extra parent O2) makes O2 count as P's parent for ancestry only. Usage: node tools/test-code-graft.mjs
+import { signTests } from './test-signing.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { registerHooks } from 'node:module';
+signTests();
 // scraper-git.js imports src/db/migrations.js, which uses Vite's import.meta.glob (build-time only): stubbed to {} here.
 registerHooks({ load(url, ctx, next) {
   const r = next(url, ctx);
@@ -56,8 +58,8 @@ put('README.md', 'public\n');
 const P = commit('P');
 put('c.txt', 'public change\n');
 const P2 = commit('P2');
-const Q = g('commit-tree', `${P2}^{tree}`, '-p', O2, '-m', 'Q');
-const M = g('commit-tree', `${P2}^{tree}`, '-p', P2, '-p', O3, '-m', 'M: a public head that merged private history');
+const Q = g('commit-tree', '-S', `${P2}^{tree}`, '-p', O2, '-m', 'Q');
+const M = g('commit-tree', '-S', `${P2}^{tree}`, '-p', P2, '-p', O3, '-m', 'M: a public head that merged private history');
 const blobOf = (path, c) => g('rev-parse', `${c}:${path}`);
 const DISTBLOB = blobOf('dist/x.js', O2), CLAUDEBLOB = blobOf('CLAUDE.md', O2);
 const objects = [];
