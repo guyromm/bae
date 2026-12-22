@@ -1069,7 +1069,7 @@ async function refreshEngineCatalog() {
     _lastCatalogSig = sig;
     logMsg(`engine catalog now advertises ${scrapers.length}: ${sig || '(none)'}${shareDisabled ? ' [incl. disabled]' : ''}`);
   }
-  localEngineCatalog = { displayName, scrapers, identity: await signedIdentity(displayName, scrapers) };
+  localEngineCatalog = { displayName, scrapers, cards: 1, identity: await signedIdentity(displayName, scrapers) };
 }
 
 // SIGNED STATUS (#884/2, forum stage 0). The catalog carries this instance's public key and a status record signed by
@@ -1770,6 +1770,8 @@ function wireCodeRoom(room, kind) {
     sendBundle: room.makeAction('sendbundle'),
     reqGraph: room.makeAction('reqgraph'),
     sendGraph: room.makeAction('sendgraph'),
+    reqCard: room.makeAction('reqcard'),
+    sendCard: room.makeAction('sendcard'),
   };
   _codeRooms.set(kind, acts);
   if (kind === 'disc') _discCatalogAction = acts.catalog;
@@ -1973,6 +1975,42 @@ function wireCodeRoom(room, kind) {
     }
   };
 
+  // APP CARDS (#37/10): name, texts, sites and logo of apps we advertise, asked by a peer that does not have them. Served
+  // under the same rule as the code: what is in our catalog, and outside the public room only to whom we would send code.
+  acts.reqCard.onMessage = async (req, context) => {
+    const peerId = context.peerId;
+    if (kind === 'pub' ? !(await publicCodeOn()) : zipRoom() && !isTrustGroupPeer(peerId) ? (!zipParentRoom() || !zipMember(peerId)) : !isTrustGroupPeer(peerId) && !(await publicCodeOn())) return;
+    const slugs = req.slugs.filter((x) => localEngineCatalog?.scrapers?.some((y) => y?.slug === x) && !(zipRoom() && !isTrustGroupPeer(peerId) && !zipCodeOutAllowed(zent(), x)));
+    if (!slugs.length) return;
+    try { const r = await _execWorker('scraper:export-cards', { slugs }); if (r?.cards?.length) acts.sendCard.send({ cards: r.cards }, { target: peerId }); }
+    catch (e) { logMsg(`app cards for ${peerLabel(peerId)} failed: ${e.message}`); }
+  };
+  acts.sendCard.onMessage = async (msg, context) => {
+    const peerId = context.peerId, asked = _cardsAsked.get(peerId);
+    const cards = msg.cards.filter((c) => asked?.delete(c.slug));   // only what we asked this peer for, once
+    if (!cards.length) return;
+    try { await _execWorker('scraper:cards-store', { cards, from: discPeers.get(peerId)?.displayName || peerLabel(peerId), trusted: isTrustGroupPeer(peerId) }); logMsg(`${cards.length} app card(s) from ${peerLabel(peerId)}`); }
+    catch (e) { logMsg(`storing app cards from ${peerLabel(peerId)} failed: ${e.message}`); }
+  };
+  // Ask for the cards of a peer's apps we neither have nor hold a card for. Once per (peer name, app version) an hour.
+  const askCards = async (peerId, catalog) => {
+    if (!catalog.cards) return;   // an older engine
+    const who = `${kind}:${catalog.displayName || peerLabel(peerId)}`, now = Date.now();
+    const apps = (catalog.scrapers || []).filter((x) => x?.slug && !x.isEngine && !_installedSlugs.has(x.slug) && !(now - (_cardAskAt.get(`${who}:${x.slug}:${x.head}`) || 0) < 3600_000)).map((x) => ({ slug: x.slug, head: x.head || null }));
+    if (!apps.length) return;
+    for (const a of apps) _cardAskAt.set(`${who}:${a.slug}:${a.head}`, now);
+    while (_cardAskAt.size > 5000) _cardAskAt.delete(_cardAskAt.keys().next().value);
+    try {
+      const { slugs } = await _execWorker('scraper:cards-missing', { apps, trusted: isTrustGroupPeer(peerId) });
+      for (let i = 0; i < Math.min(slugs.length, 100); i += 10) {
+        const part = slugs.slice(i, i + 10), set = _cardsAsked.get(peerId) || new Set();
+        part.forEach((x) => set.add(x)); _cardsAsked.set(peerId, set);
+        acts.reqCard.send({ slugs: part }, { target: peerId });
+      }
+      while (_cardsAsked.size > 200) _cardsAsked.delete(_cardsAsked.keys().next().value);
+    } catch (e) { logMsg(`app cards of ${peerLabel(peerId)}: ${e.message}`); }
+  };
+
   acts.sendGraph.onMessage = (msg, context) => {
     const w = _graphWaiters.get(msg.reqId);
     if (w) { _graphWaiters.delete(msg.reqId); w(msg); }
@@ -2051,6 +2089,7 @@ function wireCodeRoom(room, kind) {
     // Engine-code concerns (never touch data/seeds): a catalog carries `.scrapers` shaped as the old
     // path expected, so these helpers work unchanged.
     recordPeerScrapers(peerId, engineCatalog);
+    askCards(peerId, engineCatalog);
     // Unsolicited apps are never downloaded from a stranger (plan 13.1): a public peer's apps are listed (recorded above)
     // for the user to install from the Apps page, and updates to repos we already have arrive download-only.
     // A child's catalog in our zip room (we are the parent): recorded, never acted on (no code from children, not even
@@ -5120,6 +5159,8 @@ async function saveAutoReseedConfig() {
 const AUTO_INSTALL_DEFAULTS = { enabled: true };
 let autoInstallConfig = { ...AUTO_INSTALL_DEFAULTS };
 const _installedSlugs = new Set();    // scrapers we already have a repo for
+const _cardsAsked = new Map();        // peerId -> Set(slug): app cards asked and not yet answered (#37/10)
+const _cardAskAt = new Map();         // "<room kind>:<peer name>:<slug>:<head>" -> when asked
 const _catalogSeen = new Map();       // "<room kind>:<peer name>" -> { sig, at }: catalog flood guard
 // Back-off after a failed auto-pull, per (peer identity, app): 5 min doubling to 1 h, +-20% jitter, cleared by a success
 // (#1102 item 4). Identity = the verified instance-key fingerprint, else the peer's name (never the rotating peer id).

@@ -22,6 +22,8 @@ export const LIMITS = {
   objects: 500000,      // git objects in one bundle message
   have: 500000,         // object ids in a v2 bundle request
   parts: 100000,
+  cards: 10,            // app cards in one ask or answer (app-cards.js MAX_ASK)
+  icon: 64 * 1024,
   error: 2000,          // an error string a peer sends back
   envelope: 64 * 1024 * 1024,   // an encrypted log envelope, as a string
 };
@@ -98,6 +100,17 @@ const CHECKS = {
     if (!isObj(m)) return 'not an object';
     if (!optStr(m.reqId, LIMITS.id) || !optStr(m.slug, LIMITS.name)) return 'bad reqId/slug';
     if (m.error != null && !str(String(m.error), LIMITS.error)) return 'error too long';
+    return null;
+  },
+  reqcard(m) {
+    if (!isObj(m)) return 'not an object';
+    if (!arr(m.slugs, LIMITS.cards) || m.slugs.some((x) => !str(x, LIMITS.name))) return `slugs not a list of <= ${LIMITS.cards} names`;
+    return null;
+  },
+  sendcard(m) {
+    if (!isObj(m)) return 'not an object';
+    if (!arr(m.cards, LIMITS.cards)) return `cards not a list of <= ${LIMITS.cards}`;
+    for (const c of m.cards) if (!isObj(c) || !str(c.slug, LIMITS.name) || !optStr(c.head, LIMITS.id) || !optStr(c.icon, LIMITS.icon) || !optStr(c.name, 1000) || !optStr(c.tagline, 1000) || !optStr(c.description, 5000) || !optStr(c.category, 1000) || !optArr(c.domains, 200)) return 'a card is malformed';
     return null;
   },
   reqlogs(m) {

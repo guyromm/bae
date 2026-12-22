@@ -23,6 +23,7 @@ export const DEFAULT_LIMITS = {
   perAction: {
     engine: 60, seeds: 60, zipmembers: 30, seedwant: 60,   // engine, seeds: honest bursts on rejoin/restart passed 12 and 30 (12-17)
     reqbundle: 30, sendbundle: 30, reqgraph: 30, sendgraph: 60,
+    reqcard: 12, sendcard: 12,   // 10 cards each: 120 apps a minute
     reqlogs: 6, sendlogs: 12,
   },
   perActionDefault: 60,

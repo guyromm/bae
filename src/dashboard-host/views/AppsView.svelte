@@ -740,7 +740,9 @@
             <span class="g-text"><span class="g-name">{gName(g)}</span><span class="g-cat">{gCategory(g)}</span></span>
           </button>
           {#if g.offered}
-            <p class="g-tag">Offered by {g.peers} peer{g.peers === 1 ? '' : 's'}, not on this install yet. Its logo and description arrive with it.</p>
+            <p class="g-tag">{g.gallery?.tagline || 'No description yet.'}</p>
+            {#if g.domains?.length}<div class="g-doms">{#each g.domains.slice(0, G_DOMS_SHOWN) as d (d)}<span class="g-dom">{d}</span>{/each}{#if g.domains.length > G_DOMS_SHOWN}<span class="g-more">and {g.domains.length - G_DOMS_SHOWN} more</span>{/if}</div>{/if}
+            <p class="g-p2p">Offered by {g.peers} peer{g.peers === 1 ? '' : 's'}.{#if g.cardFrom}{' '}Described by {g.cardFrom}{g.cardTrusted ? '' : ', a peer you have not trusted: this text and logo are its claim'}.{/if}</p>
             <div class="g-act">
               <span class="g-state">not installed</span>
               <button disabled={busy === 'g:' + g.slug} onclick={() => gInstall(g)} title="Copy this app from a peer. It arrives switched off; enable it here when you want it to collect.">Get</button>

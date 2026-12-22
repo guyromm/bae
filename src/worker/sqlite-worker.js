@@ -33,6 +33,7 @@ import { SCHEMA_VERSION, runMigrations, engineMigrationStatus, engineMigrationCo
 import { appMigrationStatusFor, appMigrationConsent, appMigrateDownFor } from '../db/scraper-git.js';
 import { generateInstanceKey, validInstanceKey, signObject, generateEncKey, sealFor, openSealed, fingerprint, verifyObject } from '../shared/instance-key.js';
 import { appDevelopers, appTrustDecided, setDevTrust, devTrustCheck, appSharing, trustOverview, codeDistrust, setCodeDistrust } from '../db/app-developers.js';
+import { installedCard, exportCards, missingCards, storeCards, offeredCards } from '../db/app-cards.js';
 import { updateCandidate, listUpdateCandidates, keepCandidate, purgeCandidate, isIgnoredUpdate, pinnedSignerKeys } from '../db/update-candidates.js';
 import { checkoutScraper, checkoutScraperWithGit, instantiateScraper, exportBundle, importBundle, repoSummary, objectIndex, exportBundlePlan, exportObjects, importObjectsPart, exportGraph, analyzeGenealogy, cloneScraper, mergeScraper, finalizeMerge, fetchPeerAsBranch, recordCodeEvent, missingCommits, headContains, engineBuildRef, commitTimeMs, applyHeldEngineUpdate } from '../db/scraper-git.js';
 import { enabledScraperRuntimes } from './scraper-runtime.js';
@@ -539,7 +540,7 @@ self.onmessage = async (e) => {
   // export, consumer zips, settings writes, access decisions) and snapshot operations on a private app's tables.
   const appCaller = callerOf(payload);
   if (appCaller) {
-    const refused = /^(db:dump|db:close-for-reload|db:reclaim-unused|rbackup:|config:(export|apply|meta-set|meta-clear)|scraper:(access-set|package-consumer-zip|export-devenv|enable|disable|migrate-|dev-trust-set|trust-overview|code-distrust|merge|update-keep|update-purge|engine-update-|recurring$))/.test(type)
+    const refused = /^(db:dump|db:close-for-reload|db:reclaim-unused|rbackup:|config:(export|apply|meta-set|meta-clear)|scraper:(access-set|package-consumer-zip|export-devenv|enable|disable|migrate-|dev-trust-set|trust-overview|code-distrust|cards-store|merge|update-keep|update-purge|engine-update-|recurring$))/.test(type)
       || (type.startsWith('snap:') && [payload.table, payload.name, payload.view, ...(Array.isArray(payload.tables) ? payload.tables : [])]
         .some((t) => typeof t === 'string' && !appMayTouch(appCaller, t)));
     if (refused) { self.postMessage({ __mid: id, error: `${type}: not allowed from app code (${appCaller})` }); return; }
@@ -1654,61 +1655,28 @@ self.onmessage = async (e) => {
         // and description from the scraper row) so the page can show every app.
         const rows = (await db.query(`SELECT id, name, description, enabled, COALESCE(user_disabled, 0) AS user_disabled, installed_sha FROM scraper WHERE id <> 'engine' ORDER BY id`)).rows;
         const out = [];
-        // CACHED PER (slug, installed sha) (12-16): every call re-read each app's tree and re-encoded its logo, 34 apps in
-        // 4.2 s / 317 KB on a dev host, slow enough that the remote dashboard's relay gave up and the page showed no gallery.
-        // The gallery block and logo only change with the installed sha, so they are computed once per sha.
-        const gcache = (globalThis.__galleryCache ||= new Map());
+        // Card and logo per installed sha: src/db/app-cards.js, cached there.
         for (const r of rows) {
           const item = { slug: r.id, enabled: !!r.enabled, userDisabled: !!r.user_disabled, name: r.name || r.id, description: r.description || '', gallery: null, icon: null };
-          const ck = r.id + '@' + (r.installed_sha || '');
-          const hit = gcache.get(ck);
-          if (hit) { item.gallery = hit.gallery; item.icon = hit.icon; item.domains = hit.domains; item.sharing = hit.sharing; out.push(item); continue; }
-          try {
-            if (r.installed_sha) {
-              const co = await checkoutScraper(db, r.id);
-              const g = co.manifest?.gallery;
-              // DOMAINS (the maintainer 12-16: "a list of domains covered by each app sans the www. or api."): the sites the
-              // app captures from, from its userScript host globs (manifest match.hosts, the capture gate), reduced to the
-              // registrable domain (two labels, three under a second-level suffix such as co.il).
-              const SL2 = /^(co|org|net|ac|gov|muni|k12|com|edu)\.[a-z]{2}$/;
-              const doms = new Set();
-              for (const h of (co.manifest?.match?.hosts || co.manifest?.collector?.matches || [])) {
-                const host = String(h).replace(/^[^:]*:\/\//, '').replace(/\/.*$/, '').replace(/^\*\.?/, '').toLowerCase();
-                const parts = host.split('.').filter(Boolean);
-                if (parts.length < 2 || parts.some((x) => x.includes('*'))) continue;
-                const n = parts.length >= 3 && SL2.test(parts.slice(-2).join('.')) ? 3 : 2;
-                doms.add(parts.slice(-n).join('.'));
-              }
-              item.domains = [...doms].sort();
-              try { const sh = appSharing(co); item.sharing = { usesP2p: sh.usesP2p, private: sh.private, shared: sh.tables.filter((x) => x.shared).map((x) => x.table) }; } catch {}
-              if (g && typeof g === 'object') {
-                item.gallery = { name: String(g.name || ''), tagline: String(g.tagline || ''), description: String(g.description || ''), category: String(g.category || '') };
-                const f = g.icon ? co.files.get(String(g.icon)) : null;
-                if (f && f.length && f.length < 256 * 1024) {
-                  let s = ''; for (let i = 0; i < f.length; i += 0x8000) s += String.fromCharCode.apply(null, f.subarray(i, i + 0x8000));
-                  const ext = String(g.icon).split('.').pop().toLowerCase();
-                  item.icon = `data:${ext === 'svg' ? 'image/svg+xml' : ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : 'image/png'};base64,${btoa(s)}`;
-                }
-              }
-            }
-            gcache.set(ck, { gallery: item.gallery, icon: item.icon, domains: item.domains || [], sharing: item.sharing || null });
-          } catch (e) { item.error = String(e?.message || e).slice(0, 120); }
+          try { Object.assign(item, await installedCard(db, r.id, r.installed_sha)); } catch (e) { item.error = String(e?.message || e).slice(0, 120); }
           out.push(item);
         }
         // OFFERED BY PEERS (#37/10 phase 2, the maintainer's scope 12-15: "installed + offered by peers"). Every app a
         // peer advertised in the last 30 days, with how many peers offer it (counted by display name: a peer's id rotates, so ids
         // overcount, 271 ids for one peer on 12-16); one that is not on this install yet comes
         // back as offered:true (its peers' ids so the page can install it from one). Auto-install usually imports an
-        // offered app within minutes, and its full card (logo, text) then comes from the imported tree above.
+        // offered app within minutes, and its full card (logo, text) then comes from the imported tree above. Until then, and for
+        // a stranger's app, the card is the one a peer sent (p2p_app_card).
         try {
           const have = new Set(out.map((a) => a.slug));
           const offered = (await db.query(`SELECT slug, COUNT(DISTINCT COALESCE(display_name, peer_id)) AS peers, (SELECT group_concat(peer_id) FROM (SELECT peer_id FROM p2p_peer_scrapers q WHERE q.slug = p.slug ORDER BY last_seen DESC LIMIT 5)) AS peer_ids FROM p2p_peer_scrapers p WHERE slug <> 'engine' AND last_seen > datetime('now', '-30 days') GROUP BY slug ORDER BY slug`)).rows;
+          const cards = await offeredCards(db);
           for (const o of offered) {
             const n = Number(o.peers) || 0;
             const mine = out.find((a) => a.slug === o.slug);
             if (mine) { mine.peers = n; continue; }
             if (have.has(o.slug)) continue;
-            out.push({ slug: o.slug, offered: true, peers: n, peerIds: String(o.peer_ids || '').split(',').filter(Boolean), enabled: false, userDisabled: false, name: o.slug, description: '', gallery: null, icon: null });
+            out.push({ slug: o.slug, offered: true, peers: n, peerIds: String(o.peer_ids || '').split(',').filter(Boolean), enabled: false, userDisabled: false, name: o.slug, description: '', gallery: null, icon: null, ...(cards.get(o.slug) || {}) });
           }
         } catch (e) { /* peer table missing on a fresh install: the installed list stands */ }
         // DEVELOPERS (#1164): every committer of each installed app, verified through GitHub signing keys or not, and
@@ -1746,6 +1714,11 @@ self.onmessage = async (e) => {
         result = { scrapers: summaries };
         break;
       }
+
+      // APP CARDS BETWEEN PEERS (#37/10): ours for a peer that asks; which of a peer's apps we lack one for; store a peer's.
+      case 'scraper:export-cards': { result = { cards: await exportCards(db, payload.slugs || []) }; break; }
+      case 'scraper:cards-missing': { result = { slugs: await missingCards(db, payload.apps || [], !!payload.trusted) }; break; }
+      case 'scraper:cards-store': { result = { stored: await storeCards(db, payload.cards || [], { from: payload.from, trusted: !!payload.trusted }) }; break; }
 
       case 'scraper:export-bundle': {
         // Full git store (objects + refs) for sending to a peer (#30).
