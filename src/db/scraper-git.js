@@ -72,6 +72,45 @@ async function readObject(objects, sha) {
   return { type, payload: raw.subarray(nul + 1) };
 }
 
+// The objects of ONE version only: the commit, its folders and its files, a few queries per folder level. checkoutScraper
+// used loadRepo (every file version ever stored); with ~50 apps against its 8-entry cache, anything going over all apps
+// read their whole histories again and again: 18 of 45 s of the database thread, in 5-11 s stalls (CPU profile, 12-22).
+async function loadVersion(db, scraperId, sha) {
+  const objects = new Map();
+  const fetchAll = async (shas) => {
+    const want = [...new Set(shas)].filter((x) => !objects.has(x));
+    for (let i = 0; i < want.length; i += 200) {
+      const rows = (await db.query(`SELECT sha, hex(content) AS hex FROM scraper_git_object
+          WHERE scraper_id = $1 AND sha IN (SELECT value FROM json_each($2))`, [scraperId, JSON.stringify(want.slice(i, i + 200))])).rows;
+      for (const row of rows) {
+        if (row.hex == null) throw new Error(`git object ${row.sha}: content unreadable`);
+        objects.set(row.sha, hexToBytes(row.hex));
+      }
+    }
+  };
+  await fetchAll([sha]);
+  const commit = await readObject(objects, sha);
+  if (commit.type !== 'commit') return objects;   // the caller names what it is
+  let level = [parseCommit(commit.payload).tree];
+  while (level.length) {
+    await fetchAll(level);
+    const dirs = [], files = [];
+    for (const t of level) {
+      for (const e of parseTree((await readObject(objects, t)).payload)) {
+        if (e.mode === '40000' || e.mode === '040000') dirs.push(e.sha); else files.push(e.sha);
+      }
+    }
+    await fetchAll(files);
+    level = [...new Set(dirs)];
+  }
+  return objects;
+}
+
+async function loadRefs(db, scraperId) {
+  const r = await db.query(`SELECT ref, sha FROM scraper_git_ref WHERE scraper_id = $1`, [scraperId]);
+  return new Map(r.rows.map((row) => [row.ref, row.sha]));
+}
+
 // Resolve a ref/HEAD to a commit sha. HEAD may be symbolic ('ref: refs/heads/master').
 function resolveHead(refs, installedSha) {
   if (installedSha) return installedSha;
@@ -227,16 +266,16 @@ async function repoIdFor(db, slug) {
 // Keyed on the RESOLVED sha so a push/enable that moves HEAD invalidates naturally: a new sha is a
 // new key. Bounded to a handful of entries; app repos are small and few.
 const _coCache = new Map();
-const _CO_CACHE_MAX = 8;
+const _CO_CACHE_MAX = 8;   // files are held in memory; a miss is cheap (loadVersion)
 
 export async function checkoutScraper(db, slug, oid = null) {
   const { scraperId, installedSha } = await repoIdFor(db, slug);
   const _wantSha = oid || installedSha || null;
   const _key = _wantSha ? `${slug}@${_wantSha}` : null;
   if (_key && _coCache.has(_key)) return _coCache.get(_key);
-  const { objects, refs } = await loadRepo(db, scraperId);
-  const head = oid || resolveHead(refs, installedSha);
+  const head = oid || installedSha || resolveHead(await loadRefs(db, scraperId), null);
   if (!head) throw new Error(`scraper '${slug}': no HEAD/installed_sha to check out`);
+  const objects = await loadVersion(db, scraperId, head);
   const commit = await readObject(objects, head);
   if (commit.type !== 'commit') throw new Error(`${head} is a ${commit.type}, not a commit`);
   const { tree } = parseCommit(commit.payload);
