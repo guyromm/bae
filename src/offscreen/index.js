@@ -48,7 +48,7 @@ const capQueue = [];
 let _capInARow = 0;
 const CAP_BURST = 16;
 // CALLERS BEFORE BOOKKEEPING (#955, 12-18): a high-priority message that came in over the SW port (a dashboard, local or
-// relayed through scraper.webgma.co.il; a collector; a health check) has its own line, served ahead of this document's
+// relayed through the web dashboard; a collector; a health check) has its own line, served ahead of this document's
 // own high-priority work (P2P analyze/seed/ingest bookkeeping). Measured 12-18 17:38Z: P2P's queries kept hiQueue full,
 // every message waited 3-19 s, and scraper:list-summaries (the app list) took 4-51 s to answer. Bounded bursts, like
 // capture, so P2P still moves under a steady stream of callers.
