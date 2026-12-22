@@ -3,7 +3,7 @@
 // DISABLED, and the git objects are keyed by the manifest's scraperId. Runs tools/app.mjs for real against a node:sqlite
 // stand-in for tools/db.mjs (same flags: -tA / --json, SQL as argv or stdin), in a temp copy of the tree.
 // Usage: node tools/test-app-push-register.mjs
-import { signTests } from './test-signing.mjs';
+import { signTests, gateTree } from './test-signing.mjs';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, copyFileSync, symlinkSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -21,7 +21,8 @@ try {
   // temp tree: a real copy of app.mjs (so its ROOT is the temp dir), the rest linked
   mkdirSync(join(T, 'tools'));
   copyFileSync(join(REPO, 'tools/app.mjs'), join(T, 'tools/app.mjs'));
-  for (const f of readdirSync(join(REPO, 'tools'))) if (f !== 'app.mjs' && f !== 'db.mjs') symlinkSync(join(REPO, 'tools', f), join(T, 'tools', f));
+  for (const f of readdirSync(join(REPO, 'tools'))) if (!['app.mjs', 'db.mjs', 'signed-gate.mjs', 'hooks'].includes(f)) symlinkSync(join(REPO, 'tools', f), join(T, 'tools', f));
+  gateTree(T, REPO);
   for (const d of ['src', 'sql', 'node_modules', 'package.json']) symlinkSync(join(REPO, d), join(T, d));
   const DB = join(T, 'db.sqlite');
   const db = new DatabaseSync(DB);
@@ -82,7 +83,7 @@ else { st.run(); if (json) process.stdout.write('[]'); }
   const pushed = () => q(`SELECT sha FROM scraper_git_ref WHERE scraper_id='demo-app' AND ref='refs/heads/master'`)[0]?.sha;
   const G = (d, ...x) => execFileSync('git', ['-C', d, ...x], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } }).trim();
   const was = pushed();
-  G(d1, '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'unsigned work');
+  G(d1, '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'unsigned work');
   const u = app('demo', 'push');
   ok(u.code !== 0 && /not signed/.test(u.out) && /unsigned work/.test(u.out) && pushed() === was, 'an unsigned commit: push refused, the store unchanged');
   G(d1, 'commit', '-q', '--allow-empty', '-m', 'signed on top');

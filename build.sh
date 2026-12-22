@@ -31,6 +31,10 @@ sleep 1
 # no SW, DB unreachable, capture DEAD until a plain stop/start (which never failed). Instead of
 # deleting, VERIFY after start (below) that the SW runs THIS build, and fail loudly if not.
 
+# Every app repo and the engine get the shared hooks and signing (tools/signed-gate.mjs): a commit that no trusted signer
+# signed is refused when it is made, on every development install.
+node "$DIR/tools/signed-gate.mjs" install "$DIR" $(for a in "$DIR"/apps/*/; do [ -d "$a/.git" ] && printf '%s ' "$a"; done) || echo "[build] WARNING: commit gate not installed" >&2
+
 # Build
 npm run build
 rc=$?

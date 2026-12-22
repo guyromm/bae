@@ -32,7 +32,7 @@ setAuthPolicy(appGuardCheck);
 import { SCHEMA_VERSION, runMigrations, engineMigrationStatus, engineMigrationConsent, engineMigrateDown } from '../db/migrations.js';
 import { appMigrationStatusFor, appMigrationConsent, appMigrateDownFor } from '../db/scraper-git.js';
 import { generateInstanceKey, validInstanceKey, signObject, generateEncKey, sealFor, openSealed, fingerprint, verifyObject } from '../shared/instance-key.js';
-import { appDevelopers, appTrustDecided, setDevTrust, devTrustCheck, appSharing } from '../db/app-developers.js';
+import { appDevelopers, appTrustDecided, setDevTrust, devTrustCheck, appSharing, trustOverview, codeDistrust, setCodeDistrust } from '../db/app-developers.js';
 import { updateCandidate, listUpdateCandidates, keepCandidate, purgeCandidate, isIgnoredUpdate, pinnedSignerKeys } from '../db/update-candidates.js';
 import { checkoutScraper, checkoutScraperWithGit, instantiateScraper, exportBundle, importBundle, repoSummary, objectIndex, exportBundlePlan, exportObjects, importObjectsPart, exportGraph, analyzeGenealogy, cloneScraper, mergeScraper, finalizeMerge, fetchPeerAsBranch, recordCodeEvent, missingCommits, headContains, engineBuildRef, commitTimeMs, applyHeldEngineUpdate } from '../db/scraper-git.js';
 import { enabledScraperRuntimes } from './scraper-runtime.js';
@@ -539,7 +539,7 @@ self.onmessage = async (e) => {
   // export, consumer zips, settings writes, access decisions) and snapshot operations on a private app's tables.
   const appCaller = callerOf(payload);
   if (appCaller) {
-    const refused = /^(db:dump|db:close-for-reload|db:reclaim-unused|rbackup:|config:(export|apply|meta-set|meta-clear)|scraper:(access-set|package-consumer-zip|export-devenv|enable|disable|migrate-|dev-trust-set|merge|update-keep|update-purge|engine-update-|recurring$))/.test(type)
+    const refused = /^(db:dump|db:close-for-reload|db:reclaim-unused|rbackup:|config:(export|apply|meta-set|meta-clear)|scraper:(access-set|package-consumer-zip|export-devenv|enable|disable|migrate-|dev-trust-set|trust-overview|code-distrust|merge|update-keep|update-purge|engine-update-|recurring$))/.test(type)
       || (type.startsWith('snap:') && [payload.table, payload.name, payload.view, ...(Array.isArray(payload.tables) ? payload.tables : [])]
         .some((t) => typeof t === 'string' && !appMayTouch(appCaller, t)));
     if (refused) { self.postMessage({ __mid: id, error: `${type}: not allowed from app code (${appCaller})` }); return; }
@@ -1775,6 +1775,10 @@ self.onmessage = async (e) => {
         result = { slug: payload.slug, developers: devs, trustDecided: await appTrustDecided(db, payload.slug, devs), sharing };
         break;
       }
+      // THE TRUST SCREEN (#1220): committers, grants and peers that lost code trust. code-distrust: { id, entry } sets or
+      // (entry null) restores one peer; without id it only reads.
+      case 'scraper:trust-overview': { result = { ...(await trustOverview(db)), signers: pinnedSignerKeys().map((s) => s.principal) }; break; }
+      case 'scraper:code-distrust': { result = { peers: payload.id ? await setCodeDistrust(db, String(payload.id), payload.entry || null) : await codeDistrust(db) }; break; }
       case 'scraper:dev-trust-set': { result = await setDevTrust(db, payload.slug, payload.answers || [], { decided: payload.decided !== false }); break; }
       // ENGINE UPDATES HELD FOR DEVELOPER TRUST (#1164/1; importBundle holds them, the Updates tab decides).
       case 'scraper:engine-update-pending': {

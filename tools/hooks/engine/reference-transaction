@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# THE COMMIT GATE: a branch never moves onto a commit no trusted signer signed (tools/signed-gate.mjs, `hook`).
+# Runs for every ref update; only branch updates are judged, so a fetch into refs/remotes costs nothing.
+[ "${1:-}" = prepared ] || exit 0
+REFS="$(cat)"
+[[ "$REFS" == *" refs/heads/"* ]] || exit 0
+ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../.." && pwd)"
+printf '%s\n' "$REFS" | node "$ROOT/tools/signed-gate.mjs" hook

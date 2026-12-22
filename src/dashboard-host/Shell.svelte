@@ -21,6 +21,7 @@
   import EngineRecurring from './views/EngineRecurring.svelte';
   import AppLogs from './views/AppLogs.svelte';
   import MetaEditor from './views/MetaEditor.svelte';
+  import EngineTrust from './views/EngineTrust.svelte';
   import LlmView from './views/LlmView.svelte';
 
   const KINDS = [
@@ -28,6 +29,7 @@
     { id: 'data',     label: 'Data' },       // snapshot tables: run, dump/analyze/ingest (Snapshots' first four sub-tabs)
     { id: 'targets',  label: 'Targets' },
     { id: 'recurring', label: 'Recurring' }, // what runs again and again: collection rounds, derived tables, imports/exports, engine jobs (#1164/2)
+    { id: 'trust',    label: 'Trust' },      // who committed to the engine and the apps, whom the user trusts, peers that lost code trust (#1220)
     { id: 'p2p',      label: 'P2P' },        // peers, seeds, downloads (Snapshots → Network)
     { id: 'config',   label: 'Config' },     // export/import + remotes (the old Config and Export tabs)
     { id: 'logs',     label: 'Logs' },
@@ -650,6 +652,7 @@
         <EngineTargets onOpenApp={(slug) => pick({ kind: 'tab', scope: slug, tab: 'targets' })} />
       {:else if active.tab === 'recurring'}
         <EngineRecurring scope="engine" onOpenApp={(slug) => pick({ kind: 'tab', scope: slug, tab: 'recurring' })} />
+      {:else if active.tab === 'trust'}<EngineTrust />
       {:else if active.tab === 'data'}
         <div class="data-subs">{#each DATA_SUBS as d (d.id)}<button class:on={dataSub === d.id} onclick={() => pickDataSub(d.id)}>{d.label}</button>{/each}</div>
         {#if dataSub === 'tables'}<TableBrowser scope="engine" />
@@ -694,6 +697,8 @@
         {#key active.scope}<AppLogs slug={active.scope} prefix={prefixOf[active.scope]} />{/key}
       {:else if active.tab === 'recurring'}
         {#key active.scope}<EngineRecurring scope={active.scope} />{/key}
+      {:else if active.tab === 'trust'}
+        {#key active.scope}<EngineTrust scope={active.scope} />{/key}
       {:else if active.tab === 'targets' && appPanels('targets').length}
         {#if appPanels('targets').length > 1}
           <div class="data-subs">{#each appPanels('targets') as p, i (p.id)}<button class="panel" class:on={framePanel === `targets:${p.id}`} onclick={() => pickTargetsSub(p.id)}>{p.label || p.id}</button>{/each}</div>

@@ -120,5 +120,26 @@ const pending = async (db) => { const v = (await db.query(`SELECT value FROM _me
   let e = null; try { await applyHeldEngineUpdate(db, p); } catch (x) { e = x.message; }
   ok(/without a valid signature/.test(e || '') && await inst(db) === A2, `6: Apply refused (${e})`);
 }
+// 7. CODE TRUST IN A PEER (#1220): the held result says what cost the peer its code trust; an unknown signing key counts only
+// when GitHub could be asked; a key the user trusts never counts. Set and restore keep the other peers.
+{
+  const { codeDistrust, setCodeDistrust, trustOverview, setDevTrust } = await import('../src/db/app-developers.js');
+  const db = await setup();
+  let r = await importBundle(db, bundle(B4), { sourceKind: 'peer' });
+  ok(r.heldForTrust.foreign.map((d) => d.label).join() === 'bob' && !r.heldForTrust.unsigned.length, '7: bob is an unknown account, alice (trusted key) is not');
+  const db2 = await setup();
+  await db2.query(`INSERT INTO github_account (login, fetched_at, keys, error) VALUES ('x', CURRENT_TIMESTAMP, 0, 'HTTP 500')`);
+  r = await importBundle(db2, bundle(B4), { sourceKind: 'peer' });
+  ok(r.heldForTrust && r.heldForTrust.foreign.length === 0, '7: held, but no blame while GitHub cannot be asked');
+  await setCodeDistrust(db, 'fp:1', { label: 'p1', slug: 'engine', why: 'x' }); await setCodeDistrust(db, 'fp:2', { label: 'p2', slug: 'a', why: 'y' });
+  await setCodeDistrust(db, 'fp:1', null);
+  ok(Object.keys(await codeDistrust(db)).join() === 'fp:2', '7: restore removes one peer only');
+  let o = await trustOverview(db);
+  ok(o.apps[0].slug === 'engine' && o.apps[0].developers[0].trusted && o.peers['fp:2'], '7: overview lists the engine committers and the peers');
+  await setDevTrust(db, 'engine', [{ dev: keyOf.alice, scope: 'none' }], { decided: false });
+  o = await trustOverview(db); ok(!o.apps[0].developers[0].trusted, '7: untrusting shows');
+  await setDevTrust(db, 'engine', [{ dev: keyOf.alice, scope: 'everything' }], { decided: false });
+  o = await trustOverview(db); ok(o.apps[0].developers[0].trustedAll && !o.grants.some((g) => g.dev === keyOf.alice && g.app === 'engine'), '7: everything is one grant');
+}
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

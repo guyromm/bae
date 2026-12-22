@@ -200,6 +200,7 @@ export async function setDevTrust(db, slug, answers = [], { decided = true } = {
     if (!/^(gh|key|email):.{1,200}$/.test(dev)) throw new Error(`bad developer id '${dev}'`);
     if (a.scope === 'all') await db.query(`INSERT INTO dev_trust (dev, app, how) VALUES ($1, '*', 'user') ON CONFLICT (dev, app) DO UPDATE SET how = 'user', decided_at = CURRENT_TIMESTAMP`, [dev]);
     if (a.scope === 'app' || a.scope === 'all') await db.query(`INSERT INTO dev_trust (dev, app, how) VALUES ($1, $2, 'user') ON CONFLICT (dev, app) DO UPDATE SET how = 'user', decided_at = CURRENT_TIMESTAMP`, [dev, slug]);
+    if (a.scope === 'everything') await db.query(`INSERT INTO dev_trust (dev, app, how) VALUES ($1, '*', 'user') ON CONFLICT (dev, app) DO UPDATE SET how = 'user', decided_at = CURRENT_TIMESTAMP`, [dev]);
     if (a.scope === 'none') await db.query(`DELETE FROM dev_trust WHERE dev = $1 AND app = $2`, [dev, slug]);
     if (a.scope === 'none-all') await db.query(`DELETE FROM dev_trust WHERE dev = $1 AND app = '*'`, [dev]);
   }
@@ -212,6 +213,45 @@ export async function setDevTrust(db, slug, answers = [], { decided = true } = {
 
 const unsignedOf = (rows) => rows.filter((r) => r.status !== 'signed' && !UNSIGNED_HISTORY.has(r.sha))
   .map((r) => ({ sha: r.sha, status: r.status, author: r.author_email || r.author_name || '?' }));
+
+// CODE TRUST IN A PEER (#1220, the maintainer 12-22: an install that lets untrusted commits into its repos: "we don't trust
+// them and their engine either"). A trusted peer that offers a new commit which is unsigned, badly signed, or signed by a
+// key nobody known publishes loses code trust: no app or engine code is taken from it until the user restores it on the
+// Trust screen. Its data still syncs (that is the peer trust, not the code trust). _meta p2p_code_distrust:
+// { <peer identity>: { label, at, slug, why } }.
+const DISTRUST_KEY = 'p2p_code_distrust';
+export async function codeDistrust(db) {
+  try { return JSON.parse((await db.query(`SELECT value FROM _meta WHERE key = $1`, [DISTRUST_KEY])).rows?.[0]?.value || '{}') || {}; } catch { return {}; }
+}
+export async function setCodeDistrust(db, id, entry) {
+  const all = await codeDistrust(db);
+  if (entry) all[id] = { ...entry, at: new Date().toISOString() }; else delete all[id];
+  await db.query(`INSERT INTO _meta (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, [DISTRUST_KEY, JSON.stringify(all)]);
+  return all;
+}
+// Developers known only by a key no GitHub account publishes and the user does not trust. Empty while a GitHub lookup is
+// failing: then "unknown" may only mean "could not ask", and the update just waits.
+async function foreignOf(db, devs) {
+  const f = devs.filter((d) => d.id.startsWith('key:') && !d.trusted);
+  if (!f.length || (await db.query(`SELECT 1 FROM github_account WHERE error IS NOT NULL LIMIT 1`)).rows?.length) return [];
+  return f.map((d) => ({ id: d.id, label: d.label, commits: d.commits }));
+}
+
+// THE TRUST SCREEN (#1220): everyone who committed to the engine or an installed app, whether that is verified, and what the
+// user trusts them for. `apps`: per app (and 'engine') its developers; `grants`: the dev_trust rows; `peers`: codeDistrust.
+export async function trustOverview(db) {
+  const slugs = ((await db.query(`SELECT id, name, enabled, installed_sha FROM scraper ORDER BY id = 'engine' DESC, id`)).rows || []);
+  const apps = [];
+  for (const s of slugs) {
+    try {
+      const devs = await appDevelopers(db, s.id, { refresh: false });
+      apps.push({ slug: s.id, name: s.name || s.id, enabled: !!Number(s.enabled), head: s.installed_sha, developers: devs });
+    } catch (e) { apps.push({ slug: s.id, name: s.name || s.id, error: String(e?.message || e).slice(0, 160), developers: [] }); }
+  }
+  const grants = (await db.query(`SELECT dev, app, how, decided_at FROM dev_trust ORDER BY dev, app`)).rows || [];
+  const accounts = (await db.query(`SELECT login, fetched_at, keys, error FROM github_account ORDER BY login`)).rows || [];
+  return { apps, grants, accounts, peers: await codeDistrust(db) };
+}
 
 // The commits an update to `head` would bring (not reachable from what is installed or from our own branches) that have no
 // valid signature. Empty = none.
@@ -230,7 +270,8 @@ export async function devTrustCheck(db, slug, head) {
   const devs = await appDevelopers(db, slug, { head });
   const untrusted = devs.filter((d) => !d.trusted);
   const unsigned = await newUnsigned(db, slug, head);
-  return { slug, head, ok: devs.length > 0 && untrusted.length === 0 && unsigned.length === 0, unsigned, developers: devs, untrusted: untrusted.map((d) => ({ id: d.id, label: d.label, verified: d.verified, commits: d.commits })) };
+  const foreign = await foreignOf(db, devs);
+  return { slug, head, foreign, ok: devs.length > 0 && untrusted.length === 0 && unsigned.length === 0, unsigned, developers: devs, untrusted: untrusted.map((d) => ({ id: d.id, label: d.label, verified: d.verified, commits: d.commits })) };
 }
 
 // What an app shares over P2P, explained per table, from its manifest and schema files (co = checkoutScraper()).
@@ -301,5 +342,5 @@ export async function engineUpdateTrust(db, shas, held = []) {
     commits.push({ sha: r.sha, subject, author: r.author_name || r.author_email, time: r.time, signed: login ? `signed by ${login} ✓` : r.status });
   }
   const untrusted = devs.filter((d) => !d.trusted), unsigned = unsignedOf(rows);
-  return { ok: rows.length > 0 && untrusted.length === 0 && unsigned.length === 0, unsigned, developers: devs, untrusted: untrusted.map((d) => ({ id: d.id, label: d.label, verified: d.verified, commits: d.commits })), commits, count: rows.length };
+  return { foreign: await foreignOf(db, devs), ok: rows.length > 0 && untrusted.length === 0 && unsigned.length === 0, unsigned, developers: devs, untrusted: untrusted.map((d) => ({ id: d.id, label: d.label, verified: d.verified, commits: d.commits })), commits, count: rows.length };
 }

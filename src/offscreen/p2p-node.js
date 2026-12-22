@@ -1863,6 +1863,7 @@ function wireCodeRoom(room, kind) {
       persistP2p('warn', `peer ${peerLabel(peerId)} could not send '${bundle.slug}': ${String(bundle.error).slice(0, 220)}`);
       return;
     }
+    if (await codeDistrustOf(peerId)) { persistP2p('warn', `bundle '${String(bundle?.slug).slice(0, 40)}' from ${peerLabel(peerId)} ignored: the peer lost code trust (Trust screen)`); return; }
     // v2 non-final part: store its objects and wait for the rest; the last part carries the refs and takes the normal
     // import path below (which checks the head is complete). A clone never asks v2, so no waiter sees parts.
     if (Number(bundle?.v) >= 2 && Number(bundle.parts) > 1 && Number(bundle.part) < Number(bundle.parts) - 1) {
@@ -1883,7 +1884,10 @@ function wireCodeRoom(room, kind) {
     if (w) { _bundleWaiters.delete(waitKey); w(bundle); return; }
     // Otherwise this is an auto-install / direct receive → import under origin id, disabled.
     try {
-      const r = await _execWorker('scraper:import-bundle', { bundle, peerId });
+      let r;
+      try { r = await _execWorker('scraper:import-bundle', { bundle, peerId }); }
+      catch (e) { if (/without a valid signature/.test(e.message)) await distrustPeerCode(peerId, bundle?.slug, e.message); throw e; }
+      if (badCommitsWhy(r?.heldForTrust)) await distrustPeerCode(peerId, r.slug, badCommitsWhy(r.heldForTrust));
       logMsg(`received scraper '${r.slug}'@${String(r.head).slice(0,8)} from ${peerLabel(peerId)}: ${r.objImported} new objects${r.newlyRegistered ? ' (registered, disabled — awaiting consent)' : ''}`);
       _installedSlugs.add(r.slug);   // have it now → stop re-requesting + advertise it
       // AUTO-ENABLE IS BOOTSTRAP-ONLY. Flipping enabled=1 runs peer-supplied code + starts collection —
@@ -5115,6 +5119,24 @@ const _catalogSeen = new Map();       // "<room kind>:<peer name>" -> { sig, at 
 const _pullBackoff = createBackoff({ baseMs: 300e3, maxMs: 3600e3 });
 setInterval(() => { try { _pullBackoff.prune(); } catch {} }, 30 * 60_000);
 const pullIdentity = (peerId) => { const fp = _peerFpVerified.get(peerId); return fp ? `fp:${fp}` : `peer:${peerLabel(peerId)}`; };
+// CODE TRUST IN A PEER (#1220, src/db/app-developers.js codeDistrust): read at most every 30 s, so a restore on the Trust
+// screen takes effect at the next catalog. The identity is the verified instance key when there is one.
+let _codeDistrust = { at: 0, peers: {} };
+async function codeDistrustOf(peerId) {
+  if (Date.now() - _codeDistrust.at > 30_000) {
+    try { const r = await _execWorker('scraper:code-distrust', {}); if (r?.peers) _codeDistrust = { at: Date.now(), peers: r.peers }; } catch {}
+  }
+  return _codeDistrust.peers[pullIdentity(peerId)] || null;
+}
+async function distrustPeerCode(peerId, slug, why) {
+  const id = pullIdentity(peerId), label = peerLabel(peerId);
+  if (_codeDistrust.peers[id]) return;
+  try { const r = await _execWorker('scraper:code-distrust', { id, entry: { label, slug, why: String(why).slice(0, 400) } }); if (r?.peers) _codeDistrust = { at: Date.now(), peers: r.peers }; }
+  catch (e) { persistP2p('error', `could not record that ${label} lost code trust: ${e.message}`); }
+  persistP2p('error', `peer ${label} LOST CODE TRUST: it offered '${slug}' with ${why}. No app or engine updates are taken from it until you restore it (Trust screen).`);
+}
+const badCommitsWhy = (t) => t?.unsigned?.length ? `${t.unsigned.length} commit(s) without a valid signature (${t.unsigned.slice(0, 3).map((c) => `${c.sha.slice(0, 8)} by ${c.author}`).join(', ')})`
+  : t?.foreign?.length ? `commits signed by an unknown account (${t.foreign.slice(0, 3).map((d) => d.label).join(', ')})` : null;
 let _engStateCache = null;            // { at, engHead, buildFor }: our engine head + build marker, re-read at most every 60 s
 const _requestedBundles = new Set();  // "peerId:slug" already requested this session (don't spam the 30s heartbeat)
 
@@ -5543,6 +5565,7 @@ async function clearBootstrapPending() {
 // On a whitelisted peer's catalog: for each advertised app whose head moved, pull+merge.
 async function maybeAutoPullMerge(peerId, catalog) {
   const scrapers = catalog?.scrapers || [];
+  if (scrapers.length && await codeDistrustOf(peerId)) return;   // no code from a peer that lost code trust (#1220)
   for (const s of scrapers) {
     if (!s?.slug || !s.head) continue;
     // The ENGINE repo is NEVER installed/enabled/merged as an APP (no app schema/prefix; MV3 can't
@@ -5678,6 +5701,8 @@ async function maybeAutoPullMerge(peerId, catalog) {
           else persistP2p('info', `update '${localSlug}' -> ${theirMaster.slice(0, 8)} from ${peerLabel(peerId)} WAITS for the user (Apps, Updates): ` +
             `not trusted for it: ${(tc?.untrusted || []).map((d) => `${d.label}${d.verified ? '' : ' (unverified)'}`).join(', ') || tc?.error || 'no developers read'}`);
           _pullBackoff.ok(pullKey);
+          const why = badCommitsWhy(tc);
+          if (why) { await distrustPeerCode(peerId, localSlug, why); broadcastState(); return; }
           broadcastState();
           continue;
         }
