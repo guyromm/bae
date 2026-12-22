@@ -91,6 +91,10 @@ function asJson(val) {
 function pushOptionsFor(remote) {
   try { const o = JSON.parse(remote?.push_options || 'null'); return (o && typeof o === 'object') ? o : {}; } catch { return {}; }
 }
+//   insert_rpc — "table": post_url is a PostgREST function (POST /rpc/...) taking {p_table, p_rows} that inserts the rows,
+//               skips those whose key it already holds, and answers {received, inserted, skipped}. For a receiver that
+//               grants no SELECT (so ignore-duplicates is refused with 403) but may hold many of the rows already, where
+//               a plain INSERT costs ~2 requests per duplicate (12-22, #1194).
 //   every_sighting — true: send every sighting of an item, not only the first (see the walk's dedup predicate).
 // COMPUTED + WHITELISTED COLUMNS, PHOTO ROWS (2026-11-10, board #194/2: dev-a -> client-b pet group posts). Three more
 // push_options keys, for a receiver whose table is not the snapshot's shape:
@@ -651,7 +655,7 @@ async function pushRemote(remote, drainHard = false) {
       // rows average ~40 KB, so a 2000-row batch was a 79.6 MB body. The proxy answered 413, the halved 38 MB retry
       // hung, and remote #5 stalled on 'Failed to fetch' / timeouts every tick. Bodies over PUSH_BODY_MAX are halved
       // here, before any request goes out.
-      const body = JSON.stringify(payload);
+      const body = JSON.stringify(pushOpts.insert_rpc ? { p_table: pushOpts.insert_rpc, p_rows: payload } : payload);
       if (body.length > PUSH_BODY_MAX && rowsToSend.length > 1) {
         const mid = Math.floor(rowsToSend.length / 2);
         const a = await sendBatch(rowsToSend.slice(0, mid));
@@ -660,6 +664,14 @@ async function pushRemote(remote, drainHard = false) {
       }
       let resp = await doPost(body, auth.token);
       if (resp.status === 401) { auth = await ensureToken(remote, state, true); resp = await doPost(body, auth.token); }
+      if (resp.ok && pushOpts.insert_rpc) {
+        // The function says what happened to the rows; an answer without a count is not proof that they landed.
+        const res = await resp.json().catch(() => null);
+        const o = Array.isArray(res) ? res[0] : res;
+        const inserted = Number(o?.inserted ?? NaN), skipped = Number(o?.skipped ?? NaN);
+        if (!(inserted + skipped === rowsToSend.length)) throw new Error(`insert_rpc answered ${JSON.stringify(res).slice(0, 120)} for ${rowsToSend.length} row(s)`);
+        return { landed: inserted, skipped };
+      }
       if (resp.ok) return { landed: rowsToSend.length, skipped: 0 };          // all inserted
       if (resp.status === 413 && rowsToSend.length > 1) {                     // too big → split
         const mid = Math.floor(rowsToSend.length / 2);
