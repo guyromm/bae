@@ -174,6 +174,17 @@ const profile = async () => { const stops = [];
     log(`      ${name}: busy ${Math.round(100 * busy / (p.endTime - p.startTime))}% of ${Math.round((p.endTime - p.startTime) / 1e6)}s\n      own   ${top(own)}\n      total ${top(tot)}`); } w.close(); }; };
 let fail = base.rate < 0.8 ? 1 : 0; if (fail) log('FAIL the quiet rate itself is too low to judge');
 const all = ['disc', 'pub'].flatMap((r) => ['storm', 'reconnect', 'flood', 'giant', 'silent', 'requests', 'garbage', 'crowd'].map((m) => `${m}/${r}`));
+// The app cards of a stranger's apps (#37/10): asked for, cleaned, and shown on the gallery next to nothing else of theirs.
+if (ONLY.includes('cards/pub')) {
+  const q = '/attack?' + new URLSearchParams({ mode: 'cards', room: 'pub', secret, name: 'stranger', relays: RELAYS.map((_, i) => `${relayUrl}/relay/${i}`).join(',') });
+  const t = await open(aport, site + q); let offered = [];
+  for (let i = 0; i < 60 && !offered.some((a) => a.icon); i++) { await sleep(1000); offered = (await msg({ type: 'scraper:gallery' }).catch(() => ({}))).apps?.filter((a) => a.offered) || []; }
+  await close(aport, t.id);
+  const a = offered.find((x) => x.slug === 'offered-a'), b = offered.find((x) => x.slug === 'offered-b');
+  const ok = a?.name === 'Offered A' && a.gallery.tagline === 'What it does' && a.icon?.startsWith('data:image/png') && a.domains.join() === 'example.com' && a.cardFrom === 'stranger' && a.cardTrusted === false
+    && b?.name === 'B <b>x</b>' && b.icon === null && offered.length === 2 && seen.cardask === 1;
+  if (!ok) fail++; log(`${ok ? 'ok  ' : 'FAIL'} cards/pub: ${JSON.stringify(offered.map((x) => [x.slug, x.name, !!x.icon, x.domains, x.cardFrom, x.cardTrusted]))} asks ${seen.cardask}`);
+}
 for (const c of all.filter((x) => !ONLY.length || ONLY.includes(x))) {
   const [mode, room] = c.split('/');
   const at = (m, name) => '/attack?' + new URLSearchParams({ mode: m, room, secret, name, relays: RELAYS.map((_, i) => `${relayUrl}/relay/${i}`).join(',') });

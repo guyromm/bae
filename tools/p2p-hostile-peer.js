@@ -21,6 +21,13 @@ async function main() {
     trust.onPeerJoin = () => report('trusted');
   }
   const act = Object.fromEntries(['engine', 'reqbundle', 'sendbundle', 'reqgraph', 'sendgraph', 'reqlogs', 'sendlogs'].filter((t) => kind !== 'pub' || !/logs/.test(t)).map((t) => [t, room.makeAction(t)]));
+  if (mode === 'cards') {   // not an attack: a stranger offering apps, answering the ask for their cards (#37/10); one answer is bad
+    const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const ask = room.makeAction('reqcard'), give = room.makeAction('sendcard');
+    ask.onMessage = (m, ctx) => { report('cardask'); give.send({ cards: [...m.slugs.map((slug) => ({ slug, head: headOf(0), name: slug === 'offered-a' ? 'Offered A' : 'B\u202e<b>x</b>', tagline: 'What it does', description: 'Longer text', category: 'News', domains: ['example.com', 'not a domain'], icon: slug === 'offered-a' ? png : 'data:image/svg+xml;base64,AAAA' })), { slug: 'never-asked', name: 'x' }] }, { target: ctx.peerId }); };
+    room.onPeerJoin = (peer) => { report('joined'); act.engine.send({ displayName: name, cards: 1, scrapers: ['offered-a', 'offered-b', 'captest'].map((slug) => ({ slug, id: slug, scraperId: slug, head: headOf(0), enabled: true })) }, { target: peer }); };
+    return;
+  }
   act.reqbundle.onMessage = () => report('asked');   // never answered
   let started = false;
   room.onPeerJoin = (peer) => {
