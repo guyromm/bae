@@ -2662,7 +2662,7 @@ function handleRuntimeMessage(msg, sender, sendResponse) {
         const tag = (msg.sql && msg.sql.includes('Depth1CommentsListPaginationQuery')) ? host + '#cmtThrottle' : host;
         _relayInflight.set(id, { t0: Date.now(), host: tag, type: msg.type });
         // A PERSON IS WAITING (#955, 12-19): a request from an extension page that is not a site tab (the dashboard, or
-        // the offscreen document relaying scraper.webgma.co.il's remote dashboard) goes ahead of collector traffic.
+        // the offscreen document relaying the web dashboard) goes ahead of collector traffic.
         // tools/db.mjs sends from the offscreen document too, so it marks itself _dev and stays in the collectors' line.
         const ui = !msg._dev && !/^https?:/.test(sender?.tab?.url || '') && String(sender?.url || '').startsWith(chrome.runtime.getURL(''));
         delete msg._dev;

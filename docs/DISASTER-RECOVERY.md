@@ -71,7 +71,7 @@ For each item: is it backed up today, and where does it come from on restore?
    AND runs the app's `config/*.sql` (re-seeds app-seeded targets like yad2).
 4. Restore snapshot data: `snap:ingest-batch` from `.backups/<date>/*.data.jsonl.zst`.
    **dev-b, FROM 2026-10-23 THE DAY FOLDERS MAY BE ON THE STORAGE BOX, NOT LOCAL** (moved for disk space, the maintainer-approved,
-   board #735/#36): `rclone copy hetzner-dev-b:snapshot-backups/user-b@dev-b/<date> .backups/<date>` for the
+   board #735/#36): `rclone copy <box remote>:snapshot-backups/<user>@<host>/<date> .backups/<date>` for the
    chain's full and every day after it (`.backups/chain.json` stays local and names them), then restore as below.
    **SINCE 2026-11-23 THOSE FOLDERS ARE ON THE BOX MAIN ACCOUNT, WHICH THIS HOST NO LONGER HAS A LOGIN FOR** (thread #3946:
    each project backs up to its own sub-account, rclone remote `sb-own`). Ask the maintainer for them. Everything backed up after
