@@ -88,7 +88,7 @@
 
 {#snippet who(g)}
   {#if g.developers?.length}
-    {#each g.developers as d, i (d.id)}{i ? ', ' : ''}{#if d.verified}<a href={'https://github.com/' + d.github} target="_blank" rel="noopener" title="Verified: {d.signed} of {d.commits} commit(s) signed with a key the GitHub account {d.github} publishes">{d.label} ✓</a>{:else}<span title="Unverified ({d.bad ? 'a signature that does not verify' : d.id.startsWith('key:') ? 'a key no known GitHub account publishes' : 'unsigned commits'}): {d.commits} commit(s)">{d.label}</span>{/if}{#if !d.trusted}<span class="untr" title="Not trusted for this app: its P2P updates wait for you"> (not trusted)</span>{/if}{/each}
+    {#each g.developers as d, i (d.id)}{i ? ', ' : ''}{#if d.verified}<a href={'https://github.com/' + d.github} target="_blank" rel="noopener" title="Verified: {d.signed} of {d.commits} commit(s) signed with a key the GitHub account {d.github} publishes">{d.label} ✓</a>{:else}<span title="Unverified ({d.bad ? 'a signature that does not verify' : d.id.startsWith('key:') ? 'a key no known GitHub account publishes' : 'unsigned commits'}): {d.commits} commit(s)">{d.label}</span>{/if}{#if !d.trusted}{' '}<a class="untr" href="#/?scope=engine&tab=trust" title="Not trusted for this app: its P2P updates wait for you. Change it on the Trust screen.">(not trusted)</a>{/if}{/each}
   {:else if g.offered}<span class="hint">offered by {g.peers || '?'} peer(s)</span>{:else}<span class="hint">—</span>{/if}
 {/snippet}
 {#snippet appCell(g, open)}

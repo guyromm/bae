@@ -900,7 +900,7 @@ export async function importBundle(db, bundle, { sourceKind = 'peer', sourceRef 
       } catch (e) { err = String(e?.message || e).slice(0, 300); }
       if (err || !t.ok) {
         engineHeld = { head: head || moved[0].sha, refs: moved, from: sourceRef || null, at: new Date().toISOString(), error: err,
-                       developers: t?.developers || [], untrusted: t?.untrusted || [], unsigned: t?.unsigned || [], commits: t?.commits || [], count: t?.count || 0 };
+                       developers: t?.developers || [], untrusted: t?.untrusted || [], unsigned: t?.unsigned || [], commits: t?.commits || [], count: t?.count || 0, foreign: t?.foreign || [] };
         const declined = (await db.query(`SELECT value FROM _meta WHERE key = 'engine_update_declined'`)).rows?.[0]?.value;
         if (declined !== engineHeld.head) {
           await db.query(`INSERT INTO _meta (key, value) VALUES ('engine_update_pending', $1) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, [JSON.stringify(engineHeld)]);
@@ -967,7 +967,7 @@ export async function importBundle(db, bundle, { sourceKind = 'peer', sourceRef 
     );
   }
   return { scraperId, slug, objImported, totalObjects, head: effHead, headTruncated: !!head && !headUsable, newlyRegistered, refsKept, refCheckError,
-           heldForTrust: engineHeld ? { untrusted: engineHeld.untrusted.map((d) => d.label), error: engineHeld.error } : null };
+           heldForTrust: engineHeld ? { untrusted: engineHeld.untrusted.map((d) => d.label), unsigned: engineHeld.unsigned, foreign: engineHeld.foreign, error: engineHeld.error } : null };
 }
 
 // THE USER APPLIES A HELD ENGINE UPDATE (#1164/1, Apps > Updates). Same forward-only rule as importBundle: each held ref
