@@ -343,6 +343,29 @@ function trysteroOfferRacePlugin() {
   };
 }
 
+// TRYSTERO SIGNING OFF THE PAGE'S THREAD (2026-12-22, #1102 item 7). Every event Trystero sends is signed in JavaScript on
+// the calling thread, once per relay; ours also carries every database query. Hand the signing to src/offscreen/nostr-sign.js
+// (a worker, one signature per event, bounded backlog). A null signature means the message is dropped.
+function trysteroSignPlugin() {
+  const EDITS = [
+    ['const createEvent = async (topic, content) => {', 'const createEvent = async (topic, content, mustSend) => {'],
+    ['return toJson([eventMsgType, {\n\t\t...payload,', 'const inPage = () => schnorr.signAsync(id, secretKey);\n\tconst sig = await (globalThis.__nostrSign ? globalThis.__nostrSign(id, secretKey, inPage, mustSend) : inPage());\n\tif (!sig) return null;\n\treturn toJson([eventMsgType, {\n\t\t...payload,'],
+    ['sig: toHex(await schnorr.signAsync(id, secretKey))', 'sig: toHex(sig)'],
+    ['}) : payload);\n', '}) : payload, isAnnouncement);\n\tif (!event) return;\n'],
+  ];
+  return {
+    name: 'trystero-sign-off-thread',
+    transform(code, id) {
+      if (!/@trystero-p2p[\\/]nostr[\\/]dist[\\/]index\.mjs$/.test(id)) return null;
+      for (const [a, b] of EDITS) {
+        if (code.split(a).length !== 2) throw new Error('trystero-sign-off-thread: nostr/index.mjs changed — re-verify the signing patch');
+        code = code.replace(a, () => b);
+      }
+      return code;
+    },
+  };
+}
+
 // TRYSTERO OFFER RECYCLE / STALE OFFER patches (2026-10-09) were REMOVED with the Trystero 0.26.0 upgrade
 // (2026-11-09, board #1751): 0.26 has no prewarmed offer pool any more (offer-pool.mjs is gone, offers are made on
 // demand and strategy.mjs no longer asks a pooled peer for an ICE-restart offer), so neither target exists.
@@ -359,6 +382,7 @@ export default defineConfig({
   plugins: [
     trysteroAnnounceThrottlePlugin(),
     trysteroOfferRacePlugin(),
+    trysteroSignPlugin(),
     browserFalseShimPlugin(),
     stripUnderscorePlugin(),
     svelte(),
