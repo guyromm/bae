@@ -16,6 +16,7 @@ import { fingerprint as ikFingerprint, verifyObject as ikVerify } from '../share
 
 import { joinRoom as joinRoomRaw, selfId, getRelaySockets } from 'trystero/nostr';
 import { createBudget } from '../shared/p2p-budget.js';
+import { installSigner } from './nostr-sign.js';
 import { validateInbound } from '../shared/p2p-validate.js';
 import { createDedupe, textOf } from '../shared/p2p-dedupe.js';
 import { createCost, sizeOf } from '../shared/p2p-cost.js';
@@ -1107,6 +1108,12 @@ async function signedIdentity(displayName, scrapers) {
 // penalty box are in src/shared/p2p-budget.js. Identity: a verified instance-key fingerprint when the peer sent one, else
 // in a gated room (trust group, zip) the peer's advertised name, else the one shared 'public' identity.
 const _budget = createBudget();
+// Signatures for Trystero's connection messages are made in a worker, not on this thread (nostr-sign.js).
+let _signDropNoted = 0;
+installSigner((n) => {
+  if (Date.now() - _signDropNoted < 60_000) return; _signDropNoted = Date.now();
+  persistP2p('warn', `signing backlog full: ${n} connection messages dropped so far; peers are reconnecting faster than they can be answered`);
+});
 const _budgetNoted = new Map();      // identity -> last refusal log time (one line a minute per identity)
 // #1102 item 5: an identical message from the same connection inside 15 s is dropped after one hash (src/shared/p2p-dedupe.js).
 const _dedupe = createDedupe();
