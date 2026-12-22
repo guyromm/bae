@@ -36,6 +36,7 @@ let r = await run(db);
 ok(r.mode === 'fresh', `fresh (${r.mode})`);
 ok(r.healed.length === 0, `a fresh install reports no drift (${r.healed.join(', ')})`);
 ok(hasIdx(db), 'the index exists after the fresh run');
+ok(!(r.warnings || []).some((w) => /thing_a_idx/.test(w)), `a fresh install does not warn the index it just built is missing (#1149: ${(r.warnings || []).join(' | ')})`);
 db.d.exec('DROP INDEX fd_thing_a_idx');
 r = await run(db);
 ok(r.mode === 'upgrade' && r.healed.includes('index thing_a_idx'), `an existing install missing the index IS reported (${r.mode}: ${r.healed.join(', ')})`);

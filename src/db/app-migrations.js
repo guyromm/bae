@@ -399,9 +399,14 @@ export async function runAppMigrations(db, opts) {
     // its declared indexes are not drift, they are simply not built yet (the caller's INDEX phase comes next). Build
     // them here as before, but don't report them as drift: every fresh install logged a false 'SCHEMA DRIFT
     // reconciled' warning listing all of its indexes (seen on the #185 fresh-install test, engine and yad2).
+    // The final compare below must see the indexes built here: it re-reads the live schema only when something was
+    // healed, and a fresh build heals nothing, so it compared against the pre-build read and warned 'schema still
+    // differs: index … missing' for every declared index of every freshly installed app (#1149, facebook on a
+    // consumer install) although each one existed.
+    let builtIndexes = 0;
     for (const i of d.addIndexes) {
       const ix = latest.spec.indexes[i];
-      try { await execUnarmed(db, xf(ix.ddl).replace(/CREATE\s+(UNIQUE\s+)?INDEX\s+/i, (m0) => m0 + 'IF NOT EXISTS ')); if (res.mode !== 'fresh') res.healed.push(`index ${i}`); }
+      try { await execUnarmed(db, xf(ix.ddl).replace(/CREATE\s+(UNIQUE\s+)?INDEX\s+/i, (m0) => m0 + 'IF NOT EXISTS ')); builtIndexes++; if (res.mode !== 'fresh') res.healed.push(`index ${i}`); }
       catch (e) { res.errors.push(`drift: could not create index ${i}: ${e.message}`); }
     }
     // DUPLICATE-INDEX cleanup: an index on this app's tables that the schema does not declare but whose
@@ -434,8 +439,8 @@ export async function runAppMigrations(db, opts) {
     }
     if (res.healed.length) {
       L(`SCHEMA DRIFT reconciled (${res.healed.join(', ')}). Missing declared columns/indexes are added; exact-duplicate undeclared indexes are dropped. Drift means a schema change shipped without a migration, or a pre-migration install — every schema change must ship an up/down migration (tools/new-app-migration.mjs).`, 'warn');
-      liveSpec = stripImportColumns(await introspectSpec(q, { prefix, tables }));
     }
+    if (res.healed.length || builtIndexes) liveSpec = stripImportColumns(await introspectSpec(q, { prefix, tables }));
     const cmp = compareSpecs(declared, liveSpec, { label: 'drift' });
     for (const e of cmp.errors) { res.warnings.push(e); }
     if (cmp.errors.length) L(`schema still differs from the declared schema (not auto-fixable): ${cmp.errors.join(' | ')}`, 'warn');
