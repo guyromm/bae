@@ -52,8 +52,10 @@
   const all = $derived(gallery || []);
   const installed = $derived(all.filter((g) => g.enabled));
   const available = $derived(all.filter((g) => !g.enabled));
-  // With nothing installed the available apps are the page; otherwise they open on request.
-  const availOpen = $derived(showAvail || (gallery != null && !installed.length));
+  // With nothing installed the available apps are the page; otherwise they open on request, or whenever a search or a
+  // category is on: a match must never sit behind "show".
+  const filtering = $derived(!!q.trim() || !!cat);
+  const availOpen = $derived(showAvail || filtering || (gallery != null && !installed.length));
   const categories = $derived([...new Set(all.map(category))].sort());
   const hay = (g) => [g.slug, name(g), tagline(g), g.gallery?.description || '', category(g), ...(g.domains || []),
     ...(g.developers || []).flatMap((d) => [d.label, d.github || '', ...(d.emails || [])])].join(' ').toLowerCase();
@@ -152,7 +154,7 @@
 
     <h3>
       Available <span class="sub">{availShown.length === available.length ? available.length : `${availShown.length} of ${available.length}`}: present but off, or offered by peers</span>
-      {#if installed.length}<button class="link small" onclick={toggleAvail}>{availOpen ? 'hide' : 'show'}</button>{/if}
+      {#if installed.length && !filtering}<button class="link small" onclick={toggleAvail}>{availOpen ? 'hide' : 'show'}</button>{/if}
     </h3>
     {#if availOpen}
       {#if !available.length}<p class="hint">No other apps yet. Peers' apps appear here once a peer offers them.</p>
