@@ -96,5 +96,13 @@ const pending = async (db) => { const v = (await db.query(`SELECT value FROM _me
   const a = await applyHeldEngineUpdate(db, { ...p, head: A3, refs: [{ ref: 'refs/heads/ext-sqlite', sha: A3 }] });
   ok(!a.advanced && a.refused.includes('refs/heads/ext-sqlite') && await ref(db) === B4, '4: an older held update never moves the engine back');
 }
+// 5. An import reads the store's commits once and never its file contents (551 MB on a real store: a 2.5-minute stall, 12-22).
+{
+  const db = await setup();
+  const reads = [], q = db.query;
+  db.query = (sql, params) => { if (/hex\(content\)/.test(sql) && !/sha = /.test(sql)) reads.push(sql); return q(sql, params); };
+  await importBundle(db, bundle(A3), { sourceKind: 'peer' });
+  ok(reads.length === 1 && /type = 'commit'/.test(reads[0]), `5: one commits-only read of the store: ${reads.length}`);
+}
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
