@@ -1736,13 +1736,16 @@ self.onmessage = async (e) => {
         // autoupdate/genealogy), NOT an installable app — flag it isEngine:true so the UI
         // never offers enable/disable/collect on it. Apps (everything else) get app controls.
         const all = await db.query(`SELECT id, enabled FROM scraper`);
+        // A "private": true app (#1158/1) shares no data over P2P: the dashboard leaves out its P2P tab.
+        let priv = new Set();
+        try { priv = new Set(((await db.query(`SELECT app FROM app_private`)).rows || []).map((r) => r.app)); } catch {}
         const summaries = [];
         for (const row of all.rows) {
           const s = await repoSummary(db, row.id);
           // Carry `enabled` so P2P advertising can exclude disabled apps (a disabled app is
           // invisible to peers — neither code nor data advertised). The LOCAL dashboard still
           // lists all repos (it needs disabled ones to offer re-enable); the P2P catalog filters.
-          if (s) { s.isEngine = (row.id === 'engine'); s.enabled = !!row.enabled; summaries.push(s); }
+          if (s) { s.isEngine = (row.id === 'engine'); s.enabled = !!row.enabled; s.private = priv.has(row.id); summaries.push(s); }
         }
         result = { scrapers: summaries };
         break;

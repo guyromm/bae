@@ -625,7 +625,7 @@
     <span class="sep"></span>
     <div class="kinds" class:scoped={active?.kind === 'tab'} title="These screens belong to {kindsScopeLabel}">
       <span class="kinds-of">{kindsScopeLabel} ›</span>
-      {#each KINDS as k (k.id)}
+      {#each KINDS.filter((k) => !(k.id === 'p2p' && apps.find((a) => a.slug === active?.scope)?.private)) as k (k.id)}
         <button class="tab" class:active={active?.kind === 'tab' && active.tab === k.id} onclick={() => pickTab(k.id)}>{k.label}</button>
       {/each}
     </div>
