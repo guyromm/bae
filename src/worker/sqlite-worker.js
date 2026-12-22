@@ -36,7 +36,7 @@ import { appDevelopers, appTrustDecided, setDevTrust, devTrustCheck, appSharing 
 import { updateCandidate, listUpdateCandidates, keepCandidate, purgeCandidate, isIgnoredUpdate, signatureReport, pinnedSignerKeys } from '../db/update-candidates.js';
 import { checkoutScraper, checkoutScraperWithGit, instantiateScraper, exportBundle, importBundle, repoSummary, objectIndex, exportBundlePlan, exportObjects, importObjectsPart, exportGraph, analyzeGenealogy, cloneScraper, mergeScraper, finalizeMerge, fetchPeerAsBranch, recordCodeEvent, missingCommits, headContains, engineBuildRef, commitTimeMs, applyHeldEngineUpdate } from '../db/scraper-git.js';
 import { enabledScraperRuntimes } from './scraper-runtime.js';
-import { describeMeta, findDecl, checkValue } from './meta-keys.js';
+import { describeMeta, findDecl, checkValue, unsetSettings, ENGINE_META_KEYS } from './meta-keys.js';
 import { initConfigIo, listConfigEntities, exportConfig, analyzeImport, applyImport } from './config-io.js';
 import { gatherLlmTools, runLlmTool } from './llm-tools.js';
 import { initScheduler, runSnapshotNow, runCleanupNow, backfillOpChunk, backfillRAttrChunk, rollupRVolumeChunk } from './scheduler.js';
@@ -1291,7 +1291,7 @@ self.onmessage = async (e) => {
         // using tools/ext-msg.mjs should pass who: 'agent:<name>'). Fields are flat on the message:
         // { type: 'config:meta-set', key, value, who }.
         const rts = await enabledScraperRuntimes(db);
-        const apps = rts.map((rt) => ({ slug: rt.slug, prefix: rt.manifest?.tablePrefix || '',
+        const apps = rts.map((rt) => ({ slug: rt.slug, prefix: rt.manifest?.tablePrefix || '', collection: rt.manifest?.raw?.collection || rt.manifest?.collection || null,
                                          decls: Array.isArray(rt.manifest?.raw?.config?.keys) ? rt.manifest.raw.config.keys : [] }));
         const ownerOf = (key) => apps.find((a) => a.prefix && key.startsWith(a.prefix)) || null;
         if (type === 'config:meta-list') {
@@ -1315,15 +1315,11 @@ self.onmessage = async (e) => {
             d.length = Number(x.len) || 0;
             rows.push(d);
           }
-          // Declared settings with no value yet (a login not entered) are listed too, as "not set": the user can only
-          // enter a setting the page shows.
-          if (app) {
-            const have = new Set(rows.map((x) => x.key));
-            for (const dk of app.decls) {
-              if (dk && typeof dk.key === 'string' && dk.kind !== 'state' && !have.has(dk.key)) rows.push(describeMeta(dk.key, null, app.decls));
-            }
-            rows.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
-          }
+          // Declared settings with no value yet are listed too, as "not set" (with the default the code uses): the user can
+          // only enter a setting the page shows. For an app also the switches its manifest names (autocollect, worker tabs).
+          const named = app ? [app.collection?.autocollectKey, app.collection?.workerCountKey] : [];
+          rows.push(...unsetSettings(rows.map((x) => x.key), app ? app.decls : ENGINE_META_KEYS, named, app?.decls || []));
+          rows.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
           // Settings the user adds one by one (a declared pattern with addable: true, e.g. one login per account).
           const addable = app ? app.decls.filter((d) => d.pattern && d.addable && d.kind !== 'state')
             .map((d) => ({ pattern: d.pattern, type: d.type || 'string', secret: !!d.secret, description: d.description || '', label: d.label || '' })) : [];

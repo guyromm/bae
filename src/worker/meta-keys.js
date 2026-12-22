@@ -12,8 +12,11 @@
 // write-only: the page sees "set / not set" and may replace them.
 //
 // Declaration: { key | pattern, type: bool|int|number|string|json|enum, values?: [...] (enum), description,
+//                default?: what the code uses while the key is absent (shown as "not set (default …)"; describe it exactly),
 //                secret?: true, kind?: 'state' (read-only runtime), clearable?: true (a "clear" button that deletes it) }
 // `pattern` is a glob with '*' (e.g. 'agg_wm:*').
+
+import { RULE2_TABLES_DEFAULT } from '../shared/range-download.js';
 
 export const ENGINE_META_KEYS = [
   // ---- credentials (write-only) ----
@@ -22,19 +25,19 @@ export const ENGINE_META_KEYS = [
   { key: 'log_reader_key', type: 'string', secret: true, description: 'Key that lets a log reader fetch this install\'s operational logs.' },
   { key: 'remote_ui_token', type: 'string', secret: true, description: 'Token for the remote dashboard relay.' },
   // ---- settings ----
-  { key: 'p2p_enabled', type: 'bool', description: 'P2P sync on/off. Core function: never leave it off (CLAUDE.md).' },
-  { key: 'tab_sweep', type: 'bool', description: 'Developer installs only: let the engine close stray tabs (orphan debugger tabs, surplus worker tabs). Off or absent (every consumer install): the engine never closes a tab the user may be using. Even when on, the last tab of an enabled app\'s site is never closed.' },
-  { key: 'p2p_public_code', type: 'bool', description: 'Join the public code room (app code exchange with any peer).' },
-  { key: 'p2p_ingest_rule2_tables', type: 'json', description: 'Tables whose P2P ingest also takes the peer\'s older and in-between sightings (rule 2). Edit with tools/rule2-tables.mjs where possible.' },
+  { key: 'p2p_enabled', type: 'bool', default: '1', description: 'P2P sync on/off. Core function: never leave it off (CLAUDE.md).' },
+  { key: 'tab_sweep', type: 'bool', default: '0', description: 'Developer installs only: let the engine close stray tabs (orphan debugger tabs, surplus worker tabs). Off or absent (every consumer install): the engine never closes a tab the user may be using. Even when on, the last tab of an enabled app\'s site is never closed.' },
+  { key: 'p2p_public_code', type: 'bool', default: '1', description: 'Join the public code room (app code exchange with any peer).' },
+  { key: 'p2p_ingest_rule2_tables', type: 'json', default: JSON.stringify(RULE2_TABLES_DEFAULT), description: 'Tables whose P2P ingest also takes the peer\'s older and in-between sightings (rule 2). Edit with tools/rule2-tables.mjs where possible.' },
   { key: 'p2p_range_chunk_min_bytes', type: 'int', description: 'Smallest range a seed is cut into, in bytes.' },
-  { key: 'p2p_rule2_min_headroom_bytes', type: 'int', description: 'Rule-2 ingests pause below this much free space (Chrome-reported headroom).' },
-  { key: 'p2p_range_warm_cap', type: 'int', description: 'How many cold ranges stay warm (seeded) at once.' },
-  { key: 'p2p_seed_file_cap_bytes', type: 'int', description: 'Cap on kept seed .zst files together (default 10 GB, least recently used dropped first).' },
+  { key: 'p2p_rule2_min_headroom_bytes', type: 'int', default: '9000000000', description: 'Rule-2 ingests pause below this much free space (Chrome-reported headroom).' },
+  { key: 'p2p_range_warm_cap', type: 'int', default: '4', description: 'How many cold ranges stay warm (seeded) at once.' },
+  { key: 'p2p_seed_file_cap_bytes', type: 'int', default: '10000000000', description: 'Cap on kept seed .zst files together (default 10 GB, least recently used dropped first).' },
   { key: 'remote_ui_url', type: 'string', description: 'URL of the remote dashboard relay.' },
-  { key: 'log_readers', type: 'json', description: 'Who may read this install\'s logs.' },
+  { key: 'log_readers', type: 'json', default: '[]', description: 'Who may read this install\'s logs.' },
   { pattern: 'priority_list_url:*', type: 'string', description: 'Unauthenticated URL of an external priority list for this app (refreshed every ~30 min).' },
-  { pattern: '*_autocollect', type: 'bool', description: 'The app collects on its own (opens and drives its worker tabs).' },
-  { pattern: '*_worker_tabs', type: 'int', description: 'How many worker tabs the app runs.' },
+  { pattern: '*_autocollect', type: 'bool', default: '0', description: 'The app collects on its own (opens and drives its worker tabs).' },
+  { pattern: '*_worker_tabs', type: 'int', default: '1', description: 'How many worker tabs the app runs.' },
   // ---- runtime state (read-only) ----
   ...['agg_wm:*', 'mat_full:*', 'mat_lastrun:*', 'mat_rowid:*', 'mat_wm:*', 'rollup_wm:*', 'scan_floor:*', 'scan_window:*',
       'snap_ingest_cursor:*', 'snap_ingest_window:*', 'snap_local_wm:*', 'snap_scan:*', 'snaptbl_count:*', 'snaptbl_ver:*',
@@ -104,9 +107,24 @@ export function describeMeta(key, value, appDecls = []) {
     truncated: !hidden && length > PREVIEW,
     hidden,
     declared: decl ? { type: decl.type || 'string', values: decl.values || null, description: decl.description || '',
+                       default: decl.secret || decl.default == null ? null : String(decl.default),
                        kind: decl.kind || 'setting', secret: !!decl.secret, clearable: !!decl.clearable } : null,
     editable, clearable: !!decl?.clearable,
   };
+}
+
+/** Declared settings that have no row yet, as "not set" rows: a setting the page doesn't show can't be entered. `have` = the
+ *  keys already listed; `decls` = the scope's declarations; `keys` = more keys known by name (an app's switch that only an
+ *  engine pattern declares). Runtime state and patterns are left out. */
+export function unsetSettings(have, decls, keys = [], appDecls = []) {
+  const seen = new Set(have), out = [];
+  for (const k of [...decls.filter((d) => d && typeof d.key === 'string').map((d) => d.key), ...keys]) {
+    if (!k || seen.has(k)) continue;
+    seen.add(k);
+    const row = describeMeta(k, null, appDecls);
+    if (row.editable) out.push(row);
+  }
+  return out;
 }
 
 /** Validate and normalise a value for a declared key. Returns { ok, value } or { ok: false, error }. */

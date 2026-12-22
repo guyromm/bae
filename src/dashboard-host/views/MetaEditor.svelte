@@ -28,10 +28,11 @@
   const group = (r) => r.editable || r.clearable ? 'settings' : r.declared ? 'state' : 'undeclared';
   const shown = $derived([...rows, ...added].filter((r) => (show === 'all' || group(r) === show) && (!filter || r.key.toLowerCase().includes(filter.toLowerCase()))));
   const counts = $derived(rows.reduce((c, r) => { c[group(r)] = (c[group(r)] || 0) + 1; return c; }, {}));
+  const shownDefault = (r) => r.declared.type === 'bool' ? (r.declared.default === '1' ? 'on' : 'off') : r.declared.default;
   function pickShow(v) { show = v; writeViewKey('mshow', v === 'settings' ? null : v); }
   function setFilter(v) { filter = v; writeViewKey('mq', v || null); }
 
-  function startEdit(r) { editing = r.key; draft = r.declared?.secret ? '' : String(r.value ?? ''); draftUser = ''; draftPass = ''; msg = ''; }
+  function startEdit(r) { editing = r.key; draft = r.declared?.secret ? '' : String(r.value ?? r.declared?.default ?? (r.declared?.type === 'bool' ? '1' : '')); draftUser = ''; draftPass = ''; msg = ''; }
   // A new setting from a declared pattern ("mizrahi_login:*" + the name the user gives): shown as a row being edited.
   function addOne(a) {
     const name = String(addName[a.pattern] || '').trim();
@@ -117,9 +118,9 @@
               </div>
             {:else if r.hidden}
               <span class="hidden">{r.isSet ? `‹hidden: ${r.hidden}›` : 'not set'}</span>
-            {:else if !r.isSet}<span class="hint">not set</span>
+            {:else if !r.isSet}<span class="hint">not set{#if r.declared?.default != null} (default {shownDefault(r)}){/if}</span>
             {:else}<code>{r.value}</code>{#if r.truncated}<span class="hint"> … ({r.length.toLocaleString()} chars)</span>{/if}{/if}
-            {#if editing !== r.key && r.editable}<button class="inline" onclick={() => startEdit(r)}>{r.declared?.secret ? (r.isSet ? 'Replace' : 'Set') : 'Edit'}</button>{/if}
+            {#if editing !== r.key && r.editable}<button class="inline" onclick={() => startEdit(r)}>{r.isSet ? (r.declared?.secret ? 'Replace' : 'Edit') : 'Set'}</button>{/if}
           </td>
           <td>{r.declared?.type || ''}{#if r.declared?.secret} <span class="badge">secret</span>{/if}{#if r.declared?.kind === 'state'} <span class="badge">runtime</span>{/if}</td>
           <td class="about">{r.declared?.description || (r.declared ? '' : 'undeclared: read-only')}</td>
