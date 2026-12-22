@@ -5,7 +5,7 @@
 # HALTS on conflicts and cannot proceed if auto-pull is off, so a peer's newer app can sit unabsorbed
 # forever (that is exactly how instagram diverged unnoticed). Rule: if a trusted peer advertises an app
 # head that differs from ours, and that SAME pair (peer head, our head) persists for STUCK_MIN, escalate
-# every cycle until it changes — the agent then pulls the peer branch and merges by hand.
+# until it changes (at once, then at growing gaps up to 2 h) — the agent then pulls the peer branch and merges by hand.
 # Also alarms when no peer-wide trusted auto-pull row exists (upgrades would never flow).
 # Start: source ./tmux.sh && start app-sync-monitor     Heartbeat: .monitor-heartbeats/app-sync-monitor
 set -uo pipefail
@@ -20,6 +20,7 @@ say() { echo "[app-sync-monitor $(date +%H:%M:%S)] $*"; }
 escalate() { bash "$DIR/tools/notify-agent.sh" "$*" >/dev/null 2>&1 || true; say "ESCALATED: $*"; }
 q() { timeout 60 node "$DIR/tools/db.mjs" -tA "$1" 2>/dev/null | head -1 | tr -d '[:space:]'; }
 
+last_sig=""; next_at=0; gap=1200
 say "started (interval ${INTERVAL}s, stuck after ${STUCK_MIN}min)"
 while true; do
   touch "$HB_DIR/app-sync-monitor"
@@ -61,10 +62,19 @@ while true; do
     [ "$mins" -ge "$STUCK_MIN" ] && P+=("app $slug: peer $peer at ${phead:0:8}, ours ${lhead:0:8} — unchanged ${mins}min (diverged/conflict or not pulled). Pull the peer branch (p2p:pull-peer-branch), merge in apps/$slug, push, re-enable")
   done <<< "$heads"
   printf '%s' "$newstate" > "$STATE"
-  if [ "${#P[@]}" -gt 0 ]; then
+  # A NEW or changed problem alarms at once; the same one again after 20, 40, 80 min, then every 2 h (12-22: ten identical
+  # alarms in 100 min while the fix waited for a yes). The minutes counter is not a change.
+  sig=$(printf '%s\n' "${P[@]}" | sed -E 's/[0-9]+min//')
+  if [ "${#P[@]}" -gt 0 ] && [ "$sig" = "$last_sig" ] && [ "$now" -lt "$next_at" ]; then
+    say "unchanged problem (${#P[@]}), next alarm in $(( (next_at - now) / 60 ))min: ${P[*]}"
+  elif [ "${#P[@]}" -gt 0 ]; then
+    [ "$sig" = "$last_sig" ] && gap=$(( gap * 2 )) || gap=1200
+    [ "$gap" -gt 7200 ] && gap=7200
+    last_sig="$sig"; next_at=$(( now + gap - 60 ))
     msg="*** APP SYNC NEEDS MERGE (${#P[@]}) *** "; for p in "${P[@]}"; do msg+="• $p "; done
     escalate "$msg"
   else
+    last_sig=""
     say "ok: all installed apps match their peers (or are converging)"
   fi
   sleep "$INTERVAL"
