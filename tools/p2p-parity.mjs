@@ -94,9 +94,21 @@ async function waitQuiet() {
   }
 }
 
+let _privPrefixes = null;
+function isPrivate(table) {
+  if (_privPrefixes == null) {
+    try { _privPrefixes = q(`SELECT prefix FROM app_private`).map((r) => r.prefix).filter(Boolean); }
+    catch { throw new Error('cannot read app_private: refusing to scan or report without knowing which tables are private'); }
+  }
+  return _privPrefixes.some((p) => table.startsWith(p));
+}
+
 async function scan() {
   const st = load();
   const present = new Set(q(`SELECT name FROM sqlite_master WHERE type='table' AND name LIKE '%_snapshot'`).map((r) => r.name));
+  // A private app's tables (app_private) are never shared, so they have no parity to measure, and the day map is
+  // published to other hosts: they are neither scanned nor reported (12-22: four private tables reached the report).
+  for (const n of [...present]) if (isPrivate(n)) present.delete(n);
   let chunks = 0;
   for (const t of tables()) {
     if (ONLY && t.table !== ONLY) continue;
@@ -160,6 +172,7 @@ function report() {
   const today = new Date().toISOString().slice(0, 10);
   const from = new Date(Date.now() - days * 86400000).toISOString().slice(0, 10);
   for (const [t, s] of Object.entries(st.tables).sort()) {
+    if (isPrivate(t)) continue;
     for (const [d, v] of Object.entries(s.days).sort()) {
       if (d >= today || d < from) continue;
       console.log([t, d, v.n, v.cs, v.n_own, v.cs_own].join('\t'));
