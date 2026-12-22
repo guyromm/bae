@@ -19,6 +19,7 @@ import {
 // Vite inlines these modules into the single background bundle (see the note at the call site).
 // ensureHeavyHost() no-ops on Chromium, so importing it here is free there.
 import { ensureHeavyHost, sendToHeavyHost } from '../shared/heavy-host.js';
+import { isWorkersOwnTab } from './worker-tab-match.js';
 
 // ---- OFFSCREEN PORT STATE — MUST BE DECLARED BEFORE ANY chrome.* LISTENER REGISTRATION ----
 // These four bindings back getOffscreenPort() / the offscreen relay. They are `let`/`const`, so they
@@ -3192,13 +3193,16 @@ async function handleLaunchWorkerTabs(msg, sendResponse) {
     for (const id of selfDriveIds) {
       if (tabByWorker.has(id)) continue;
       const wi = Number(String(id).match(/:(\d+)$/)?.[1]);
-      const mapped = workerTabIds.get(String(id)) ?? (Number.isFinite(wi) ? workerTabIds.get(wi) : undefined);
-      const tab = mapped != null ? existingTabs.find(t => t.id === mapped) : null;
-      // The map is keyed by bare wi, which apps share (FB and IG are both _wi=0): accept the mapped tab
-      // only if it is on THIS worker's host, never another app's tab.
-      let sameHost = false;
-      try { sameHost = !!tab && new URL(tab.url).hostname === new URL(workers.find(x => x.worker === id)?.url || '').hostname; } catch {}
-      if (tab && sameHost) tabByWorker.set(id, tab);
+      const byId = workerTabIds.get(String(id));
+      const mapped = byId ?? (Number.isFinite(wi) ? workerTabIds.get(wi) : undefined);
+      if (mapped == null) continue;
+      // Asked by id, not looked up in existingTabs: before the manifests load that list covers the worker URLs' own hosts only.
+      let tab = existingTabs.find(t => t.id === mapped) || null;
+      if (!tab) { try { tab = await chrome.tabs.get(mapped); } catch { continue; } }
+      const slug = String(id).split(':')[1];
+      const m = _scraperRuntimes.find((r) => (r.slug || r.manifest?.scraperId) === slug)?.manifest;
+      if (isWorkersOwnTab({ tabUrl: tab.url || tab.pendingUrl || '', workerUrl: workers.find(x => x.worker === id)?.url || '',
+        recordedBy: byId != null ? 'id' : 'wi', appPatterns: m ? [...(m.collector?.matches || []), ...(m.match?.hosts || [])] : null })) tabByWorker.set(id, tab);
     }
     // STATELESS FALLBACK: the map does not survive everything (SW respawn before it is persisted, a
     // browser restart, a tab opened by session restore), and losing it here CLOSES the live worker.
