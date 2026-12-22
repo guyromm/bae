@@ -36,8 +36,11 @@ if [ -n "$parent" ] && [ "$(git log -1 --format=%B "$parent" | sed -n 's/^Engine
   echo "[publish-build] build ${parent:0:10} already holds this build of ${head:0:10}"
   exit 0
 fi
+# SIGNED OR NOT AT ALL (12-22, #14138): consumers run what this branch carries. `git commit-tree` ignores commit.gpgsign,
+# so -S is explicit; when signing fails nothing is published and the store keeps its previous build.
 commit=$(printf 'build of engine %s (stamp %s)\n\nEngine-Sha: %s\nBuild-Stamp: %s\n' "${head:0:12}" "$stamp" "$head" "$stamp" \
-  | git commit-tree "$tree" ${parent:+-p "$parent"}) || { echo "[publish-build] commit-tree failed"; exit 0; }
+  | git commit-tree -S "$tree" ${parent:+-p "$parent"}) && [ -n "$commit" ] \
+  || { echo "[publish-build] NOT PUBLISHED: could not create the signed build commit of ${head:0:10} (check gpg.format and user.signingkey); consumers keep the previous build"; exit 0; }
 # Straight to the store as a fast-forward of its build tip: no local `build` branch is kept (a local branch could only go
 # sideways when the other host built last). refs/build/last remembers our latest build for inspection.
 git update-ref refs/build/last "$commit"
