@@ -8,6 +8,7 @@ import { extractOpName } from '../shared/op-name.js';
 import { contentKey } from '../shared/content-key.js';
 import { appForUrlWith } from '../shared/app-attribution.js';
 import { extractJsonScriptBlocks, normalizeMarkers } from '../shared/html-json-blocks.js';
+import { createNetWatch } from './net-watch.js';
 import { compileCaptureScopes, captureScopeFor, rawTableFor } from '../shared/capture-scope.js';
 
 // Capture filter is driven by the installed scrapers' manifests (#29) via
@@ -81,6 +82,13 @@ chrome.storage.onChanged.addListener((changes, area) => {
 
 // Track attached tabs and pending requests
 const attachedTabs = new Set();
+// Turns network events on, and on again for an attached tab that went silent (#1223, see net-watch.js).
+const _netLog = (level, msg) => { console.warn('[capture-chrome] ' + msg); try { Promise.resolve(dbExec(`INSERT INTO log (source, level, msg) VALUES ('capture', ?, ?)`, [level, msg])).catch(() => {}); } catch {} };
+const netWatch = createNetWatch({
+  send: (tabId, method, params) => chrome.debugger.sendCommand({ tabId }, method, params),
+  onEnableFailed: (tabId, err) => _netLog('warn', `tab ${tabId}: turning network events on failed (${err}); trying again every 20 s`),
+  onRepair: (tabId, ms) => _netLog('warn', `tab ${tabId}: network events back ${Math.round(ms / 1000)} s after the debugger attached; nothing was captured from it until now`),
+});
 const pendingRequests = new Map();
 const pendingResponses = new Map();
 const finishedRequests = new Set();
@@ -242,6 +250,7 @@ globalThis.captureMapSizes = () => ({ pendingRequests: pendingRequests.size, pen
 // Clean up on tab close
 chrome.tabs.onRemoved.addListener((tabId) => {
   attachedTabs.delete(tabId);
+  netWatch.gone(tabId);
   clearTab(tabId);
 });
 
@@ -249,7 +258,7 @@ async function attach(tabId) {
   try {
     await chrome.debugger.attach({ tabId }, '1.3');
     attachedTabs.add(tabId);
-    await chrome.debugger.sendCommand({ tabId }, 'Network.enable');
+    await netWatch.attached(tabId);
     // Enable the Page domain so we receive Page.javascriptDialogOpening. A worker tab is engine-driven
     // with no user present, so a native "Leave site?" beforeunload confirm (FB raises one when a reply
     // COMPOSER got dirtied) would PAUSE the renderer and WEDGE the tab indefinitely — the injected
@@ -277,8 +286,7 @@ function ensureCaptureKeepalive() {
     if (attachedTabs.size === 0) { clearInterval(_keepaliveTimer); _keepaliveTimer = null; return; }
     for (const tabId of attachedTabs) {
       // A trivial CDP call — resets the SW idle timer and confirms the session is live.
-      chrome.debugger.sendCommand({ tabId }, 'Runtime.evaluate', { expression: '0', returnByValue: true })
-        .catch(() => { attachedTabs.delete(tabId); });
+      netWatch.ping(tabId).catch(() => { attachedTabs.delete(tabId); });
     }
   }, 20000);   // < 30s MV3 idle window
 }
@@ -302,6 +310,7 @@ if (chrome.debugger) {
 chrome.debugger.onEvent.addListener((source, method, params) => {
   const tabId = source.tabId;
   if (!tabId) return;
+  if (method.startsWith('Network.')) netWatch.event(tabId);
 
   // Auto-dismiss any JS dialog (chiefly the beforeunload "Leave site?" confirm) so it can never wedge an
   // engine-driven worker tab. accept=true proceeds with the navigation the engine requested; the renderer
@@ -503,7 +512,7 @@ function cleanup(key) {
 
 // Handle debugger detach
 chrome.debugger.onDetach.addListener((source) => {
-  if (source.tabId) { attachedTabs.delete(source.tabId); clearTab(source.tabId); }
+  if (source.tabId) { attachedTabs.delete(source.tabId); netWatch.gone(source.tabId); clearTab(source.tabId); }
 });
 
 } // end guard: chrome.debugger (see the note above — bundler inlining defeats the import gate)
