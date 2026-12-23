@@ -973,6 +973,7 @@ function getState() {
     log: logRing.slice(-100).map(e => `[${e.ts}] ${e.msg}`),
     autoReseedConfig,
     autoDownloadConfig,
+    store: { usedBytes: _storeUsed, limitBytes: _storeLimit, held: _dlHeadroom != null && _dlHeadroom < _dlFloor, overLimit: storeOverLimit() },
   };
 }
 
@@ -3520,7 +3521,7 @@ function startDownload(peerId, peerSeed) {
       if (head == null || head >= _dlFloor || done || !activeDownloads.has(dlKey)) return;
       clearInterval(timeoutTimer);
       done = true;   // torrent.destroy() fires 'close': it must not report this attempt a second time
-      const msg = `DISK GUARD: stopped ${dlLabel} at ${(torrent.progress * 100).toFixed(1)}% — storage headroom ${(head / 1e9).toFixed(1)} GB is below the ${(_dlFloor / 1e9).toFixed(1)} GB floor; pieces kept, resumes when there is room`;
+      const msg = `DISK GUARD: stopped ${dlLabel} at ${(torrent.progress * 100).toFixed(1)}% — ${spaceWhy(head)}; pieces kept, resumes when there is room`;
       dlGuardRefuse(`${peerSeed.table}:${peerSeed.flavor}`, msg);
       logMsg(msg);
       torrent.destroy();   // keep the store: resumable
@@ -3762,7 +3763,7 @@ async function waitForIngestHeadroom(fileName, during = false) {
     }
     if (!logged) {
       logged = true;
-      persistP2p('warn', `DISK GUARD: holding ingest of ${fileName} — storage headroom ${(head / 1e9).toFixed(1)} GB is below the ${(_dlFloor / 1e9).toFixed(1)} GB floor; the file is kept and ingested when there is room`);
+      persistP2p('warn', `DISK GUARD: holding ingest of ${fileName} — ${spaceWhy(head)}; the file is kept and ingested when there is room`);
     }
     await new Promise((r) => setTimeout(r, 60_000));
   }
@@ -4419,7 +4420,7 @@ function computeDownloadQueue() {
       }
 
       if (_dlHeadroom != null && _dlHeadroom < _dlFloor) {
-        dlGuardRefuse(tfKey, `DISK GUARD: not downloading ${shortTable(s.table)}.${s.flavor} from ${peerLabel(peerId)} — storage headroom ${(_dlHeadroom / 1e9).toFixed(1)} GB is below the ${(_dlFloor / 1e9).toFixed(1)} GB floor`);
+        dlGuardRefuse(tfKey, `DISK GUARD: not downloading ${shortTable(s.table)}.${s.flavor} from ${peerLabel(peerId)} — ${spaceWhy(_dlHeadroom)}`);
         continue;
       }
       candidates.push({ peerId, seed: s, dlKey, rows: s.rows || 0, boosted: boostedDlKeys.has(dlKey),
@@ -5946,8 +5947,26 @@ async function refreshDlHeadroom() {
   if (Date.now() - _dlHeadroomAt < 30_000) return _dlHeadroom;
   _dlHeadroomAt = Date.now();
   _dlHeadroom = await storageHeadroom();
+  await refreshStoreLimit();
+  if (_storeLimit != null && _storeUsed != null && _storeUsed >= _storeLimit) _dlHeadroom = 0;   // full by the user's own limit
   return _dlHeadroom;
 }
+// STORE LIMIT (#1284, 2026-12-23). The floor only protects the last few GB: a new install downloaded every offered table of
+// its apps until the disk was full (50 GB on one machine, 19 GB on another). _meta p2p_store_limit_bytes is the size of this
+// extension's storage above which peer data is no longer downloaded or ingested; captures are never stopped by it. It
+// acts through the same guard as the floor. A new consumer install starts with STORE_LIMIT_NEW_INSTALL (applyBootstrapConfig);
+// no setting = no limit, so installs from before this, dev instances included, keep syncing everything.
+let _storeLimit = null, _storeUsed = null;
+async function refreshStoreLimit() {
+  const v = await metaValue('p2p_store_limit_bytes');
+  _storeLimit = v != null && Number(v) > 0 ? Number(v) : null;
+  try { _storeUsed = (await navigator.storage.estimate()).usage ?? null; } catch { _storeUsed = null; }
+}
+const storeOverLimit = () => _storeLimit != null && _storeUsed != null && _storeUsed >= _storeLimit;
+// Why the guard holds, for its log lines.
+const spaceWhy = (head) => (storeOverLimit()
+  ? `this browser's storage (${(_storeUsed / 1e9).toFixed(1)} GB) has reached its ${(_storeLimit / 1e9).toFixed(1)} GB limit (P2P > Auto-download)`
+  : `storage headroom ${(head / 1e9).toFixed(1)} GB is below the ${(_dlFloor / 1e9).toFixed(1)} GB floor`);
 const DL_FLOOR_DEFAULT = 3e9;   // the maintainer 2026-10-28: below 3 GB, P2P pauses. Setting: _meta p2p_dl_min_headroom_bytes
 let _dlFloor = DL_FLOOR_DEFAULT;
 async function refreshDlFloor() {
@@ -6530,6 +6549,7 @@ async function autoCreateSeedsInner() {
 async function handleMessage(msg) {
   switch (msg.type) {
     case 'p2p:get-state':
+      if (_dlHeadroom == null) await refreshDlHeadroom();   // the store size is on the first screen, not only after a download check
       return slimState(getState());   // slim too (#351): the full state carried 17.6 MB of histograms
 
     // ONE analysis result in full, histograms included (#351): the Snapshots view asks when a row is expanded.
@@ -6784,6 +6804,19 @@ async function handleMessage(msg) {
       await saveAutoDownloadConfig();
       logMsg(`auto-download config updated: ${Object.keys(incoming).map(t => shortTable(t)).join(', ')}`);
       // Re-evaluate queue with new config
+      scheduleAutoDownloads();
+      broadcastState();
+      return { ok: true };
+    }
+
+    case 'p2p:set-store-limit': {   // { bytes: number | null } (null = no limit)
+      const bytes = msg.bytes == null ? 0 : Number(msg.bytes);
+      if (!Number.isFinite(bytes) || bytes < 0) return { error: 'bytes must be a number of bytes, or null for no limit' };
+      await _execWorker('db:exec', { sql: `INSERT INTO _meta (key, value) VALUES ('p2p_store_limit_bytes', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+        params: [String(Math.round(bytes))] });
+      _dlHeadroomAt = 0;
+      await refreshDlHeadroom();
+      persistP2p('info', bytes ? `storage limit set to ${(bytes / 1e9).toFixed(1)} GB` : 'storage limit removed');
       scheduleAutoDownloads();
       broadcastState();
       return { ok: true };

@@ -1140,6 +1140,7 @@ async function initP2P() {
 // path). Applied exactly ONCE (guarded by _meta 'bootstrap_applied'); a re-download/reinstall
 // on an already-bootstrapped DB is a no-op. Runs BEFORE initP2P so the row exists when the
 // first catalog arrives.
+const STORE_LIMIT_NEW_INSTALL = 20e9;
 function ap0Label(cfg) { return cfg?.autoPullPeer?.peer_label || null; }
 
 async function applyBootstrapConfig() {
@@ -1313,6 +1314,12 @@ async function applyBootstrapConfig() {
         params: [cfg.scope.collect === true ? '1' : '0'],
       });
     }
+    // A new install stops downloading peer data at this size until its user changes it (#1284; p2p-node STORE LIMIT). A zip
+    // meant to hold more or less says so itself (storeLimitBytes; 0 = no limit).
+    await execWorker('db:exec', {
+      sql: `INSERT INTO _meta (key, value) VALUES ('p2p_store_limit_bytes', ?) ON CONFLICT (key) DO NOTHING`,
+      params: [String(Number.isFinite(cfg.storeLimitBytes) ? cfg.storeLimitBytes : STORE_LIMIT_NEW_INSTALL)],
+    });
     // Pre-seed p2p_auto_download so we pull the peer's DATA (full rows), not just app code.
     // The generator lists every table it seeds with flavors:['ids','data']; without this the
     // per-table default is ids-only and the fresh install never gets the actual data. Merge

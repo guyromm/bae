@@ -183,6 +183,8 @@ async function synthBootstrap(scope = null) {
         ? { extraPullPeers: scope.peers.filter(p => typeof p === 'string' && p && p !== label).map(p => ({ peer_label: p, slug: '*', enabled: 1 })) }
         : {}),
       autoDownload,
+      // scope.storeLimitGB: the size at which the new install stops downloading data (0 = no limit; default in applyBootstrapConfig)
+      ...(scope?.storeLimitGB != null ? { storeLimitBytes: Number(scope.storeLimitGB) * 1e9 } : {}),
       ...(autoPullDeny.length ? { autoPullDeny } : {}),
       ...(scope ? { scope } : {}),
       // scope.view (board #44): per-app DEFAULT VIEW, e.g. {facebook: {label: '7 targets', pages: [urls]}}. Data from the zip
