@@ -5940,7 +5940,10 @@ async function storageHeadroom() {
 // OPFS (= DB wipe). Chrome reports headroom (quota - usage) CAPPED at 10 GiB (measured: 10.737 GB at both 37 and 43 GB
 // free), so it cannot say whether a big seed fits — only when space is genuinely low. So the guard keeps a floor of
 // headroom free: below it no download starts and a running one stops (pieces kept, resumable) and resumes once the
-// headroom is back. 'done' moves pieces into the staging file chunk by chunk, so a download needs only its remaining
+// headroom is back. MEASURED AGAIN 2026-12-23 (Chrome 149): on a fresh profile quota - usage IS the disk's free space and
+// follows it within ~30 s; on one old profile with a 514 GB store it read 434 GB with 126 GB free and did not move when 20 GB
+// were taken. So on such a profile this guard cannot see the disk, and the outside df monitor is the only one that does.
+// 'done' moves pieces into the staging file chunk by chunk, so a download needs only its remaining
 // bytes. Logged loudly; the floor is a tuning knob, never an off switch.
 let _dlHeadroom = null, _dlHeadroomAt = 0;
 async function refreshDlHeadroom() {
@@ -5960,7 +5963,12 @@ let _storeLimit = null, _storeUsed = null;
 async function refreshStoreLimit() {
   const v = await metaValue('p2p_store_limit_bytes');
   _storeLimit = v != null && Number(v) > 0 ? Number(v) : null;
-  try { _storeUsed = (await navigator.storage.estimate()).usage ?? null; } catch { _storeUsed = null; }
+  // Chrome's own usage figure can be far off on a long-lived profile (1.7 GB reported with a 514 GB database, 2026-12-23), so the
+  // database's real size counts when it is larger.
+  let est = null, dbBytes = null;
+  try { est = (await navigator.storage.estimate()).usage ?? null; } catch {}
+  try { dbBytes = Number((await _queryWorker('SELECT (SELECT page_count FROM pragma_page_count()) * (SELECT page_size FROM pragma_page_size()) AS b', []))?.rows?.[0]?.b) || null; } catch {}
+  _storeUsed = est == null && dbBytes == null ? null : Math.max(est || 0, dbBytes || 0);
 }
 const storeOverLimit = () => _storeLimit != null && _storeUsed != null && _storeUsed >= _storeLimit;
 // Why the guard holds, for its log lines.
@@ -6549,7 +6557,7 @@ async function autoCreateSeedsInner() {
 async function handleMessage(msg) {
   switch (msg.type) {
     case 'p2p:get-state':
-      if (_dlHeadroom == null) await refreshDlHeadroom();   // the store size is on the first screen, not only after a download check
+      await refreshDlFloor(); await refreshDlHeadroom();   // the store size and the guard's state as of the last 30 s
       return slimState(getState());   // slim too (#351): the full state carried 17.6 MB of histograms
 
     // ONE analysis result in full, histograms included (#351): the Snapshots view asks when a row is expanded.
