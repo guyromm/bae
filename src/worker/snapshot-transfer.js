@@ -5,7 +5,7 @@
 // Ingest:  OPFS → zstd (frame-by-frame) → JSONL → batch INSERT
 
 import { fingerprint as ikFingerprint, verifyObject as ikVerify } from '../shared/instance-key.js';
-import { conflictKeepsOneRowPerKey, conflictKeepsRowPerSighting, parseRule2Tables } from '../shared/range-download.js';
+import { conflictKeepsOneRowPerKey, conflictKeepsRowPerSighting, parseRule2Tables, rule2Applies } from '../shared/range-download.js';
 import { zDecompress } from '../shared/zstd-codec.js';
 import { iterFrames, StreamDecoder, ZSTD_FRAME_RAW } from '../shared/zstd-frames.js';
 import { compressFrame } from '../shared/zstd-write.js';
@@ -233,7 +233,8 @@ export async function refreshSnapshotTables(db) {
   // Rule-2 allow-list (review #128): refreshed with the registry, so widening it takes effect on the next reconcile.
   let rule2 = null;
   try { rule2 = (await db.query(`SELECT value FROM _meta WHERE key = 'p2p_ingest_rule2_tables'`)).rows[0]?.value ?? null; } catch {}
-  for (const t of parseRule2Tables(rule2)) if (SNAPSHOT_TABLES[t]) SNAPSHOT_TABLES[t].rule2 = true;
+  const rule2List = parseRule2Tables(rule2);
+  for (const t of Object.keys(SNAPSHOT_TABLES)) if (rule2Applies(rule2List, t)) SNAPSHOT_TABLES[t].rule2 = true;
 
   return Object.keys(SNAPSHOT_TABLES);
 }

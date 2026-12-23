@@ -145,6 +145,13 @@ export function parseRule2Tables(v) {
   return [...RULE2_TABLES_DEFAULT];   // unreadable: fall back to the default, never to "all tables"
 }
 
+// "*" in the list means every per-sighting table, present and future, so a new table no longer waits to be added by hand
+// (#393/8: tables added after the list was written dropped a peer's older sightings for weeks). "-<table>" leaves one
+// out. The default stays an explicit list: on a user's install the volume of a full backfill is not ours to choose.
+export function rule2Applies(list, table) {
+  return !list.includes(`-${table}`) && (list.includes('*') || list.includes(table));
+}
+
 // Is this analysis stale for a rule-2 table? It is when it did not count the missing sightings (taken before rule 2,
 // or before the table joined the allow-list): the ids range must be analysed again. Pure (selector tests cover it).
 export function analysisStaleForRule2(stats, isRule2Table) {

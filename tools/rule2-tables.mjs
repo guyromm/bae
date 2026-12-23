@@ -10,6 +10,7 @@
 // Usage: node tools/rule2-tables.mjs                       (print the list)
 //        node tools/rule2-tables.mjs --add T [T ...]       (add tables; full live names, e.g. yad2_vehicles_cars_results_all_snapshot)
 //        node tools/rule2-tables.mjs --remove T [T ...]
+//        --add '*' takes every per-sighting table, present and future; --add -T leaves T out (#393/8).
 //        add --dry-run to print the new list without writing it.
 // CDP_PORT picks the instance, as for tools/db.mjs.
 import { execFileSync } from 'node:child_process';
@@ -56,7 +57,9 @@ if (!add.length && !remove.length) process.exit(0);
 const mt = manifestTables();
 const live = new Set(db(`SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE '%_snapshot'`).map((r) => r.name));
 const bad = [];
-for (const t of add) {
+for (const entry of add) {
+  if (entry === '*') continue;                  // every per-sighting table, present and future
+  const t = entry.replace(/^-/, '');            // -T leaves T out of '*'
   const m = mt.get(t);
   if (!live.has(t)) bad.push(`${t}: no such table in the live DB`);
   else if (!m) bad.push(`${t}: no app manifest declares it`);

@@ -23,7 +23,7 @@ registerHooks({ load(url, ctx, next) {
 const { snapshotAnalyze, snapshotIngest, ingestBatchBegin, ingestBatch, ingestBatchEnd, refreshSnapshotTables, keepsRowPerSighting,
   ingestsMissingSightings, keepsOneRowPerKey, snapshotTablesKeyMeta } = await import('../src/worker/snapshot-transfer.js');
 const { tableDiff, conflictKeepsRowPerSighting, INGEST_RULE_VER, RULE2_TABLES_DEFAULT, parseRule2Tables, analysisStaleForRule2,
-  verdictStaleForRule2, staleWholeTableKeys } = await import('../src/shared/range-download.js');
+  verdictStaleForRule2, staleWholeTableKeys, rule2Applies } = await import('../src/shared/range-download.js');
 const { compressFrame } = await import('../src/shared/zstd-write.js');
 const { zstdReady } = await import('../src/shared/zstd-codec.js');
 await zstdReady();
@@ -68,6 +68,11 @@ ok(!analysisStaleForRule2({ tables: { y: {} } }, is2), 'other tables are never s
 ok(verdictStaleForRule2({ table_name: 'x', rule_ver: null }, is2) && verdictStaleForRule2({ table_name: 'x', rule_ver: 1 }, is2), 'rule-1 verdict of a rule-2 table reopens');
 ok(!verdictStaleForRule2({ table_name: 'x', rule_ver: INGEST_RULE_VER }, is2) && !verdictStaleForRule2({ table_name: 'y', rule_ver: null }, is2), 'rule-2 verdicts and other tables stay done');
 
+// ---- '*' = every per-sighting table, '-T' leaves one out (#393/8) ----
+ok(rule2Applies(['*'], 'new_snapshot') && !rule2Applies(['*', '-big_snapshot'], 'big_snapshot') && rule2Applies(['*', '-big_snapshot'], 'other_snapshot'), "'*' covers a table nobody listed; '-T' leaves T out");
+ok(rule2Applies(['a'], 'a') && !rule2Applies(['a'], 'b') && !rule2Applies(['a', '-a'], 'a'), 'an explicit list works as before');
+ok(!RULE2_TABLES_DEFAULT.includes('*'), "the default stays an explicit list (a user's install)");
+
 // ---- a table that joins the list reopens its whole-table seeds (#393/6) ----
 {
   const an = (t, counted, extra = {}) => ({ stats: { tables: { [t]: { newTokenCount: 0, middleCount: 121, olderCount: 16, missingSightingsCounted: counted } } }, ...extra });
@@ -109,6 +114,10 @@ let t0 = (await analyse(A)).sight_snapshot;
 ok(t0.missingSightingsCount === 0 && t0.missingSightingsCounted === false && tableDiff(t0) === 2, `not allow-listed: missing ${t0.missingSightingsCount}, diff ${tableDiff(t0)} (want 0 / 2)`);
 await snapshotIngest(A.db, ['peer.data.jsonl.zst'], ON, () => {}, () => {}, { peerId: 'pp', peerName: 'peer' });
 ok(P1(A).length === 4, `not allow-listed: older/middle still skipped (P1 rows ${P1(A).length}, want 4 = 3 + newer)`);
+allow(A, '["*"]'); await refreshSnapshotTables(A.db);
+ok(ingestsMissingSightings('sight_snapshot') && !ingestsMissingSightings('one_snapshot'), "'*': on for a per-sighting table nobody listed, still off for a one-row-per-key table");
+allow(A, '["*","-sight_snapshot"]'); await refreshSnapshotTables(A.db);
+ok(!ingestsMissingSightings('sight_snapshot'), "'*' with '-sight_snapshot': left out");
 allow(A, '["sight_snapshot"]'); await refreshSnapshotTables(A.db);
 ok(ingestsMissingSightings('sight_snapshot') && !ingestsMissingSightings('one_snapshot'), 'allow-listed: rule 2 on for the per-sighting table only');
 await snapshotIngest(A.db, ['peer.data.jsonl.zst'], {}, () => {}, () => {}, { peerId: 'pp', peerName: 'peer' });
