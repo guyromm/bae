@@ -215,13 +215,14 @@ function wrap(db, oo1, slow = {}) {
   // Only an INSERT OR REPLACE into _meta whose source is pragma_quick_check / pragma_integrity_check matches.
   const MAINT_CHECK_RE = /^\s*(?:PRAGMA\s+(?:quick_check|integrity_check)\b|INSERT\s+OR\s+REPLACE\s+INTO\s+_meta\b[\s\S]*\bFROM\s+pragma_(?:quick_check|integrity_check)\b)/i;
   const MAINT_CEILING_MS = 4 * 3600 * 1000;
-  const armWatch = (sql) => {
+  const armWatch = (sql, maxMs) => {
     if (!watch) return;
     // If a manual interrupt was requested, keep the deadline in the past so the NEXT statement also
     // aborts immediately? No — a manual interrupt targets the CURRENTLY running statement only; clear
     // the force flag when arming a fresh statement so a one-shot cancel does not abort everything after.
     watch.force = false;
     watch.deadlineAt = Date.now() + (MAINT_CHECK_RE.test(sql || '') ? MAINT_CEILING_MS : QUERY_CEILING_MS);
+    if (maxMs) watch.deadlineAt = Date.now() + maxMs;   // a viewer's query (#1202/5) shares the connection with capture
   };
   const disarmWatch = () => { if (watch) watch.deadlineAt = 0; };
   const reportSlow = (sql, label, started, rows) => {
@@ -250,7 +251,7 @@ function wrap(db, oo1, slow = {}) {
       const started = Date.now();
       const rows = [];
       let fields = null;
-      armWatch(sql);   // arm the runaway-query watchdog for this statement
+      armWatch(sql, opts?.maxMs);   // arm the runaway-query watchdog for this statement
       try {
         withPrincipal(opts?.caller, () => db.exec({
           sql,
