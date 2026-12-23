@@ -109,6 +109,20 @@ async function main() {
       return (r?.rows || []).map(x => x.name);
     } catch (e) { return { __error: String(e && e.message || e) }; } })()`);
   if (!Array.isArray(tableNames) || !tableNames.length) { console.error('FATAL: discovered no *_snapshot tables'); process.exit(3); }
+  // PRIVATE APPS (app_private) are in tools/backup-private.mjs's encrypted file, never in this readable set
+  // (tools/daily-backup.sh sets this when a recipient is configured).
+  if (process.env.BACKUP_SKIP_PRIVATE === '1') {
+    const prefixes = await evalPage(conn, `
+      (async () => { try {
+        const r = await chrome.runtime.sendMessage({ type: 'db:query', sql: "SELECT prefix FROM app_private", params: [] });
+        if (r?.error) throw new Error(r.error);
+        return (r?.rows || []).map(x => x.prefix).filter(Boolean);
+      } catch (e) { return { __error: String(e && e.message || e) }; } })()`);
+    if (!Array.isArray(prefixes)) { console.error('FATAL: cannot read which apps are private, so nothing is dumped'); process.exit(3); }
+    const n = tableNames.length;
+    tableNames.splice(0, n, ...tableNames.filter((t) => !prefixes.some((p) => t.startsWith(p))));
+    console.error(`${n - tableNames.length} private tables left to the encrypted file`);
+  }
   // TEST HOOK: BACKUP_TABLES=a,b restricts the run to those tables (exercise the chain on a small table into a
   // scratch dir). Never set in the nightly wrapper.
   if (process.env.BACKUP_TABLES) {

@@ -60,7 +60,23 @@ if [ -z "${TABLES// }" ]; then
   say "FATAL: could not discover snapshot tables (is Chrome up on CDP $CDP_PORT?)"
   exit 3
 fi
-say "tables: $TABLES"
+say "$(echo $TABLES | wc -w) snapshot tables"
+
+# 1b. PRIVATE APPS (app_private): every table of theirs goes whole into one age-encrypted file, and none into the readable
+# dump below, because this folder leaves the host (#1158/1, the maintainer 12-23). Exit 4 = no recipient on this host: then they
+# stay in the readable dump, as before. A failure is a failed backup and the private tables still stay out of it.
+say "-- private apps, encrypted"
+CDP_PORT="$CDP_PORT" node "$DIR/tools/backup-private.mjs" "$DEST" >>"$LOG" 2>&1; PRIV_RC=$?
+case $PRIV_RC in
+  0) say "   private ok"; export BACKUP_SKIP_PRIVATE=1 ;;
+  4) say "   no age recipient: private tables stay in the readable dump" ;;
+  *) say "   PRIVATE BACKUP FAILED (see $LOG)"; FAILED="private"; export BACKUP_SKIP_PRIVATE=1 ;;
+esac
+if [ "${BACKUP_SKIP_PRIVATE:-}" = 1 ]; then
+  T2=$(CDP_PORT="$CDP_PORT" node "$DIR/tools/db.mjs" --json "SELECT m.name FROM sqlite_master m WHERE m.type = 'table' AND m.name LIKE '%_snapshot' AND NOT EXISTS (SELECT 1 FROM app_private p WHERE substr(m.name, 1, length(p.prefix)) = p.prefix) ORDER BY m.name" 2>/dev/null \
+    | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{console.log(JSON.parse(s).map(r=>r.name).join(" "))}catch{}})')
+  [ -n "${T2// }" ] && TABLES="$T2"   # the manifest lists only what this readable set covers
+fi
 
 say "-- streaming dump of all snapshot tables"
 # Exit 0 ALONE IS NOT PROOF (2026-10-08): Chrome died mid-dump, node exited 0 with a call still pending,
@@ -109,7 +125,7 @@ if [ $DUMP_RC -eq 0 ] && printf '%s\n' "$DUMP_OUT" | grep -q '^OK: '; then
   say "   dump ok ($(printf '%s\n' "$DUMP_OUT" | grep '^OK: ' | cut -c5-80))"
 else
   say "   DUMP FAILED (see $LOG)"
-  FAILED="dump"
+  FAILED="${FAILED:+$FAILED,}dump"
 fi
 
 # 2b. CONFIG BACKUP — the target/config tables + config _meta keys that snap:dump does NOT cover.

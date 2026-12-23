@@ -90,6 +90,15 @@ For each item: is it backed up today, and where does it come from on restore?
    `<table>.raw.jsonl.gz` (one JSON object per row: every column plus `__rowid`; listed under `rawArchived` in
    `RANGES.json`). Restore: create the table from the app's schema (or from the column names in the file) and INSERT
    each row's columns (drop `__rowid`). A table is copied again only on a full run or when it grew, so use the copy in the folder `chain.json` names under `rawTables`; tables above 500k rows are refused with a `SKIP ... NOT BACKED UP` line (fix the app instead).
+   **PRIVATE APPS ARE IN ONE ENCRYPTED FILE (since 2026-12-23, #1158/1).** Every table of an app listed in `app_private`
+   (its snapshots, its own raw captures, the user's choices) is in `<date>/private.jsonl.zst.age`, whole every night, so
+   the newest day is enough; `private.summary.json` beside it holds only counts. The readable files of that day leave
+   these tables out (days before 12-23 still hold their snapshots). Restore with the instance's private age key or the
+   recovery key, neither of which is on the host:
+   `age -d -i <key file> private.jsonl.zst.age | zstd -dc | node tools/restore-private.mjs /path/new.sqlite`. It refuses a
+   file that is cut off. Then copy the missing rows into the reinstalled apps' tables with their ids (INSERT OR IGNORE).
+   A host without an age recipient keeps these tables in the readable files. Local Postgres databases named in
+   `offsitePgDbs` are at `<remote>/<id>/pg/<db>/*.sql.zst.age`: `age -d -i <key file> F | zstd -dc | psql -d <new db>`.
 5. Restore `r` (once we back it up): `rImportRun`.
 6. Restore config/target tables + `_meta` config keys (from their new daily backup):
    `node tools/restore-config.mjs .backups/<date>/`. **SECRETS ARE NOT IN `config-backup.json` (since 2026-12-14,

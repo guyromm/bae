@@ -26,6 +26,7 @@
 #      Written only when the dump's content changed since the last verified upload (#276).
 #      Files kept out of a public engine repo (instance-specific tools, CLAUDE.md) live in an optional private OVERLAY
 #      git dir, <repo>/.overlay.git (its work tree is the repo itself); step 2 bundles it as "overlay" like any other repo.
+#      Or in a plain repo at <repo>/overlay (git-ignored by the engine): bundled the same way.
 #   4. ~/.backup-status: one line "ok <ISO UTC> <remote:path> <bytes>" (mode 644) after a run where 1-3b verified.
 #
 # Config (env > .dev-instance.json key > default):
@@ -127,7 +128,7 @@ md5_check() {   # $1 local dir/file-root, $2 remote path; prints "ok" or a reaso
 small_steps() {
   # 2. git bundles, one per repo whose refs changed
   tmp=$(mktemp -d)
-  for repo in "$DIR" "$DIR"/apps/*/ "$DIR/.overlay.git"; do
+  for repo in "$DIR" "$DIR"/apps/*/ "$DIR/.overlay.git" "$DIR/overlay"; do
     repo="${repo%/}"; gd="$repo/.git"; [ "$repo" = "$DIR/.overlay.git" ] && gd="$repo"; [ -d "$gd" ] || continue
     name=$( [ "$repo" = "$DIR" ] && echo engine || { [ "$gd" = "$repo" ] && echo overlay; } || basename "$repo" )
     refs=$(git --git-dir="$gd" for-each-ref --format='%(objectname) %(refname)' | sha1sum | cut -c1-40)
