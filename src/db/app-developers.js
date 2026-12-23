@@ -192,17 +192,23 @@ async function seedReleaseSigner(db) {
   await db.query(`INSERT INTO _meta (key, value) VALUES ('dev_trust_release_seeded', $1) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, [new Date().toISOString()]);
 }
 
-// The user's answers: [{ dev, scope: 'app' | 'all' | 'none' }]. Records the app as decided.
+// The user's answers: [{ dev, scope: 'trust' | 'none' }]. Records the app as decided.
+// TRUST BELONGS TO THE PERSON (the maintainer, 12-23, #1220): trusting a developer covers every app and the engine, now and
+// later (one row, app '*'), and "don't trust" takes all of it back. Rows for single apps, from before this, keep counting for
+// those apps until the person is trusted or not. An 'email:' name (an unsigned commit's own claim) proves nobody, so it
+// never counts beyond the app it was accepted for.
 export async function setDevTrust(db, slug, answers = [], { decided = true } = {}) {
-  await scraperRow(db, slug);
+  // Only an answer about ONE app needs that app to exist: a new install has no 'engine' row yet, and trust in a person must
+  // still save there.
+  if (decided || answers.some((a) => String(a?.dev || '').startsWith('email:'))) await scraperRow(db, slug);
   for (const a of answers) {
     const dev = String(a?.dev || '');
     if (!/^(gh|key|email):.{1,200}$/.test(dev)) throw new Error(`bad developer id '${dev}'`);
-    if (a.scope === 'all') await db.query(`INSERT INTO dev_trust (dev, app, how) VALUES ($1, '*', 'user') ON CONFLICT (dev, app) DO UPDATE SET how = 'user', decided_at = CURRENT_TIMESTAMP`, [dev]);
-    if (a.scope === 'app' || a.scope === 'all') await db.query(`INSERT INTO dev_trust (dev, app, how) VALUES ($1, $2, 'user') ON CONFLICT (dev, app) DO UPDATE SET how = 'user', decided_at = CURRENT_TIMESTAMP`, [dev, slug]);
-    if (a.scope === 'everything') await db.query(`INSERT INTO dev_trust (dev, app, how) VALUES ($1, '*', 'user') ON CONFLICT (dev, app) DO UPDATE SET how = 'user', decided_at = CURRENT_TIMESTAMP`, [dev]);
-    if (a.scope === 'none') await db.query(`DELETE FROM dev_trust WHERE dev = $1 AND app = $2`, [dev, slug]);
-    if (a.scope === 'none-all') await db.query(`DELETE FROM dev_trust WHERE dev = $1 AND app = '*'`, [dev]);
+    if (!['trust', 'none'].includes(a.scope)) throw new Error(`bad trust answer '${a.scope}'`);
+    const claim = dev.startsWith('email:');
+    if (a.scope === 'none') { await db.query(`DELETE FROM dev_trust WHERE dev = $1 AND ($2 = 0 OR app = $3)`, [dev, claim ? 1 : 0, slug]); continue; }
+    await db.query(`INSERT INTO dev_trust (dev, app, how) VALUES ($1, $2, 'user') ON CONFLICT (dev, app) DO UPDATE SET how = 'user', decided_at = CURRENT_TIMESTAMP`, [dev, claim ? slug : '*']);
+    if (!claim) await db.query(`DELETE FROM dev_trust WHERE dev = $1 AND app <> '*'`, [dev]);
   }
   if (decided) {
     const head = (await db.query(`SELECT installed_sha FROM scraper WHERE id = $1`, [slug])).rows?.[0]?.installed_sha || null;

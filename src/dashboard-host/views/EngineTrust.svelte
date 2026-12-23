@@ -12,8 +12,9 @@
   async function load() { try { data = await send({ type: 'scraper:trust-overview' }); err = ''; } catch (e) { err = e.message; } }
   onMount(load);
 
-  async function set(dev, slug, s) {
-    busy = `${dev}|${slug}`; confirmAll = '';
+  // Trust belongs to the person: it covers every app and the engine.
+  async function set(dev, s, slug = 'engine') {
+    busy = dev; confirmAll = '';
     try { await send({ type: 'scraper:dev-trust-set', slug, answers: [{ dev, scope: s }], decided: false }); await load(); } catch (e) { err = e.message; } finally { busy = ''; }
   }
   async function restore(id) {
@@ -41,6 +42,10 @@
   {#if d.github}<a href={'https://github.com/' + d.github} target="_blank" rel="noopener">{d.label}</a>{:else}<b>{d.label}</b>{/if}
   {#if d.emails?.length}<div class="sub">{d.emails.join(', ')}</div>{/if}
 {/snippet}
+{#snippet trustButton(id, at)}
+  {#if confirmAll === `${id}|${at}`}<span class="sub">Their signed updates to any app and the engine will install without asking.</span> <button disabled={!!busy} onclick={() => set(id, 'trust')}>Yes, trust</button> <button onclick={() => (confirmAll = '')}>Cancel</button>
+  {:else}<button disabled={!!busy} onclick={() => (confirmAll = `${id}|${at}`)}>Trust…</button>{/if}
+{/snippet}
 {#snippet committers(a)}
   <table>
     <thead><tr><th>Committer</th><th>Identity</th><th>Commits</th><th>Last</th><th>Trusted</th><th></th></tr></thead>
@@ -51,10 +56,10 @@
           <td class:warn={!d.verified}>{kind(d)}</td>
           <td>{d.commits}{#if d.signed < d.commits}<div class="sub">{d.commits - d.signed} unsigned</div>{/if}</td>
           <td>{day(d.last)}</td>
-          <td>{#if d.trusted}<span class="ok">yes{d.trustedAll ? ', for everything' : ''}</span>{:else}<b class="warn">no</b>{/if}</td>
-          <td>{#if d.trustedAll}<span class="sub">change under People</span>{:else if d.trusted}<button disabled={!!busy} onclick={() => set(d.id, a.slug, 'none')}>Stop trusting</button>
+          <td>{#if d.trusted}<span class="ok">yes</span>{:else}<b class="warn">no</b>{/if}</td>
+          <td>{#if d.trusted}<button disabled={!!busy} onclick={() => set(d.id, 'none', a.slug)}>Stop trusting</button>
             {:else if d.id.startsWith('email:')}<span class="sub">can't be trusted: only a signature shows who it was</span>
-            {:else}<button disabled={!!busy} onclick={() => set(d.id, a.slug, 'app')}>Trust for {a.slug === 'engine' ? 'the engine' : a.slug}</button>{/if}</td>
+            {:else}{@render trustButton(d.id, a.slug)}{/if}</td>
         </tr>
       {/each}
     </tbody>
@@ -64,7 +69,7 @@
 <div class="wrap">
   <header><h2>Trust{scope === 'engine' ? '' : ` (${scope})`}</h2><button onclick={load}>Refresh</button>
     {#if !data && !err}<span class="sub">Loading…</span>{/if}</header>
-  <p class="hint">An update installs by itself only when every committer in it is trusted here. New commits must always be signed; an unsigned one is refused whoever it names.</p>
+  <p class="hint">An update installs by itself only when every committer in it is trusted here. Trusting a person covers every app and the engine. New commits must always be signed; an unsigned one is refused whoever it names.</p>
   {#if err}<p class="err">{err}</p>{/if}
 
   {#if data}
@@ -81,18 +86,16 @@
       <h3>Engine <span class="sub">{String(engine.head || '').slice(0, 7)}{#if data.signers?.length} · keys that may sign it: {data.signers.join(', ')}{/if}</span></h3>
       {#if engine.error}<p class="err">{engine.error}</p>{:else}{@render committers(engine)}{/if}
 
-      <h3>People <span class="sub">whom you trust, and for what</span></h3>
-      <table><thead><tr><th>Who</th><th>Identity</th><th>Committed to</th><th>Trusted for</th><th></th></tr></thead><tbody>
+      <h3>People <span class="sub">whom you trust</span></h3>
+      <table><thead><tr><th>Who</th><th>Identity</th><th>Committed to</th><th>Trusted</th><th></th></tr></thead><tbody>
         {#each people as p (p.id)}
           <tr>
             <td>{@render person(p)}</td>
             <td class:warn={!p.verified}>{kind(p)}</td>
             <td>{p.in ? `${p.in} repo(s)` : 'nothing installed now'}</td>
-            <td>{#if p.all}<b class="ok">everything</b>{:else if p.for.length}<details><summary>{p.for.length} of them</summary>
-              {#each p.for as s (s)}<span class="chip">{s} <button class="x" title={`Stop trusting for ${s}`} disabled={!!busy} onclick={() => set(p.id, s, 'none')}>×</button></span>{/each}</details>{:else}<span class="warn">nothing</span>{/if}</td>
-            <td>{#if p.all}<button disabled={!!busy} onclick={() => set(p.id, 'engine', 'none-all')}>Stop trusting for everything</button>
-              {:else if p.verified}{#if confirmAll === p.id}<span class="sub">Their updates to any app and the engine will install without asking.</span> <button disabled={!!busy} onclick={() => set(p.id, 'engine', 'everything')}>Yes, trust for everything</button> <button onclick={() => (confirmAll = '')}>Cancel</button>
-                {:else}<button disabled={!!busy} onclick={() => (confirmAll = p.id)}>Trust for everything…</button>{/if}{/if}</td>
+            <td>{#if p.all}<b class="ok">yes</b>{:else if p.for.length}<details><summary>only for {p.for.length} (from before)</summary>{p.for.join(', ')}</details>{:else}<span class="warn">no</span>{/if}</td>
+            <td>{#if p.all || p.for.length}<button disabled={!!busy} onclick={() => set(p.id, 'none', p.for[0] || 'engine')}>Stop trusting</button>{/if}
+              {#if !p.all && p.verified}{@render trustButton(p.id, 'people')}{/if}</td>
           </tr>
         {/each}
       </tbody></table>
@@ -121,8 +124,6 @@
   .ok { color: #2e7d32; }
   .warn { color: #a65c00; }
   .err { color: #c62828; }
-  .chip { display: inline-block; background: #f1f3f4; border-radius: 10px; padding: 1px 8px; margin: 2px 4px 2px 0; font-size: 12px; }
-  .x { border: 0; background: none; padding: 0 2px; }
   button { background: #fff; border: 1px solid #ccc; border-radius: 4px; padding: 3px 10px; cursor: pointer; font-size: 12px; }
   summary { cursor: pointer; padding: 4px 0; font-size: 13px; }
 </style>

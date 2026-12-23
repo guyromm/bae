@@ -138,8 +138,16 @@ const pending = async (db) => { const v = (await db.query(`SELECT value FROM _me
   ok(o.apps[0].slug === 'engine' && o.apps[0].developers[0].trusted && o.peers['fp:2'], '7: overview lists the engine committers and the peers');
   await setDevTrust(db, 'engine', [{ dev: keyOf.alice, scope: 'none' }], { decided: false });
   o = await trustOverview(db); ok(!o.apps[0].developers[0].trusted, '7: untrusting shows');
-  await setDevTrust(db, 'engine', [{ dev: keyOf.alice, scope: 'everything' }], { decided: false });
-  o = await trustOverview(db); ok(o.apps[0].developers[0].trustedAll && !o.grants.some((g) => g.dev === keyOf.alice && g.app === 'engine'), '7: everything is one grant');
+  await setDevTrust(db, 'engine', [{ dev: keyOf.alice, scope: 'trust' }], { decided: false });
+  o = await trustOverview(db); ok(o.apps[0].developers[0].trustedAll && !o.grants.some((g) => g.dev === keyOf.alice && g.app === 'engine'), '7: trusting a person is one grant for everything');
+  await setDevTrust(db, 'engine', [{ dev: 'email:x@y.z', scope: 'trust' }], { decided: false });
+  o = await trustOverview(db); ok(o.grants.some((g) => g.dev === 'email:x@y.z' && g.app === 'engine') && !o.grants.some((g) => g.dev === 'email:x@y.z' && g.app === '*'), '7: an unproven name is never trusted for everything');
+  await db.query(`INSERT INTO dev_trust (dev, app, how) VALUES ($1, 'other', 'existing')`, [keyOf.alice]);
+  await setDevTrust(db, 'engine', [{ dev: keyOf.alice, scope: 'none' }], { decided: false });
+  o = await trustOverview(db); ok(!o.grants.some((g) => g.dev === keyOf.alice), '7: not trusting takes every grant back');
+  await setDevTrust(db, 'no-such-app', [{ dev: keyOf.alice, scope: 'trust' }], { decided: false });
+  o = await trustOverview(db); ok(o.grants.some((g) => g.dev === keyOf.alice && g.app === '*'), '7: trust in a person saves where the engine has no row yet');
+  let bad = null; try { await setDevTrust(db, 'engine', [{ dev: keyOf.alice, scope: 'app' }]); } catch (x) { bad = x.message; } ok(/bad trust answer/.test(bad || ''), '7: the old per-app answer is refused');
 }
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
