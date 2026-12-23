@@ -14,6 +14,14 @@ const BCAST_RE = /(^|[:-])(state|progress|run-progress|download-done|done|chunk|
 let queryWorker = null, ws = null, cfg = null, backoff = 1000, started = false;
 const ports = new Map();   // pid -> chrome.runtime.Port
 
+// A viewer's request (#1202/5: the relay marks it with the one app that person may see) becomes one of two messages, rebuilt
+// field by field, so nothing else in it reaches the engine. The worker checks again and its SQL guard enforces the app.
+function viewerMsg(app, m) {
+  if (m?.type === 'db:query') return { type: 'db:query', sql: String(m.sql || ''), params: Array.isArray(m.params) ? m.params : [], __viewer: String(app) };
+  if (m?.type === 'scraper:dashboard-bundle') return { type: 'scraper:dashboard-bundle', slug: String(app), __viewer: String(app) };
+  throw new Error(`${m?.type}: not allowed for a viewer`);
+}
+
 const send = (o) => { try { if (ws && ws.readyState === 1) { ws.send(JSON.stringify(o)); return true; } } catch {} return false; };
 // LOST REQUESTS (2026-12-03): twice a relayed request got no answer at all (12-02 18:09Z scraper:list-summaries,
 // 12-03 04:34Z snap:seed-histogram); the relay gave up after 180 s with a bare "timeout" while the DB was not blocked,
@@ -57,7 +65,7 @@ async function handle(m) {
     let timer, reply;
     try {
       const deadline = new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(`no answer from the extension in ${REQ_DEADLINE_MS / 1000}s`)), REQ_DEADLINE_MS); });
-      const result = await Promise.race([chrome.runtime.sendMessage(m.msg), deadline]);
+      const result = await Promise.race([chrome.runtime.sendMessage(m.viewer == null ? m.msg : viewerMsg(m.viewer, m.msg)), deadline]);
       reply = { t: 'res', rid: m.rid, ok: true, result };
     } catch (e) {
       reply = { t: 'res', rid: m.rid, ok: false, error: String(e?.message || e) };
@@ -97,7 +105,7 @@ async function connect() {
   try { ws = new WebSocket(cfg.url); } catch (e) { console.warn('[remote-ui] bad url', e?.message); setTimeout(connect, 60_000); return; }
   ws.onopen = () => {
     backoff = 1000;
-    send({ t: 'hello', token: cfg.token, version, extId: chrome.runtime.id, build });
+    send({ t: 'hello', token: cfg.token, version, extId: chrome.runtime.id, build, viewer: 1 });   // viewer: 1 = this build enforces viewer requests; the relay lets no viewer in without it
     console.log('[remote-ui] connected to', cfg.url);
   };
   ws.onmessage = (e) => { let m; try { m = JSON.parse(e.data); } catch { return; } handle(m); };

@@ -27,7 +27,7 @@ import { generateMasterSecret, encryptJson, decryptJson, generateReaderKeyPair, 
 //   - The in-memory log ring + DB-persisted log table.
 
 import { openSqliteDb, exportDb, importDb, DB_PATH, reduceUnusedCapacity, releaseSqlitePool, setAuthPolicy } from '../db/sqlite-db.js';
-import { appGuardCheck, appMayTouch, loadAppGuard, isPrivateApp, secretSettingKeys, isSecretSetting } from '../db/app-guard.js';
+import { appGuardCheck, viewerPrincipal, appMayTouch, loadAppGuard, isPrivateApp, secretSettingKeys, isSecretSetting } from '../db/app-guard.js';
 setAuthPolicy(appGuardCheck);
 import { SCHEMA_VERSION, runMigrations, engineMigrationStatus, engineMigrationConsent, engineMigrateDown } from '../db/migrations.js';
 import { appMigrationStatusFor, appMigrationConsent, appMigrateDownFor } from '../db/scraper-git.js';
@@ -486,9 +486,9 @@ function callerOf(payload) {
   return typeof a === 'string' && a ? a : null;
 }
 
-async function execQuery(sql, params = [], caller = null) {
+async function execQuery(sql, params = [], caller = null, maxMs = 0) {
   const pg = pgParams(sql, params);
-  const result = await dbQuery(pg.sql, pg.params, { caller });
+  const result = await dbQuery(pg.sql, pg.params, { caller, maxMs });
   const columns = result.fields ? result.fields.map(f => f.name) : [];
   // rows are plain JS objects from sqlite-wasm (no WASM proxy), but JSON
   // round-trip keeps the contract identical to the old worker (and drops any
@@ -538,6 +538,16 @@ self.onmessage = async (e) => {
   // APP DATA GUARD (#1158/1): what an app's own code may not ask the engine to do on its behalf. SQL is checked by the
   // authorizer; these are the engine operations that read or export data outside it (whole-DB dumps, r backups, config
   // export, consumer zips, settings writes, access decisions) and snapshot operations on a private app's tables.
+  // VIEWER (#1202/5): a request from a person who may only look at one app's data. Two messages, nothing else: a query,
+  // which the SQL guard holds to that app's tables, and that app's dashboard code.
+  if (payload.__viewer != null) {
+    const slug = String(payload.__viewer);
+    try {
+      if (!/^[a-z0-9-]+$/.test(slug)) throw new Error('unknown viewer');
+      if (type === 'db:query') { self.postMessage({ __mid: id, ...(await execQuery(payload.sql, payload.params, viewerPrincipal(slug), 15000)) }); return; }
+      if (type !== 'scraper:dashboard-bundle' || payload.slug !== slug) throw new Error(`${type}: not allowed for a viewer`);
+    } catch (err) { self.postMessage({ __mid: id, error: String(err?.message || err) }); return; }
+  }
   const appCaller = callerOf(payload);
   if (appCaller) {
     const refused = /^(db:dump|db:close-for-reload|db:reclaim-unused|rbackup:|config:(export|apply|meta-set|meta-clear)|scraper:(access-set|package-consumer-zip|export-devenv|enable|disable|migrate-|dev-trust-set|trust-overview|code-distrust|cards-store|merge|update-keep|update-purge|engine-update-|recurring$))/.test(type)

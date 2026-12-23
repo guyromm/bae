@@ -13,7 +13,7 @@
 // app_private + app_access, reloaded by loadAppGuard() after any change.
 import { findDecl } from '../worker/meta-keys.js';
 
-const _state = { privateByPrefix: [], grants: new Set(), apps: [] };   // apps: [{ slug, prefix }] (all installed)
+const _state = { privateByPrefix: [], grants: new Set(), apps: [], objects: new Set() };   // apps: [{ slug, prefix }] (all installed)
 
 // Engine tables no app principal may touch at all.
 // dev_trust / app_trust (#1164): an app must not trust its own developers, nor rewrite who wrote it.
@@ -52,8 +52,28 @@ function mayTouch(principal, table) {
   return !owner || principal === owner || _state.grants.has(`${principal}>${owner}`);
 }
 
+// VIEWER (#1202/5, 12-23): a person let in over the web to look at ONE app's data. Principal 'viewer:<slug>', set only by the
+// worker for a request the remote UI marked. Everything is refused except reading that app's own tables: no write, no DDL,
+// no PRAGMA, no engine table (so no _meta, r or sqlite_master), no other app. Reads through a view need the tables under it
+// too, so a view over r is refused. The view name (s3) is never a reason to allow: a subquery can carry any name.
+const VIEWER = 'viewer:';
+export const viewerPrincipal = (slug) => VIEWER + slug;
+const SQLITE_READ = 20, SQLITE_SELECT = 21, SQLITE_FUNCTION = 31, SQLITE_RECURSIVE = 33;
+const VIEWER_TABLE_FUNCTIONS = new Set(['json_each', 'json_tree']);
+function viewerDenied(slug, code, s0, s1) {
+  if (code === SQLITE_SELECT || code === SQLITE_RECURSIVE) return false;
+  if (code === SQLITE_FUNCTION) return String(s1).toLowerCase() === 'load_extension';
+  if (code !== SQLITE_READ) return true;
+  const t = String(s0 || '').toLowerCase();
+  if (VIEWER_TABLE_FUNCTIONS.has(t)) return false;
+  // SQLite also asks, with an empty column, about a FROM item no column is read from, a WITH name included.
+  if (!s1 && !_state.objects.has(t) && !/^(sqlite_|pragma_)/.test(t)) return false;
+  return ENGINE_ONLY.has(t) || appOwnerOf(t) !== slug;
+}
+
 // The authorizer policy. Returns true to DENY. `caller` is never null here (the engine is not checked).
 export function appGuardCheck(caller, code, s0, s1, _s2, s3) {
+  if (String(caller).startsWith(VIEWER)) return viewerDenied(caller.slice(VIEWER.length), code, s0, s1);
   if (code === SQLITE_ATTACH || code === SQLITE_DETACH) return true;
   // A trigger runs later inside someone else's statement (capture, cleanup), under their identity: apps don't create them.
   if (code === SQLITE_CREATE_TRIGGER || code === SQLITE_CREATE_TEMP_TRIGGER) return true;
@@ -75,6 +95,7 @@ export async function loadAppGuard(db) {
   const priv = (await db.query(`SELECT app AS slug, prefix FROM app_private`)).rows || [];
   // Only a private app can hold a grant (see above); a stale grant to an app that is no longer private is inert.
   const g = (await db.query(`SELECT a.app, a.target FROM app_access a JOIN app_private p ON p.app = a.app WHERE a.status = 'approved'`)).rows || [];
+  _state.objects = new Set(((await db.query(`SELECT name FROM sqlite_master WHERE type IN ('table', 'view')`)).rows || []).map((r) => String(r.name).toLowerCase()));
   _state.apps = apps.map((a) => ({ slug: a.slug, prefix: String(a.prefix || '').toLowerCase() }));
   _state.privateByPrefix = priv.map((a) => ({ slug: a.slug, prefix: String(a.prefix || '').toLowerCase() }));
   _state.grants = new Set(g.map((x) => `${x.app}>${x.target}`));
