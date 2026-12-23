@@ -77,6 +77,8 @@ for (const t of tables) {
   if (Date.now() - t0 > MAX_MS) break;
   const cols = q(`SELECT name FROM pragma_table_info('${t}')`).map((r) => r.name);
   if (!cols.length) { log(`[${t}] no such table, skipped`); continue; }
+  // The ranges below are rowid ranges: a WITHOUT ROWID table stays with quick_check (12-23: it would have ended the night's run).
+  if (Number(q(`SELECT wr FROM pragma_table_list WHERE schema = 'main' AND name = '${t}'`)[0]?.wr)) { log(`[${t}] has no rowid, skipped: only quick_check can read it`); continue; }
   const idx = [];
   for (const ix of q(`SELECT name, partial FROM pragma_index_list('${t}')`)) {
     if (Number(ix.partial)) continue;
