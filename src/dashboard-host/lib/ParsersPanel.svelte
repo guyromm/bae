@@ -11,9 +11,9 @@
   let err = $state(null);
   async function load() {
     try {
-      const st = await dbQuery(`SELECT job, cursor, processed_total, last_ok_at, last_run_at, last_error
-                                FROM compute_job_state WHERE slug = ? AND job LIKE 'parser:%' ORDER BY job`, [slug]);
-      const fails = await dbQuery(`SELECT key, value FROM _meta WHERE key LIKE ?`, [`parser_errors:${slug}:%`]);
+      const st = (await dbQuery(`SELECT job, cursor, processed_total, last_ok_at, last_run_at, last_error
+                                FROM compute_job_state WHERE slug = ? AND job LIKE 'parser:%' ORDER BY job`, [slug]))?.rows;   // query() answers { rows, columns }
+      const fails = (await dbQuery(`SELECT key, value FROM _meta WHERE key LIKE ?`, [`parser_errors:${slug}:%`]))?.rows;
       const fb = Object.fromEntries((fails || []).map((f) => { let v = null; try { v = JSON.parse(f.value); } catch {} return [String(f.key).split(':').pop(), v]; }));
       rows = (st || []).map((s) => {
         const name = String(s.job).slice('parser:'.length);

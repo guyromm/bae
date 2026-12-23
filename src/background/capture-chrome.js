@@ -442,7 +442,8 @@ function fetchBody(tabId, requestId, key) {
           // For matching HTML documents, extract the embedded JSON the manifest names
           // (yad2 is a Next.js app → __NEXT_DATA__). Each scraper's nextDataExtract
           // gives the URL pattern it applies to + the <script id> to pull out.
-          if (resp?.response?.mimeType?.includes('html')) {
+          // An XML document (a sitemap) too, for an app's rawHtml pattern only (12-23, #162/18/2).
+          if (/html|\bxml\b/.test(resp?.response?.mimeType || '')) {
             for (const nd of captureCfg().nextData) {
               if (!nd.urlRe.test(req.url)) continue;
               const re = new RegExp(`<script\\s+id="${nd.scriptId}"[^>]*>([\\s\\S]*?)</script>`);
