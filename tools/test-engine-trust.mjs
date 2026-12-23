@@ -145,6 +145,8 @@ const pending = async (db) => { const v = (await db.query(`SELECT value FROM _me
   await db.query(`INSERT INTO dev_trust (dev, app, how) VALUES ($1, 'other', 'existing')`, [keyOf.alice]);
   await setDevTrust(db, 'engine', [{ dev: keyOf.alice, scope: 'none' }], { decided: false });
   o = await trustOverview(db); ok(!o.grants.some((g) => g.dev === keyOf.alice), '7: not trusting takes every grant back');
+  await setDevTrust(db, 'no-such-app', [{ dev: keyOf.alice, scope: 'trust' }], { decided: false });
+  o = await trustOverview(db); ok(o.grants.some((g) => g.dev === keyOf.alice && g.app === '*'), '7: trust in a person saves where the engine has no row yet');
   let bad = null; try { await setDevTrust(db, 'engine', [{ dev: keyOf.alice, scope: 'app' }]); } catch (x) { bad = x.message; } ok(/bad trust answer/.test(bad || ''), '7: the old per-app answer is refused');
 }
 console.log(`${pass} passed, ${fail} failed`);

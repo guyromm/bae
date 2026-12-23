@@ -198,7 +198,9 @@ async function seedReleaseSigner(db) {
 // those apps until the person is trusted or not. An 'email:' name (an unsigned commit's own claim) proves nobody, so it
 // never counts beyond the app it was accepted for.
 export async function setDevTrust(db, slug, answers = [], { decided = true } = {}) {
-  await scraperRow(db, slug);
+  // Only an answer about ONE app needs that app to exist: a new install has no 'engine' row yet, and trust in a person must
+  // still save there.
+  if (decided || answers.some((a) => String(a?.dev || '').startsWith('email:'))) await scraperRow(db, slug);
   for (const a of answers) {
     const dev = String(a?.dev || '');
     if (!/^(gh|key|email):.{1,200}$/.test(dev)) throw new Error(`bad developer id '${dev}'`);
