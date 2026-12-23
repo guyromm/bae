@@ -34,6 +34,7 @@ Written by `synthBootstrap()` (`src/dashboard-host/lib/self-package.js`). The fr
 | `autoDownload` | `{table: {flavors:['ids','data']}}` for chosen tables, `{enabled:false}` for the rest | once |
 | `scope` | `{apps, tables, collect, trustGroups, logShare, peers, view}` as chosen; stored as `_meta.p2p_consumer_scope` | once |
 | `view` | per-app default view, e.g. `{facebook: {label, pages:[urls]}}` → `_meta.view_default:<slug>` | once, never overwritten |
+| `collectSetup` | only with `scope.collect: true`: `{<app>: {rows: {<table without prefix>: [{col: value}]}, meta: {key: value}}}`, what this install collects. Replaces the app's seed config; only the app's own tables and keys; never over existing rows (`src/shared/collect-setup.js`) | once, when the app is installed |
 | `logShare` | `{readers:[{id, publicJwk}]}`: public keys only; turns log sharing on if none are set yet | once |
 | `trustSecrets` | `[{label, secret}]`: only with `scope.trustGroups === true` | merged additively on every boot |
 | `generatedAt`, `note` | provenance; the note says when the file carries a credential | — |

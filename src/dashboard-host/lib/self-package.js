@@ -186,7 +186,9 @@ async function synthBootstrap(scope = null) {
       // scope.storeLimitGB: the size at which the new install stops downloading data (0 = no limit; default in applyBootstrapConfig)
       ...(scope?.storeLimitGB != null ? { storeLimitBytes: Number(scope.storeLimitGB) * 1e9 } : {}),
       ...(autoPullDeny.length ? { autoPullDeny } : {}),
-      ...(scope ? { scope } : {}),
+      ...(scope ? { scope: { ...scope, collectSetup: undefined } } : {}),
+      // scope.collectSetup (with collect: true): what this install collects, instead of the apps' defaults (shared/collect-setup.js).
+      ...(scope?.collect === true && scope.collectSetup ? { collectSetup: scope.collectSetup } : {}),
       // scope.view (board #44): per-app DEFAULT VIEW, e.g. {facebook: {label: '7 targets', pages: [urls]}}. Data from the zip
       // (never hard-coded in an app); the consumer stores it once at first boot and the app opens on it.
       ...(scope?.view && typeof scope.view === 'object' ? { view: scope.view } : {}),

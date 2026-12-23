@@ -38,6 +38,7 @@ export const SCHEMA_VERSION = 26;   // v26: r_retirement ledger — backup/retir
 // App schema/config are NOT globbed here — they live in each app's DB scraper package and
 // are applied by applyScraperPackage() at boot (instantiateScraper). The engine build
 // therefore contains NO app SQL.
+import { applyCollectSetup } from '../shared/collect-setup.js';
 import { makePrefixer, splitStatements, historyObjectNames, ENGINE_OWNED_COLUMNS, ENGINE_OWNED_TYPES, IMPORT_COLUMNS, MIGRATIONS_DIR_DEFAULT, HISTORY_FILE } from '../shared/app-schema.js';
 import { loadAppGuard } from './app-guard.js';
 import { runAppMigrations, appMigrationStatus, appMigrateDown, consentKey } from './app-migrations.js';
@@ -318,7 +319,9 @@ export async function applyScraperPackage(db, files, manifest, log, { slug = nul
   // seeds what it COLLECTS (capture targets, search queries, effort rows), and a consumer collects nothing.
   let skipConfig = false;
   try { skipConfig = (await db.query(`SELECT value FROM _meta WHERE key = 'consumer_collect'`)).rows?.[0]?.value === '0'; } catch {}
-  if (skipConfig && Object.keys(configMap).length && log) log('scraper', `browse-only consumer: skipped ${Object.keys(configMap).length} seed config file(s) (prefix '${prefix}')`);
+  // A package that collects a share of the work brings its own starting rows and settings instead (#1202/7).
+  if (await applyCollectSetup(db, slug, prefix, log)) skipConfig = true;
+  else if (skipConfig && Object.keys(configMap).length && log) log('scraper', `browse-only consumer: skipped ${Object.keys(configMap).length} seed config file(s) (prefix '${prefix}')`);
   for (const [, sql] of skipConfig ? [] : Object.entries(configMap).sort((a, b) => a[0].localeCompare(b[0]))) {
     await execStatements(db, xf(sql));
   }

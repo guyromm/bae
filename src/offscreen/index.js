@@ -12,6 +12,7 @@
 //   → p2p-node.js handles directly (no worker round-trip for P2P commands)
 //   P2P node queries SQLite via internal queryWorker() (direct, no messaging)
 
+import { cleanCollectSetup } from '../shared/collect-setup.js';
 import { tryPersistStorage } from '../shared/browser-caps.js';
 
 // PERSISTENT STORAGE (2026-10-28). The DB lives in OPFS, which Chrome treats as BEST-EFFORT storage unless the
@@ -1313,6 +1314,15 @@ async function applyBootstrapConfig() {
               ON CONFLICT (key) DO UPDATE SET value=excluded.value`,
         params: [cfg.scope.collect === true ? '1' : '0'],
       });
+      // What it collects comes from the zip, not from the app's defaults (shared/collect-setup.js, #1202/7).
+      for (const [slug, raw] of cfg.scope.collect === true && cfg.collectSetup && typeof cfg.collectSetup === 'object' ? Object.entries(cfg.collectSetup) : []) {
+        const setup = /^[a-z0-9_-]{1,40}$/i.test(slug) ? cleanCollectSetup(raw) : null;
+        if (!setup) continue;
+        await execWorker('db:exec', {
+          sql: `INSERT INTO _meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING`,
+          params: ['collect_setup:' + slug, JSON.stringify(setup)],
+        });
+      }
     }
     // A new install stops downloading peer data at this size until its user changes it (#1284; p2p-node STORE LIMIT). A zip
     // meant to hold more or less says so itself (storeLimitBytes; 0 = no limit).
