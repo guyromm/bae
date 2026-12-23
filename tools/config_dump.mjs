@@ -266,7 +266,7 @@ function main() {
 // ---- PER-HOST DUMP (2026-11-30, board #5593 / #5608: the maintainer's directive "config changes tracked in git") ----
 // `--host-dump DIR` writes THIS host's live configuration to DIR/<hostname>/config/<table>.sql: the engine's
 // remotes and _meta (app keys included) and every app's config tables. DIR is the PRIVATE ops repo
-// (scraper-engine-ops), never this repo: the engine repo is public (#185/2), and apps/<slug>/config/*.sql is the
+// (bae-ops), never this repo: the engine repo is public (#185/2), and apps/<slug>/config/*.sql is the
 // install SEED that applyScraperPackage runs on every new install, so one host's targets must not go there.
 // The files are a RECORD (plain INSERTs in a stable order, for git diffs), not something any code applies.
 // Credentials are never SELECTED: each table's column list is pragma_table_info minus CRED_COL. Runtime columns
@@ -339,8 +339,8 @@ if (hostIdx >= 0) {
   // ONLY into a clone of the private ops repo: a path check alone missed a worktree copy writing into the live repo.
   let origin = '';
   try { origin = execFileSync('git', ['-C', dir, 'remote', 'get-url', 'origin'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch {}
-  if (!/[:/]scraper-engine-ops(\.git)?$/.test(origin)) {
-    console.error('config_dump: --host-dump writes only into a clone of the private scraper-engine-ops repo (origin of ' + dir + ': ' + (origin || 'none') + ')');
+  if (!/[:/]bae-ops(\.git)?$/.test(origin)) {
+    console.error('config_dump: --host-dump writes only into a clone of the private bae-ops repo (origin of ' + dir + ': ' + (origin || 'none') + ')');
     process.exit(2);
   }
   hostDump(dir);
