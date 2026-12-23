@@ -23,7 +23,7 @@ registerHooks({ load(url, ctx, next) {
 const { snapshotAnalyze, snapshotIngest, ingestBatchBegin, ingestBatch, ingestBatchEnd, refreshSnapshotTables, keepsRowPerSighting,
   ingestsMissingSightings, keepsOneRowPerKey, snapshotTablesKeyMeta } = await import('../src/worker/snapshot-transfer.js');
 const { tableDiff, conflictKeepsRowPerSighting, INGEST_RULE_VER, RULE2_TABLES_DEFAULT, parseRule2Tables, analysisStaleForRule2,
-  verdictStaleForRule2 } = await import('../src/shared/range-download.js');
+  verdictStaleForRule2, staleWholeTableKeys } = await import('../src/shared/range-download.js');
 const { compressFrame } = await import('../src/shared/zstd-write.js');
 const { zstdReady } = await import('../src/shared/zstd-codec.js');
 await zstdReady();
@@ -67,6 +67,20 @@ ok(!analysisStaleForRule2({ tables: { x: { missingSightingsCounted: true } } }, 
 ok(!analysisStaleForRule2({ tables: { y: {} } }, is2), 'other tables are never stale');
 ok(verdictStaleForRule2({ table_name: 'x', rule_ver: null }, is2) && verdictStaleForRule2({ table_name: 'x', rule_ver: 1 }, is2), 'rule-1 verdict of a rule-2 table reopens');
 ok(!verdictStaleForRule2({ table_name: 'x', rule_ver: INGEST_RULE_VER }, is2) && !verdictStaleForRule2({ table_name: 'y', rule_ver: null }, is2), 'rule-2 verdicts and other tables stay done');
+
+// ---- a table that joins the list reopens its whole-table seeds (#393/6) ----
+{
+  const an = (t, counted, extra = {}) => ({ stats: { tables: { [t]: { newTokenCount: 0, middleCount: 121, olderCount: 16, missingSightingsCounted: counted } } }, ...extra });
+  const seeds = { p1: [{ id: 10, table: 'x', flavor: 'ids' }, { id: 11, table: 'x', flavor: 'data' }, { id: 12, table: 'y', flavor: 'data' }] };
+  const run = (entries) => staleWholeTableKeys(new Map(entries), (p) => seeds[p], is2);
+  const a = run([['p1:10', an('x', false)]]);
+  ok(a.forget.join() === 'p1:10' && a.reopen.join() === 'p1:10,p1:11', 'an old comparison reopens the ids seed and the same table\'s data seed only');
+  ok(run([['p1:10', an('x', true)]]).reopen.length === 0, 'a comparison made under the current rule is left alone (no repeat pulls)');
+  ok(run([['p1:10', an('y', false)]]).reopen.length === 0, 'a table off the list is left alone');
+  ok(run([['p1:10', an('x', false, { rangeInfohash: 'h' })], ['p1:9', { error: 'e' }]]).forget.length === 0, 'closed ranges and failed comparisons are left alone');
+  const g = run([['gone:5', an('x', false)]]);
+  ok(g.forget.join() === 'gone:5' && g.reopen.join() === 'gone:5', 'a peer id that is gone: its old comparison is forgotten too');
+}
 
 // ---- files: the peer's ids (both tables) and data ----
 const idsLines = [...PEER.map(([p, s]) => ({ _table: 'sight_snapshot', _type: 'id', post_id: p, seen_at: s })),
