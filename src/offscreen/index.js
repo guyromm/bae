@@ -1268,7 +1268,7 @@ async function applyBootstrapConfig() {
         });
       }
     }
-    // DEFAULT VIEWS (board #44): bootstrap.view = {<slug>: {label, pages:[urls]}} → _meta 'view_default:<slug>', written
+    // DEFAULT VIEWS (board #44): bootstrap.view = {<slug>: {label, pages:[urls], words?, from?}} → _meta 'view_default:<slug>', written
     // ONCE (ON CONFLICT DO NOTHING) inside this applied-once block, so a later zip or boot never overwrites what the
     // user has. The app reads it; the list is the zip's data, never the app's.
     if (cfg.view && typeof cfg.view === 'object') {
@@ -1276,9 +1276,12 @@ async function applyBootstrapConfig() {
         if (!/^[a-z0-9_-]{1,40}$/i.test(slug) || !v || !Array.isArray(v.pages)) continue;
         const pages = v.pages.filter(u => typeof u === 'string' && /^https?:\/\//.test(u)).slice(0, 500);
         if (!pages.length) continue;
+        // words: the search words the app's search screen opens with (plain, or a /pattern/)
+        const words = (Array.isArray(v.words) ? v.words : []).filter(w => typeof w === 'string' && w.trim() && w.length <= 300).slice(0, 200);
+        const from = /^\d{4}-\d{2}-\d{2}$/.test(String(v.from || '')) ? v.from : null;   // the search screen's start date
         await execWorker('db:exec', {
           sql: `INSERT INTO _meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING`,
-          params: ['view_default:' + slug, JSON.stringify({ label: String(v.label || '').slice(0, 60) || `${pages.length} pages`, pages })],
+          params: ['view_default:' + slug, JSON.stringify({ label: String(v.label || '').slice(0, 60) || `${pages.length} pages`, pages, ...(words.length ? { words } : {}), ...(from ? { from } : {}) })],
         });
       }
     }
