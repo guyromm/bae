@@ -205,6 +205,9 @@ export async function setAutoDownload(config) {
   return send({ type: MSG.P2P_SET_AUTO_DOWNLOAD, config });
 }
 
+/** The size of this browser's storage above which no more peer data is downloaded; null = no limit. */
+export async function setStoreLimit(bytes) { return send({ type: 'p2p:set-store-limit', bytes }); }
+
 // ---- Apps / scraper git-seeds (the Apps screen) ----
 
 /** Installed local scrapers + auto-install policy. */

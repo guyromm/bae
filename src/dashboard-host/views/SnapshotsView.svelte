@@ -903,6 +903,27 @@
   let peerSeedAnalysisTF = $derived(p2pState.peerSeedResultsByTF || {});
 
   // Group all peers' seeds by (peerId, table) — ids+data share one row
+  // What peers offer per table (#1284): a table can be cut into many seeds, so one peer's are added up; peers hold mostly
+  // the same rows, so the largest peer counts, not the sum.
+  const offered = $derived.by(() => {
+    const out = {};
+    for (const [, cat] of peerEntries) {
+      const mine = {};
+      for (const s of (cat.seeds || [])) {
+        const m = (mine[s.table] ??= { ids: 0, data: 0 });
+        if (s.flavor in m) m[s.flavor] += Number(s.size) || 0;
+      }
+      for (const [t, m] of Object.entries(mine)) {
+        const o = (out[t] ??= { ids: 0, data: 0 });
+        o.ids = Math.max(o.ids, m.ids); o.data = Math.max(o.data, m.data);
+      }
+    }
+    return out;
+  });
+  const offeredTotal = $derived(TABLES.reduce((n, t) => {
+    const cfg = { enabled: true, flavors: ['ids', 'data'], ...(p2pState.autoDownloadConfig?.[t.key] || {}) };
+    return n + (cfg.enabled ? cfg.flavors.reduce((k, f) => k + (offered[t.key]?.[f] || 0), 0) : 0);
+  }, 0));
   let flatPeerSeeds = $derived.by(() => {
     const grouped = new Map(); // key "peerId:table" → { peerId, peerDisplayName, table, ids, data, peerFirstSeen, peerLastSeen }
     for (const [peerId, catalog] of peerEntries) {
@@ -1687,19 +1708,31 @@
     <!-- Auto-download config (per-table) -->
     <div class="section">
       <h3>Auto-download</h3>
+      <p class="hint">
+        {#if p2pState.store?.usedBytes != null}This browser stores {fmtBytes(p2pState.store.usedBytes)}.{/if}
+        {#if offeredTotal}Peers offer {fmtBytes(offeredTotal)} (compressed) in the tables ticked below; stored, it takes several times that.{/if}
+        {#if p2pState.store?.overLimit}<b>Downloads are stopped: the limit is reached. Raise it to continue.</b>
+        {:else if p2pState.store?.held}<b>Downloads are waiting: the disk is nearly full.</b>{/if}
+      </p>
+      <label class="hint">Stop downloading when this browser stores
+        <input type="number" class="ar-input" min="0" step="1" placeholder="no limit" aria-label="Storage limit in GB"
+          value={p2pState.store?.limitBytes ? Math.round(p2pState.store.limitBytes / 1e8) / 10 : ''}
+          onchange={(e) => { const gb = parseFloat(e.target.value); p2p.setStoreLimit(gb > 0 ? gb * 1e9 : null); }} /> GB (empty = no limit)
+      </label>
       <table class="result-table compact auto-dl-tbl">
         <thead>
           <tr>
             <th></th>
             <th>Flavors</th>
+            <th class="num" title="Compressed size of what the largest offering peer has for this table">Offered</th>
             <th class="num" title="Minimum new/newer rows before auto-downloading">Min diff</th>
             <th class="num" title="Minimum minutes between re-downloads">Interval min</th>
           </tr>
         </thead>
         <tbody>
           {#each TABLES as t, i (t.key)}
-            {#if firstOfApp(t, i)}<tr class="app-group"><td colspan="4">{t.app}</td></tr>{/if}
-            {@const cfg = { enabled: true, flavors: ['ids'], minDiffRows: 200, minIntervalMs: 7200000, ...(p2pState.autoDownloadConfig?.[t.key] || {}) }}
+            {#if firstOfApp(t, i)}<tr class="app-group"><td colspan="5">{t.app}</td></tr>{/if}
+            {@const cfg = { enabled: true, flavors: ['ids', 'data'], minDiffRows: 200, minIntervalMs: 7200000, ...(p2pState.autoDownloadConfig?.[t.key] || {}) }}
             <tr>
               <td>
                 <label class="seed-toggle">
@@ -1730,6 +1763,7 @@
                   <span class="hint">—</span>
                 {/if}
               </td>
+              <td class="num">{offered[t.key] ? fmtBytes(offered[t.key].ids + offered[t.key].data) : ''}</td>
               <td class="num">
                 {#if cfg.enabled}
                   <input type="number" class="ar-input" min="0" value={cfg.minDiffRows}

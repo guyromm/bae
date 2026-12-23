@@ -30,6 +30,7 @@ export const ENGINE_META_KEYS = [
   { key: 'p2p_public_code', type: 'bool', default: '1', description: 'Join the public code room (app code exchange with any peer).' },
   { key: 'p2p_ingest_rule2_tables', type: 'json', default: JSON.stringify(RULE2_TABLES_DEFAULT), description: 'Tables whose P2P ingest also takes the peer\'s older and in-between sightings (rule 2). Edit with tools/rule2-tables.mjs where possible.' },
   { key: 'p2p_range_chunk_min_bytes', type: 'int', description: 'Smallest range a seed is cut into, in bytes.' },
+  { key: 'p2p_store_limit_bytes', type: 'int', default: '', description: 'No more peer data is downloaded or ingested once this browser stores this many bytes (empty or 0 = no limit; a new consumer install starts at 20 GB). Set it in P2P > Auto-download.' },
   { key: 'p2p_rule2_min_headroom_bytes', type: 'int', default: '9000000000', description: 'Rule-2 ingests pause below this much free space (Chrome-reported headroom).' },
   { key: 'p2p_range_warm_cap', type: 'int', default: '4', description: 'How many cold ranges stay warm (seeded) at once.' },
   { key: 'p2p_seed_file_cap_bytes', type: 'int', default: '10000000000', description: 'Cap on kept seed .zst files together (default 10 GB, least recently used dropped first).' },

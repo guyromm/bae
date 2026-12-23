@@ -27,3 +27,18 @@ assert.equal(batches, 8, 'every batch is stored in the end');
 assert(low >= 3e9, `a batch was written with only ${low / 1e9} GB free`);
 assert(log.some((m) => /holding ingest/.test(m)) && log.some((m) => /resumes/.test(m)), 'the hold and the resume are logged');
 console.log(`ok: 8 batches, never written below ${low / 1e9} GB free`);
+
+// STORE LIMIT (#1284): 20 GB limit, 18.5 GB used, plenty of disk: held at the limit, and the user raising it lets it finish.
+head = 9e9; batches = 0; log.length = 0; now += 60_000;
+let used = 18.5e9, limit = 20e9, atHold = null;
+env.navigator.storage.estimate = async () => ({ usage: used });
+env.metaValue = async (k) => (k === 'p2p_store_limit_bytes' ? String(limit) : null);
+env._execWorker = async (t) => { if (t === 'snap:ingest-batch') { batches++; used += 1e9; } return {}; };
+env.setTimeout = (f, ms) => { now += 31_000; if (ms === 60_000) { atHold ??= { batches, used }; limit = 40e9; } setImmediate(f); };
+const g = new Function(...Object.keys(env), code + 'return { ingestFileBatched };')(...Object.values(env));
+const r2 = await g.ingestFileBatched('y', {}, {});
+assert(!r2.error, r2.error);
+assert.deepEqual(atHold, { batches: 2, used: 20.5e9 }, 'held by the first check at or above the limit');
+assert.equal(batches, 8);
+assert(log.some((m) => /has reached its 20\.0 GB limit/.test(m)), log.join(' | '));
+console.log('ok: held at the 20 GB limit, went on after it was raised');
