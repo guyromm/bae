@@ -4,6 +4,7 @@
 //   PER-TABLE CAP (#188/2, 11-29): a table DEFERRED (its last check was too long) or CAPPED (stopped at the cap) in the
 //   weekly slot is not a failure: it is listed and checked in the extra slot. In the extra slot a capped table was NOT
 //   checked at all, so it makes the run NOT ok.
+//   COVERED (12-23): the extra slot leaves out a table the chunk check read to the end, clean, days ago. Listed, not a failure.
 //   roots.json: [{rootpage, t}] where t is the TABLE a b-tree belongs to (an index maps to its table), from
 //   SELECT rootpage, CASE WHEN type='index' THEN tbl_name ELSE name END AS t FROM sqlite_master WHERE rootpage > 0
 // The log holds one "result: ..." line per checked target: the whole DB ('*') or one table (per-table mode).
@@ -30,11 +31,12 @@ const ignore = new RegExp(ignoreSrc);
 const unfinished = [];
 const perTable = {};
 let real = 0, total = 0, checked = 0, capped = false;
-const deferred = [], cappedNow = [];
+const deferred = [], cappedNow = [], covered = [];
 for (const raw of results) {
   let run;
   try { run = JSON.parse(raw); } catch { unfinished.push(raw.slice(0, 80)); continue; }
   if (run.state === 'deferred') { deferred.push(`${run.target} (last ${run.last_s}s)`); continue; }
+  if (run.state === 'covered') { covered.push(`${run.target} (${String(run.finished).slice(0, 10)})`); continue; }
   if (run.state === 'not_run') { unfinished.push(`${run.target} (not run: ${run.why || 'DB offline'})`); continue; }
   if (run.state === 'capped') { cappedNow.push(`${run.target} (stopped at ${run.after_s}s)`); continue; }
   if (run.state !== 'done' || !Array.isArray(run.result)) { unfinished.push(String(run.target)); continue; }
@@ -53,7 +55,7 @@ for (const raw of results) {
 }
 const detail = total ? `${total} error(s): ${Object.entries(perTable).map(([k, n]) => `${k}=${n}`).join(', ')}` : 'no errors';
 const later = [...deferred, ...cappedNow];
-const scope = `${checked} target(s) checked` + (later.length ? `; ${later.length} for the extra slot: ${later.join(', ')}` : '');
+const scope = `${checked} target(s) checked` + (covered.length ? `; ${covered.length} already checked in pieces: ${covered.join(', ')}` : '') + (later.length ? `; ${later.length} for the extra slot: ${later.join(', ')}` : '');
 if (slot === 'extra' && cappedNow.length) say(false, `NOT ok: ${cappedNow.length} table(s) still not checked, capped in the extra slot too (${cappedNow.join(', ')}); ${checked} checked, ${detail}`);
 if (unfinished.length) say(false, `NOT ok: ${unfinished.length} target(s) did not finish (${unfinished.slice(0, 5).join('; ')}); ${scope}, ${detail}`);
 if (real) say(false, `NOT ok: ${real} error(s) outside ignored tables (${detail}); ${scope}`);
