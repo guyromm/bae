@@ -57,7 +57,10 @@ export const caps = {
   offscreen: (() => { try { return !!api?.offscreen; } catch { return false; } })(),
 
   /** Dynamic user scripts. Present on both, but the register() options differ. */
-  userScripts: (() => { try { return !!api?.userScripts; } catch { return false; } })(),
+  // A getter, read each time: Chrome adds the API to a running service worker when the user turns on "Allow User Scripts".
+  // Read once at load, an install allowed AFTER it was loaded (the normal order for a new user) never registered a
+  // collector until the worker happened to restart (#1202/7, 2026-12-23).
+  get userScripts() { try { return !!api?.userScripts; } catch { return false; } },
 
   /** Can heavy DOM/WASM work run directly in the background context? True on a Firefox Event Page. */
   backgroundHasDom: (() => {

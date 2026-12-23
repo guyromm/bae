@@ -133,7 +133,7 @@ function ensureCollectorsRegistered() {
   try { chrome.alarms.create('register-collectors', { periodInMinutes: 1 }); } catch {}
   // registrationBackend, not chrome.userScripts: on FF (browser.scripting) this must still run — it
   // also populates _scraperRuntimes, which capture reads. See _registerCollectorsImpl.
-  if (registrationBackend !== 'none') registerCollectors().catch(() => {});
+  if (registrationBackend() !== 'none') registerCollectors().catch(() => {});
 }
 chrome.alarms?.onAlarm.addListener((a) => {
   // Re-affirm EVERY tick against the LIVE getScripts set (never a stale in-memory flag —
@@ -171,7 +171,7 @@ chrome.alarms?.onAlarm.addListener((a) => {
       });
     } catch {}
   }
-  if (a.name === 'register-collectors' && registrationBackend !== 'none') {
+  if (a.name === 'register-collectors' && registrationBackend() !== 'none') {
     // ALSO re-run if _scraperRuntimes is empty: the userScript registration is PERSISTED by
     // Chrome (survives SW restart), but _scraperRuntimes is in-memory SW state that resets
     // on suspend — and CAPTURE config (getCaptureConfigs) reads it. If it's empty, capture
@@ -242,7 +242,7 @@ export function getCaptureConfigs() {
       _captureEmptyWarned = now;
       console.warn('[background] CAPTURE CONFIG EMPTY — _scraperRuntimes lost (SW restart?). No listing capture until repopulated. Refreshing…');
     }
-    if (!_lazyRefreshing && registrationBackend !== 'none') {
+    if (!_lazyRefreshing && registrationBackend() !== 'none') {
       _lazyRefreshing = true;
       registerCollectors().catch(() => {}).finally(() => { _lazyRefreshing = false; });
     }
@@ -391,11 +391,11 @@ async function _registerCollectorsImpl(force = false, reloadSlug = null) {
   // instagram requests seen by the webRequest listener, all rejected with n=0 configs). The runtime
   // fetch that feeds capture MUST run on every backend; only the script INJECTION differs (and the
   // script-registry already branches userScripts↔scripting internally).
-  if (registrationBackend === 'none') {
+  if (registrationBackend() === 'none') {
     console.error('[background] no script-registration backend (neither userScripts nor scripting) — collectors cannot register');
     return;
   }
-  const _hasUserScripts = registrationBackend === 'userScripts';
+  const _hasUserScripts = registrationBackend() === 'userScripts';
   // FAST PRE-GATE, BEFORE THE 15s RUNTIMES FETCH (2026-08-01).
   // The real guard lives after `scraper:runtimes`, which can take up to 15s. Callers arriving
   // AFTER an in-flight call completes therefore still walk the whole path and re-register even when
@@ -540,7 +540,7 @@ async function _registerCollectorsImpl(force = false, reloadSlug = null) {
       // available on FF (script-registry maps it to ISOLATED); the packaged file cannot carry the
       // per-registration nonce shim, so a MAIN collector's DB bridge is a follow-up — the common
       // USER_SCRIPT→ISOLATED collector reaches the DB via chrome.runtime.sendMessage and works today.
-      if (supportsRuntimeCode) {
+      if (supportsRuntimeCode()) {
         scripts.push({ id, matches: col.matches || [`*://*/*`], js: [{ code }], runAt: col.runAt || 'document_idle', world });
       } else {
         scripts.push({ id, matches: col.matches || [`*://*/*`], js: [`/collectors/${rt.slug}.js`], runAt: col.runAt || 'document_idle', world });

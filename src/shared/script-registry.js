@@ -24,16 +24,16 @@
 import { caps, ext } from './browser-caps.js';
 
 /**
- * Which registration API this engine uses. Callers branch on the CAPABILITY, never the engine name.
+ * Which registration API this engine can use NOW (a function: the user can allow scripts at any time). Callers branch on the CAPABILITY, never the engine name.
  *   'userScripts' — Chromium: accepts `js: [{ code }]`, so P2P-delivered collectors run as-is.
  *   'scripting'   — Firefox: packaged files only.
  *   'none'        — neither; collector injection is impossible and must be reported LOUDLY.
  */
-export const registrationBackend = (() => {
+export function registrationBackend() {
   if (caps.userScripts) return 'userScripts';
   try { if (ext?.scripting?.registerContentScripts) return 'scripting'; } catch {}
   return 'none';
-})();
+}
 
 /**
  * Can this engine inject a collector delivered at RUNTIME as a code string?
@@ -43,11 +43,11 @@ export const registrationBackend = (() => {
  * but its COLLECTOR cannot run until it ships as a packaged file in a signed XPI.
  * Callers MUST check this and surface the limitation rather than silently registering nothing.
  */
-export const supportsRuntimeCode = registrationBackend === 'userScripts';
+export const supportsRuntimeCode = () => registrationBackend() === 'userScripts';
 
 /** Chromium's USER_SCRIPT world needs messaging switched on; on Firefox this is a no-op. */
 export async function configureMessaging() {
-  if (registrationBackend !== 'userScripts') return;   // FF content scripts have messaging already
+  if (registrationBackend() !== 'userScripts') return;   // FF content scripts have messaging already
   try { await ext.userScripts.configureWorld({ messaging: true }); }
   catch (e) { console.warn('[script-registry] configureWorld:', e?.message); }
 }
@@ -65,10 +65,10 @@ export async function configureMessaging() {
  */
 export async function getRegisteredScripts(ids) {
   try {
-    if (registrationBackend === 'userScripts') {
+    if (registrationBackend() === 'userScripts') {
       return await ext.userScripts.getScripts(ids ? { ids } : undefined);
     }
-    if (registrationBackend === 'scripting') {
+    if (registrationBackend() === 'scripting') {
       const live = await ext.scripting.getRegisteredContentScripts(ids ? { ids } : undefined);
       // SYNTHESISE A STABLE CODE IDENTITY, DO NOT RETURN ''. The caller fingerprints scripts by
       // `${id}:${js[0].code.length}` and re-registers whenever that changes. Reporting an empty
@@ -91,8 +91,8 @@ export async function getRegisteredScripts(ids) {
 export async function unregisterScripts(ids) {
   if (!ids?.length) return;
   try {
-    if (registrationBackend === 'userScripts') await ext.userScripts.unregister({ ids });
-    else if (registrationBackend === 'scripting') await ext.scripting.unregisterContentScripts({ ids });
+    if (registrationBackend() === 'userScripts') await ext.userScripts.unregister({ ids });
+    else if (registrationBackend() === 'scripting') await ext.scripting.unregisterContentScripts({ ids });
   } catch (e) {
     console.warn('[script-registry] unregister failed:', e?.message);
   }
@@ -112,12 +112,12 @@ export async function unregisterScripts(ids) {
 export async function registerScripts(scripts) {
   if (!scripts?.length) return { registered: [], skipped: [] };
 
-  if (registrationBackend === 'userScripts') {
+  if (registrationBackend() === 'userScripts') {
     await ext.userScripts.register(scripts);
     return { registered: scripts.map((s) => s.id), skipped: [] };
   }
 
-  if (registrationBackend === 'scripting') {
+  if (registrationBackend() === 'scripting') {
     const ok = [], skipped = [];
     for (const s of scripts) {
       // A packaged file is a plain string; a runtime code blob is { code }.
