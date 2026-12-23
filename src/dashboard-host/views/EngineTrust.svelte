@@ -18,7 +18,7 @@
   }
   async function restore(id) {
     busy = id;
-    try { await send({ type: 'scraper:code-distrust', id, entry: null }); await load(); } catch (e) { err = e.message; } finally { busy = ''; }
+    try { await send({ type: 'scraper:code-distrust', peer: id, entry: null }); await load(); } catch (e) { err = e.message; } finally { busy = ''; }
   }
   const apps = $derived((data?.apps || []).filter((a) => scope === 'engine' ? a.slug !== 'engine' : a.slug === scope));
   const engine = $derived(scope === 'engine' ? (data?.apps || []).find((a) => a.slug === 'engine') : null);

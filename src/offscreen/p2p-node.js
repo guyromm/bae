@@ -5199,8 +5199,12 @@ async function codeDistrustOf(peerId) {
 async function distrustPeerCode(peerId, slug, why) {
   const id = pullIdentity(peerId), label = peerLabel(peerId);
   if (_codeDistrust.peers[id]) return;
-  try { const r = await _execWorker('scraper:code-distrust', { id, entry: { label, slug, why: String(why).slice(0, 400) } }); if (r?.peers) _codeDistrust = { at: Date.now(), peers: r.peers }; }
-  catch (e) { persistP2p('error', `could not record that ${label} lost code trust: ${e.message}`); }
+  const entry = { label, slug, why: String(why).slice(0, 400) };
+  // Blocked in memory first, so a failed write cannot leave the peer trusted. `peer`, never `id`: the worker envelope owns
+  // `id` (#1220/2: the peer id replaced the request id, the write never ran and its reply was lost).
+  _codeDistrust = { at: Date.now(), peers: { ..._codeDistrust.peers, [id]: { ...entry, at: new Date().toISOString() } } };
+  try { const r = await _execWorker('scraper:code-distrust', { peer: id, entry }); if (r?.peers) _codeDistrust = { at: Date.now(), peers: r.peers }; }
+  catch (e) { persistP2p('error', `could not save that ${label} lost code trust, so it is blocked only until the next read: ${e.message}`); }
   persistP2p('error', `peer ${label} LOST CODE TRUST: it offered '${slug}' with ${why}. No app or engine updates are taken from it until you restore it (Trust screen).`);
 }
 const badCommitsWhy = (t) => t?.unsigned?.length ? `${t.unsigned.length} commit(s) without a valid signature (${t.unsigned.slice(0, 3).map((c) => `${c.sha.slice(0, 8)} by ${c.author}`).join(', ')})`
