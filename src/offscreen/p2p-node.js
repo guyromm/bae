@@ -3746,7 +3746,11 @@ const _ingestTable = { big: null, small: null };   // table each lane is ingesti
 // disk ran out, OPFS was evicted and the DB lost. An ingest now waits while the headroom is under the same floor
 // (_meta p2p_dl_min_headroom_bytes) and proceeds once space is back. The file stays in snap-transfer, nothing is
 // dropped; logged loudly once per wait.
-async function waitForIngestHeadroom(fileName) {
+// DURING AN INGEST TOO (2026-12-23, #37/13): a compressed file grows many times over in the DB (230 MB -> 3 GB measured), so
+// one that started above the floor could fill the disk. ingestFileBatched asks again before every batch (`during`: with
+// the 30 s old estimate while that is above the floor); between batches it holds no lock, so it can wait there.
+async function waitForIngestHeadroom(fileName, during = false) {
+  if (during && Date.now() - _dlHeadroomAt < 30_000 && (_dlHeadroom == null || _dlHeadroom >= _dlFloor)) return;
   let logged = false;
   for (;;) {
     await refreshDlFloor();
@@ -3839,6 +3843,7 @@ async function ingestFileBatched(fileName, opts, provenance) {
   // the connection as long as the batch held it (cap 5 s), so capture inserts queued behind it run in between.
   const flush = async () => {
     if (!rows.length) return;
+    await waitForIngestHeadroom(fileName, true);
     const t0 = Date.now();
     const n = rows.length;
     const r = await _execWorker('snap:ingest-batch', { sessionId, rows });
