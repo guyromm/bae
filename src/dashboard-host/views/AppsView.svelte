@@ -326,7 +326,7 @@
 
   // FIRST ENABLE ASKS ABOUT THE DEVELOPERS (#1164, the maintainer 12-20). Whom to trust (this app, or everything from
   // them), and what the app shares over P2P, table by table. An app already decided (or in use before this) just enables.
-  let trustAsk = $state(null);   // { slug, developers, sharing, choice: { devId: 'none'|'app'|'all' } }
+  let trustAsk = $state(null);   // { slug, developers, sharing, choice: { devId: 'none'|'trust' } }
   async function enableWithTrust(slug) {
     busy = slug; error = '';
     try {
@@ -334,21 +334,21 @@
       if (info?.error) throw new Error(info.error);
       if (info?.trustDecided) { busy = ''; await doEnable(slug, true); return; }
       trustAsk = { slug, developers: info?.developers || [], sharing: info?.sharing || null,
-                   choice: Object.fromEntries((info?.developers || []).map((d) => [d.id, d.trustedAll ? 'all' : d.trusted || d.verified ? 'app' : 'none'])) };
+                   choice: Object.fromEntries((info?.developers || []).map((d) => [d.id, d.trusted ? 'trust' : 'none'])) };
     } catch (e) { error = e.message; } finally { busy = ''; }
   }
   async function answerTrust(enable) {
     const a = trustAsk; trustAsk = null;
     if (!a || !enable) return;
     try {
-      const r = await chrome.runtime.sendMessage({ type: 'scraper:dev-trust-set', slug: a.slug, answers: a.developers.map((d) => ({ dev: d.id, scope: a.choice[d.id] || 'none' })) });
+      const r = await chrome.runtime.sendMessage({ type: 'scraper:dev-trust-set', slug: a.slug, answers: a.developers.map((d) => ({ dev: d.id, scope: a.choice[d.id] || 'none' })).filter((x) => x.scope === 'trust' || a.developers.find((d) => d.id === x.dev)?.trusted) });
       if (r?.error) throw new Error(r.error);
       await doEnable(a.slug, true);
     } catch (e) { error = e.message; }
     await loadGallery();
   }
   async function toggleApp(slug, enabled) { if (enabled) await doEnable(slug, false); else await enableWithTrust(slug); }
-  let updTrust = $state({});   // `${ref}|${devId}` -> 'app' | 'all' (trust given while applying an update)
+  let updTrust = $state({});   // `${ref}|${devId}` -> 'trust' (trust given while applying an update)
 
   async function doEnable(slug, on) {
     busy = slug;
@@ -862,7 +862,7 @@
                 <span class="sub">{d.commits} commit(s)</span>
                 {#if !d.trusted}
                   <select value={updTrust[`engine|${d.id}`] || ''} onchange={(e) => (updTrust = { ...updTrust, [`engine|${d.id}`]: e.currentTarget.value })}>
-                    <option value="">don't trust</option><option value="app">trust for the engine</option><option value="all">trust everything from them</option>
+                    <option value="">don't trust</option><option value="trust">{d.id.startsWith('email:') ? 'accept for this one' : 'trust (every app and the engine)'}</option>
                   </select>
                 {:else}<span class="sub">trusted</span>{/if}
               </li>
@@ -901,7 +901,7 @@
                     <span class="sub">{d.commits} commit(s)</span>
                     {#if !d.trusted}
                       <select value={updTrust[`${u.ref}|${d.id}`] || ''} onchange={(e) => (updTrust = { ...updTrust, [`${u.ref}|${d.id}`]: e.currentTarget.value })}>
-                        <option value="">don't trust</option><option value="app">trust for {u.slug}</option><option value="all">trust everything from them</option>
+                        <option value="">don't trust</option><option value="trust">{d.id.startsWith('email:') ? 'accept for this one' : 'trust (every app and the engine)'}</option>
                       </select>
                     {:else}<span class="sub">trusted</span>{/if}
                   </li>
@@ -1118,8 +1118,7 @@
                   <div class="sub">{d.commits} commit(s){d.signed ? `, ${d.signed} signed` : ''}{d.bad ? `, ${d.bad} with a BAD signature` : ''} · {d.emails.join(', ')}</div></td>
                 <td class="trust-c">
                   <label><input type="radio" name={'t-' + d.id} checked={trustAsk.choice[d.id] === 'none'} onchange={() => (trustAsk.choice[d.id] = 'none')} /> don't trust</label>
-                  <label><input type="radio" name={'t-' + d.id} checked={trustAsk.choice[d.id] === 'app'} onchange={() => (trustAsk.choice[d.id] = 'app')} /> trust for this app</label>
-                  <label><input type="radio" name={'t-' + d.id} checked={trustAsk.choice[d.id] === 'all'} onchange={() => (trustAsk.choice[d.id] = 'all')} /> trust everything from them</label>
+                  <label><input type="radio" name={'t-' + d.id} checked={trustAsk.choice[d.id] === 'trust'} onchange={() => (trustAsk.choice[d.id] = 'trust')} /> {d.id.startsWith('email:') ? 'accept for this app' : 'trust (every app and the engine)'}</label>
                 </td>
               </tr>
             {/each}
