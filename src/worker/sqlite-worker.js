@@ -1748,10 +1748,10 @@ self.onmessage = async (e) => {
         result = { slug: payload.slug, developers: devs, trustDecided: await appTrustDecided(db, payload.slug, devs), sharing };
         break;
       }
-      // THE TRUST SCREEN (#1220): committers, grants and peers that lost code trust. code-distrust: { id, entry } sets or
-      // (entry null) restores one peer; without id it only reads.
+      // THE TRUST SCREEN (#1220): committers, grants and peers that lost code trust. code-distrust: { peer, entry } sets or
+      // (entry null) restores one peer; without peer it only reads. Never `id`: the message envelope owns it (#1220/2).
       case 'scraper:trust-overview': { result = { ...(await trustOverview(db)), signers: pinnedSignerKeys().map((s) => s.principal) }; break; }
-      case 'scraper:code-distrust': { result = { peers: payload.id ? await setCodeDistrust(db, String(payload.id), payload.entry || null) : await codeDistrust(db) }; break; }
+      case 'scraper:code-distrust': { result = { peers: payload.peer ? await setCodeDistrust(db, String(payload.peer), payload.entry || null) : await codeDistrust(db) }; break; }
       case 'scraper:dev-trust-set': { result = await setDevTrust(db, payload.slug, payload.answers || [], { decided: payload.decided !== false }); break; }
       // ENGINE UPDATES HELD FOR DEVELOPER TRUST (#1164/1; importBundle holds them, the Updates tab decides).
       case 'scraper:engine-update-pending': {
