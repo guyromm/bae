@@ -151,6 +151,25 @@ export function analysisStaleForRule2(stats, isRule2Table) {
   const [table, t] = Object.entries(stats?.tables || {})[0] || [];
   return !!table && isRule2Table(table) === true && t?.missingSightingsCounted !== true;
 }
+// WHOLE-TABLE SEEDS OF A TABLE THAT JOINED THE LIST (#393/6). The two checks around this one reopen closed ranges only.
+// A whole-table seed compared before its table joined kept a comparison that leaves the missing sightings out, and its
+// ids and data seeds stayed marked as done, so rows the comparison had counted (137 reel plays, 121 in between + 16
+// older) were never pulled until the peer built another seed. Returns the comparisons to forget and the seed keys
+// (`peerId:seedId`) to reopen: the ids seed and the same peer's data seed of that table. A comparison made under the
+// current rule is never returned, so each seed is reopened once.
+//   analyses: Map(dlKey -> { stats, error, rangeInfohash }); seedsOf(peerId) -> the peer's advertised seeds.
+export function staleWholeTableKeys(analyses, seedsOf, isRule2Table) {
+  const forget = [], reopen = new Set();
+  for (const [dlKey, r] of analyses) {
+    if (!r || r.error || r.rangeInfohash || !analysisStaleForRule2(r.stats, isRule2Table)) continue;
+    forget.push(dlKey);
+    reopen.add(dlKey);
+    const table = Object.keys(r.stats.tables)[0];
+    const peerId = dlKey.slice(0, dlKey.lastIndexOf(':'));
+    for (const s of seedsOf(peerId) || []) if (s.table === table && s.flavor === 'data') reopen.add(`${peerId}:${s.id}`);
+  }
+  return { forget, reopen: [...reopen] };
+}
 // Is a p2p_range_done verdict final? Not for a rule-2 table when it was made without rule 2 (rule_ver NULL/1).
 export function verdictStaleForRule2(row, isRule2Table) {
   return isRule2Table(row.table_name) === true && (Number(row.rule_ver) || 1) < INGEST_RULE_VER;

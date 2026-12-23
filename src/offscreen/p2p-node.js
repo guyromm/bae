@@ -27,7 +27,7 @@ import { zstdReady, zDecompress } from '../shared/zstd-codec.js';
 zstdReady().catch((err) => console.error('[p2p] zstd codec init failed', err));
 import { StreamDecoder } from '../shared/zstd-frames.js';
 import { createVirtualTorrent, createPreloadedStore, createFileStore, createOnDemandStore, SNAPSHOT_TABLES, setSnapshotTables, WT_TRACKERS, regenerateFrame, sha1Hex } from '../shared/virtual-torrent.js';
-import { selectRangeDownloads, rangeDiff, tableDiff, RANGE_DL_DEFAULTS, INGEST_RULE_VER, analysisStaleForRule2, verdictStaleForRule2 } from '../shared/range-download.js';
+import { selectRangeDownloads, rangeDiff, tableDiff, RANGE_DL_DEFAULTS, INGEST_RULE_VER, analysisStaleForRule2, verdictStaleForRule2, staleWholeTableKeys } from '../shared/range-download.js';
 import { planTableRanges, isDeltaSeed, isLegacyDelta, planLegacyDelta, deltaFoldRows, deltaCarriesNewRows } from '../shared/seed-ranges.js';
 import {
   normalizeTrustEntry, splitGates, isZipEntry, isZipLabel, zipHasApp, catalogForGate, engineCatalogForGate, isZipParent,
@@ -1376,6 +1376,7 @@ async function reconcileP2P() {
     await refreshAllCatalogs();
     broadcastAllCatalogs();
     await loadRangeDone();   // picks up an app upgrade (a 'partial' range verdict is retried under a new app rev)
+    await reopenStaleWholeTables();
   } catch (e) { logMsg(`reconcile failed: ${e.message}`); }
   finally { _reconciling = false; }
 }
@@ -4759,6 +4760,25 @@ async function loadRangeDone() {
       rangeDone.set(row.infohash, { verdict: row.verdict, app_sha: row.app_sha });
     }
   } catch (err) { logMsg(`loadRangeDone failed: ${err.message}`); }
+}
+// A table that joined the missing-sightings list (tools/rule2-tables.mjs) after its whole-table seed was compared: forget
+// that comparison and let the queue take the peer's ids and data seeds again (#393/6; see staleWholeTableKeys). Runs on
+// the 5-min reconcile, so a list change takes effect live; the queue's own per-table clock still spaces the downloads.
+async function reopenStaleWholeTables() {
+  const seedsOf = (peerId) => {
+    const out = [];
+    for (const [, peerMap] of dataPeers) out.push(...(peerMap.get(peerId)?.seeds || []));
+    return out;
+  };
+  const { forget, reopen } = staleWholeTableKeys(analyzeResults, seedsOf, isRule2Table);
+  const idle = forget.filter((k) => !activeDownloads.has(k) && !autoDlLane.has(k));
+  if (idle.length === 0) return;
+  const tables = new Set(idle.map((k) => Object.keys(analyzeResults.get(k)?.stats?.tables || {})[0]));
+  for (const k of idle) analyzeResults.delete(k);
+  for (const k of reopen) if (!activeDownloads.has(k) && !autoDlLane.has(k)) completedDlKeys.delete(k);
+  logMsg(`missing-sightings list: ${idle.length} whole-table comparison(s) made before the table joined it are taken again (${[...tables].map(shortTable).join(', ')})`);
+  await saveAnalyzeResults();
+  await saveCompletedDlKeys();
 }
 // Record final verdicts for closed ranges (one row per infohash; a re-resolve replaces it).
 async function recordRangeDone(rows) {
