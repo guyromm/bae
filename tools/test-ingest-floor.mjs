@@ -17,6 +17,7 @@ const env = {
   Date: { now: () => now },
   // Each wait moves the clock 31 s; a held ingest (60 s wait) gets room back.
   setTimeout: (f, ms) => { now += 31_000; if (ms === 60_000) head += 4e9; setImmediate(f); },
+  _queryWorker: async () => ({ rows: [{ b: 0 }] }),
   _execWorker: async (t) => { if (t === 'snap:ingest-batch') { batches++; low = Math.min(low, head); head -= 1e9; } return {}; },
 };
 const f = new Function(...Object.keys(env), code + 'return { waitForIngestHeadroom, ingestFileBatched };')(...Object.values(env));
@@ -31,7 +32,8 @@ console.log(`ok: 8 batches, never written below ${low / 1e9} GB free`);
 // STORE LIMIT (#1284): 20 GB limit, 18.5 GB used, plenty of disk: held at the limit, and the user raising it lets it finish.
 head = 9e9; batches = 0; log.length = 0; now += 60_000;
 let used = 18.5e9, limit = 20e9, atHold = null;
-env.navigator.storage.estimate = async () => ({ usage: used });
+env.navigator.storage.estimate = async () => ({ usage: 1.7e9 });   // Chrome's figure is far too low, as on a real profile
+env._queryWorker = async () => ({ rows: [{ b: used }] });
 env.metaValue = async (k) => (k === 'p2p_store_limit_bytes' ? String(limit) : null);
 env._execWorker = async (t) => { if (t === 'snap:ingest-batch') { batches++; used += 1e9; } return {}; };
 env.setTimeout = (f, ms) => { now += 31_000; if (ms === 60_000) { atHold ??= { batches, used }; limit = 40e9; } setImmediate(f); };

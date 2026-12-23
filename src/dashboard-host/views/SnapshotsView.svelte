@@ -1710,7 +1710,7 @@
       <h3>Auto-download</h3>
       <p class="hint">
         {#if p2pState.store?.usedBytes != null}This browser stores {fmtBytes(p2pState.store.usedBytes)}.{/if}
-        {#if offeredTotal}Peers offer {fmtBytes(offeredTotal)} (compressed) in the tables ticked below; stored, it takes several times that.{/if}
+        {#if offeredTotal}Peers offer {fmtBytes(offeredTotal)} (compressed) in the tables ticked below; stored, it takes about ten times that.{/if}
         {#if p2pState.store?.overLimit}<b>Downloads are stopped: the limit is reached. Raise it to continue.</b>
         {:else if p2pState.store?.held}<b>Downloads are waiting: the disk is nearly full.</b>{/if}
       </p>
