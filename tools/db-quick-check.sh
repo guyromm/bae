@@ -34,6 +34,8 @@
 #   QC_SLOT=weekly|extra  'extra' = the second night slot: checks only the tables listed in .db-quick-check/deferred.txt
 #                    (typically with a longer QC_CAP_S), and removes each one that finishes. A table capped there too is
 #                    reported as NOT checked.
+#                    A table that tools/db-chunk-check.mjs read to the end without a finding in the last QC_COVER_DAYS (default
+#                    14) is not checked again here: that check never holds the DB, this one stops capture for the whole table.
 #   QC_TABLE_CAPS="t1=S1,t2=S2"  PER-TABLE OVERRIDE of QC_CAP_S (#188/2, the maintainer's (a) on 12-09: the yad2 recommendations
 #                    table did not finish in 30 min, so it alone gets 60 min in the extra slot). Unlisted tables keep QC_CAP_S.
 #   QC_MIN_FREE_GB=N  DISK FLOOR TO START A TABLE (#188/2, default 40). QC_ABORT_FREE_GB=N  DISK FLOOR WHILE ONE RUNS
@@ -49,6 +51,7 @@ QC_MODE="${QC_MODE:-tables}"; [[ "$QC_MODE" =~ ^(tables|whole)$ ]] || { echo "ba
 QC_IGNORE="${QC_IGNORE:-__corrupt\$}"; QC_NOTIFY="${QC_NOTIFY:-always}"; QC_TASK="${QC_TASK:-#188}"
 QC_CAP_S="${QC_CAP_S:-600}"; [[ "$QC_CAP_S" =~ ^[0-9]+$ ]] || { echo "bad QC_CAP_S" >&2; exit 2; }
 QC_TABLE_CAPS="${QC_TABLE_CAPS:-}"; [[ "$QC_TABLE_CAPS" =~ ^([A-Za-z0-9_]+=[0-9]+(,[A-Za-z0-9_]+=[0-9]+)*)?$ ]] || { echo "bad QC_TABLE_CAPS" >&2; exit 2; }
+QC_COVER_DAYS="${QC_COVER_DAYS:-14}"; [[ "$QC_COVER_DAYS" =~ ^[0-9]+$ ]] || { echo "bad QC_COVER_DAYS" >&2; exit 2; }
 QC_SLOT="${QC_SLOT:-weekly}"; [[ "$QC_SLOT" =~ ^(weekly|extra)$ ]] || { echo "bad QC_SLOT" >&2; exit 2; }
 DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )/.." && pwd )"; cd "$DIR" || exit 1
 # cron's PATH finds /usr/bin/node (v18, no global WebSocket → db.mjs fails in 1 s; the 11-11 00:00Z run died so).
@@ -59,6 +62,8 @@ DEFER="$OUT/deferred.txt"      # tables waiting for the extra slot, one per line
 DURS="$OUT/durations.tsv"      # table <TAB> seconds of its last finished check <TAB> UTC date
 last_dur() { awk -F'\t' -v t="$1" '$1 == t { d = $2 } END { print d + 0 }' "$DURS" 2>/dev/null; }
 set_dur() { { grep -v -P "^\Q$1\E\t" "$DURS" 2>/dev/null; printf '%s\t%s\t%s\n' "$1" "$2" "$(date -u +%F)"; } > "$DURS.tmp" && mv "$DURS.tmp" "$DURS"; }
+# covered TABLE: prints when the chunk check finished it, if that was clean and recent; else nothing.
+covered() { node tools/chunk-covered.mjs "$OUT/chunk-state.json" "$1" "$QC_COVER_DAYS" 2>/dev/null; }
 defer_add() { { cat "$DEFER" 2>/dev/null; echo "$1"; } | sort -u > "$DEFER.tmp" && mv "$DEFER.tmp" "$DEFER"; }
 defer_del() { [ -f "$DEFER" ] && { grep -vx -- "$1" "$DEFER" > "$DEFER.tmp"; mv "$DEFER.tmp" "$DEFER"; }; true; }
 # Stop a check that passed the cap: the only way is a Chrome restart (see QC_CAP_S). Then wait up to 5 min for the DB.
@@ -166,6 +171,10 @@ check_one() {
     if [ -z "$TBL" ] && [ "$QC_MODE" = tables ] && [ "$QC_SLOT" = weekly ] && [ "$QC_CAP_S" -gt 0 ] \
        && [ $(( $(last_dur "$t") * 10 )) -gt $(( QC_CAP_S * 8 )) ]; then
       defer_add "$t"; echo "result: {\"target\":\"$t\",\"state\":\"deferred\",\"last_s\":$(last_dur "$t")}"; continue
+    fi
+    # Extra slot: the chunk check already read this table to the end, clean (12-23: 90 min without capture for nothing).
+    if [ -z "$TBL" ] && [ "$QC_SLOT" = extra ] && cov=$(covered "$t") && [ -n "$cov" ]; then
+      echo "result: {\"target\":\"$t\",\"state\":\"covered\",\"finished\":\"$cov\"}"; continue
     fi
     f0=$(free_gb)
     if [ -n "$f0" ] && [ "$f0" -lt "$QC_MIN_FREE_GB" ]; then

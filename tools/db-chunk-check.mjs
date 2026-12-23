@@ -54,6 +54,14 @@ function q(sql) {
   }
 }
 
+// tools/db-quick-check.sh holds the DB for a whole table at a time: wait for it (12-23: this run started inside one and
+// died on the first read). Still running after an hour: leave it for the next night; the progress is kept.
+const quickCheckRuns = () => { try { return execFileSync('pgrep', ['-f', '^bash tools/db-quick-check.sh'], { encoding: 'utf8' }).trim() !== ''; } catch { return false; } };
+for (let i = 0; quickCheckRuns(); i++) {
+  if (i === 60) { console.log(`${new Date().toISOString().slice(0, 19)}Z a quick_check is still running after an hour: not started tonight`); process.exit(0); }
+  execFileSync('sleep', ['60']);
+}
+
 const state = existsSync(STATE) ? JSON.parse(readFileSync(STATE, 'utf8')) : {};
 const save = () => writeFileSync(STATE, JSON.stringify(state, null, 1));
 const t0 = Date.now();
