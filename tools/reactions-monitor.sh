@@ -107,7 +107,19 @@ IG_YIELD_CAP_MIN="${IG_YIELD_CAP_MIN:-12}"
 # LOW-YIELD fired at 00:01 while 94 reaction + 5 liker captures had landed in the last 20 min.
 # MATERIALIZED (12-12, #65): the per-reactor 'first seen' CTEs are counted several times below; without it SQLite
 # re-ran every correlated MIN(seen_at) lookup per count (query plan), 5.8-13.7 s per pass by the afternoon.
-SQL="WITH fb_cand AS (SELECT DISTINCT feedback_target_id AS ft, id AS rid
+# NO CAPTURED BODY IS READ (12-23, #1217). r keeps op after the response body, so 'op LIKE ... AND ts >= ...' over the ts
+# index walked the bodies of every capture in the window (~3,600 an hour) to learn their op: 5-17 s on the one DB
+# connection, every 15 min. caps lists the distinct ops and counts each on (op, id), taking ts from (id, ts, ...): index
+# entries only, the same numbers.
+CAPS_MIN=$(( WINDOW_MIN > IG_STALL_MIN ? WINDOW_MIN : IG_STALL_MIN )); CAPS_MIN=$(( CAPS_MIN > STALL_MIN ? CAPS_MIN : STALL_MIN ))
+SQL="WITH RECURSIVE ops(op) AS (SELECT MIN(op) FROM r
+             UNION ALL SELECT (SELECT MIN(x.op) FROM r x WHERE x.op > ops.op) FROM ops WHERE ops.op IS NOT NULL),
+          lo(i) AS MATERIALIZED (SELECT MIN(+id) FROM r INDEXED BY r_ts_idx WHERE ts >= datetime('now','-$CAPS_MIN minutes')),
+          caps AS MATERIALIZED (SELECT y.op AS op, z.ts AS ts, z.app AS app
+                        FROM ops CROSS JOIN r y INDEXED BY r_op_id_idx CROSS JOIN r z INDEXED BY r_rollup_idx
+                       WHERE z.id = y.id AND y.op = ops.op AND y.id >= (SELECT i FROM lo)
+                         AND (ops.op LIKE '%Reaction%' OR ops.op LIKE 'Polaris%' OR ops.op LIKE '%Timeline%' OR ops.op = 'IGRestMediaLikers')),
+          fb_cand AS (SELECT DISTINCT feedback_target_id AS ft, id AS rid
                         FROM fb_reactions_snapshot INDEXED BY fb_reactions_snapshot_page_hist_idx
                        WHERE seen_at >= MIN(date('now'), datetime('now','-$(( WINDOW_MIN > IG_STALL_MIN ? WINDOW_MIN : IG_STALL_MIN )) minutes')) AND id IS NOT NULL AND req_id > 0),
           fb AS MATERIALIZED (SELECT c.ft||'|'||c.rid AS k,
@@ -128,17 +140,16 @@ SELECT (SELECT COUNT(*) FROM fb WHERE f>=datetime('now','-${WINDOW_MIN} minutes'
        (SELECT COUNT(*) FROM ig WHERE f>=date('now')) AS e,
        (SELECT COUNT(*) FROM fb WHERE f>=datetime('now','-${STALL_MIN} minutes')) AS f2,
        (SELECT COUNT(*) FROM ig WHERE f>=datetime('now','-${IG_STALL_MIN} minutes')) AS g,
-       (SELECT COUNT(*) FROM r WHERE app='instagram' AND id > (SELECT MAX(id)-20000 FROM r)
-                                  AND ts>=datetime('now','-${STALL_MIN} minutes')) AS h,
+       (SELECT COUNT(*) FROM r INDEXED BY r_ts_app_idx WHERE app='instagram' AND ts>=datetime('now','-${STALL_MIN} minutes')) AS h,
        (SELECT COALESCE(ROUND((CAST(value AS INTEGER) - strftime('%s','now')*1000)/60000.0,1),0)
           FROM _meta WHERE key='ig_throttled_until_ms') AS i,
        (SELECT ROUND((julianday('now')-julianday(MAX(seen_at)))*1440,1) FROM fb_reactions_snapshot) AS j,
-       (SELECT COUNT(*) FROM r WHERE op LIKE '%Reaction%' AND ts>=datetime('now','-${STALL_MIN} minutes')) AS k,
-       (SELECT COUNT(*) FROM r WHERE op IN ('PolarisPostLikedByListDialogQuery','IGRestMediaLikers') AND ts>=datetime('now','-${WINDOW_MIN} minutes')) AS l,
-       (SELECT COUNT(*) FROM r WHERE op LIKE '%Reaction%' AND ts>=datetime('now','-${WINDOW_MIN} minutes')) AS m,
-       (SELECT COUNT(*) FROM r WHERE op IN ('PolarisPostLikedByListDialogQuery','IGRestMediaLikers') AND ts>=datetime('now','-${IG_STALL_MIN} minutes')) AS n,
-       (SELECT COUNT(*) FROM r WHERE op='PolarisProfilePostsTabContentQuery_connection' AND ts>=datetime('now','-${WINDOW_MIN} minutes')) AS o,
-       (SELECT COUNT(*) FROM r WHERE op LIKE 'Polaris%' AND ts>=datetime('now','-${WINDOW_MIN} minutes')) AS p,
+       (SELECT COUNT(*) FROM caps WHERE op LIKE '%Reaction%' AND ts>=datetime('now','-${STALL_MIN} minutes')) AS k,
+       (SELECT COUNT(*) FROM caps WHERE op IN ('PolarisPostLikedByListDialogQuery','IGRestMediaLikers') AND ts>=datetime('now','-${WINDOW_MIN} minutes')) AS l,
+       (SELECT COUNT(*) FROM caps WHERE op LIKE '%Reaction%' AND ts>=datetime('now','-${WINDOW_MIN} minutes')) AS m,
+       (SELECT COUNT(*) FROM caps WHERE op IN ('PolarisPostLikedByListDialogQuery','IGRestMediaLikers') AND ts>=datetime('now','-${IG_STALL_MIN} minutes')) AS n,
+       (SELECT COUNT(*) FROM caps WHERE op='PolarisProfilePostsTabContentQuery_connection' AND ts>=datetime('now','-${WINDOW_MIN} minutes')) AS o,
+       (SELECT COUNT(*) FROM caps WHERE op LIKE 'Polaris%' AND ts>=datetime('now','-${WINDOW_MIN} minutes')) AS p,
        (SELECT COUNT(DISTINCT url) FROM ig_collection_target
          WHERE last_visited_at >= datetime('now','-${IG_PROFILE_WINDOW_H} hours')) AS q,
        (SELECT COUNT(*) FROM ig_collection_target WHERE enabled=1) AS t,
@@ -148,8 +159,7 @@ SELECT (SELECT COUNT(*) FROM fb WHERE f>=datetime('now','-${WINDOW_MIN} minutes'
        -- path and manufactures a 'STALLED — restore NOW' during a healthy, productive posts pass —
        -- exactly the failure mode CLAUDE.md warns about. Measured: 5 pages / 407 timeline captures
        -- in 18 min while fb_reaction_caps sat at 0.
-       (SELECT COUNT(*) FROM r WHERE op LIKE '%Timeline%' AND app='facebook'
-                                  AND id > (SELECT MAX(id)-20000 FROM r)
+       (SELECT COUNT(*) FROM caps WHERE op LIKE '%Timeline%' AND app='facebook'
                                   AND ts>=datetime('now','-${STALL_MIN} minutes')) AS u,
        -- FB COMMENT captures. The collector's third queue (posts→reactions→COMMENTS) legitimately
        -- produces ZERO reaction AND zero timeline captures for a full 20-min window while it deep-
