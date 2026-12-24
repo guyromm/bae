@@ -2495,6 +2495,12 @@ function handleRuntimeMessage(msg, sender, sendResponse) {
     fn(sender?.tab?.id, msg).then(sendResponse, (e) => sendResponse({ error: String(e?.message || e) }));
     return true;
   }
+  // Is "Allow User Scripts" on? Called, not just looked at: after the switch is turned off the API object can remain
+  // in a running worker and only the call fails.
+  if (msg.type === 'userscripts:state') {
+    (async () => { await chrome.userScripts.getScripts(); return true; })().then(() => sendResponse({ on: true }), () => sendResponse({ on: false }));
+    return true;
+  }
   if (msg.type === 'worker:whoami') {
     const tid = sender?.tab?.id;
     _workerTabIdsLoaded.then(() => {

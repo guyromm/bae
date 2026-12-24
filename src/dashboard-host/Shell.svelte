@@ -478,6 +478,18 @@
     }
   }
 
+  // Without Chrome's "Allow User Scripts" no collector runs and nothing says so: a new install collected nothing for days
+  // (#37/16). Shown on every screen while an app is set to collect; it goes away by itself once the switch is on.
+  let scriptsOff = $state(false);
+  async function checkUserScripts() {
+    try {
+      const r = await chrome.runtime.sendMessage({ type: 'userscripts:state' });
+      if (r?.on !== false) { scriptsOff = false; return; }
+      const c = await query("SELECT 1 AS y FROM _meta WHERE key LIKE '%autocollect' AND value IN ('1','true') LIMIT 1");
+      scriptsOff = (c.rows || c).length > 0;
+    } catch { /* the worker is starting: the next round asks again */ }
+  }
+
   onMount(async () => {
     window.addEventListener('message', onMessage);
     chrome.runtime.onMessage.addListener(onRuntimeMsg);
@@ -495,6 +507,9 @@
     // would be pure load on the shared SQLite connection for a value that moves a few times a day.
     checkEngineUpdate();
     setInterval(checkEngineUpdate, 60 * 60 * 1000);
+    checkUserScripts();
+    setInterval(() => { if (!document.hidden) checkUserScripts(); }, 10000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) checkUserScripts(); });
     // Prefer the hash; else default to the first app once apps are known.
     active = getHash() || defaultActive();
     // Fallback re-sync: even with no broadcasts, pick up a later enable within ~5s.
@@ -639,6 +654,13 @@
       {/each}
     </div>
   </header>
+  {#if scriptsOff}
+    <div class="scripts-off" role="alert">
+      <strong>Nothing is being collected.</strong>
+      <span>Chrome is blocking it. Press the button and turn on <strong>Allow User Scripts</strong> on the page that opens.</span>
+      <button onclick={() => chrome.tabs.create({ url: 'chrome://extensions/?id=' + chrome.runtime.id })}>Open the setting</button>
+    </div>
+  {/if}
 
   <main>
     {#if active?.kind === 'tool'}
@@ -728,6 +750,10 @@
   /* Update dot on the Apps tab. The Apps view holds the full banner + install steps; this is the
      only thing that makes a user LOOK there, since MV3 means a stale extension never self-updates. */
   .updot { color: #d2802f; font-size: 15px; line-height: 1; margin-left: 5px; vertical-align: -1px; }
+
+  .scripts-off { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 10px 14px;
+    background: #b3261e; color: #fff; font-size: 14px; }
+  .scripts-off button { background: #fff; color: #b3261e; border: 0; border-radius: 5px; padding: 6px 12px; font-weight: 600; cursor: pointer; }
 
   :global(body) { margin: 0; background: #fafafa; font-family: system-ui, sans-serif; }
   .shell { display: flex; flex-direction: column; height: 100vh; }
