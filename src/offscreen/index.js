@@ -1146,8 +1146,10 @@ function ap0Label(cfg) { return cfg?.autoPullPeer?.peer_label || null; }
 
 // APPS INSIDE THE ZIP (#37/16): an app that no public room serves can come with the package itself. bundled-apps.json =
 // [{ bundle, meta }]: bundle is the app's git store (scraper:export-bundle; signatures are checked on import as for any
-// other), meta its first settings (only the app's own keys, only where unset). An app that is already here is left alone, so
-// this never overwrites a newer version or switches on what the user switched off. Loading the zip is the consent.
+// other), meta its first settings (only the app's own keys, only where unset). Loading the zip is the consent, once per
+// version it carries (_meta bundled_app:<slug>): afterwards the app is the user's, never replaced or switched on again. An
+// app that is switched ON here is left alone. A copy that is switched OFF is replaced (an install had old copies of these apps
+// from peers, on a history that was re-made since, so they could never be updated to the zip's version).
 async function installBundledApps() {
   let list;
   try { const r = await fetch(chrome.runtime.getURL('bundled-apps.json')); if (!r.ok) return; list = await r.json(); } catch { return; }
@@ -1156,14 +1158,26 @@ async function installBundledApps() {
     if (!slug || slug === 'engine') continue;
     try {
       const run = async (type, payload) => { const r = await execWorker(type, payload); if (r?.error) throw new Error(r.error); return r; };
-      const have = await run('db:query', { sql: `SELECT installed_sha FROM scraper WHERE id = ?`, params: [slug] });
-      if (have.rows?.[0]?.installed_sha) continue;
-      await run('scraper:import-bundle', { bundle, peerId: null });
+      const mark = 'bundled_app:' + slug;
+      const done = (await run('db:query', { sql: `SELECT value FROM _meta WHERE key = ?`, params: [mark] })).rows?.[0]?.value;
+      if (done === bundle.head) continue;
+      const have = (await run('db:query', { sql: `SELECT scraper_id, installed_sha, enabled FROM scraper WHERE id = ?`, params: [slug] })).rows?.[0];
+      if (have?.enabled) continue;
+      if (have?.scraper_id && have.scraper_id !== bundle.scraperId) throw new Error(`another app is installed as '${slug}'`);
+      if (have?.installed_sha !== bundle.head) {
+        // Only the pointers of the old copy go; its objects stay in the store.
+        if (have?.installed_sha) {
+          await run('db:exec', { sql: `DELETE FROM scraper_git_ref WHERE scraper_id = ?`, params: [bundle.scraperId] });
+          await run('db:exec', { sql: `UPDATE scraper SET installed_sha = NULL WHERE id = ?`, params: [slug] });
+        }
+        await run('scraper:import-bundle', { bundle, peerId: null });
+      }
       for (const [k, v] of Object.entries(meta || {})) {
         if (!bundle.tablePrefix || !k.startsWith(bundle.tablePrefix)) continue;
         await run('db:exec', { sql: `INSERT INTO _meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING`, params: [k, String(v)] });
       }
       await run('scraper:enable', { slug });
+      await run('db:exec', { sql: `INSERT INTO _meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, params: [mark, bundle.head] });
       console.log(`[offscreen] app '${slug}' installed from the package`);
     } catch (e) { console.error(`[offscreen] app '${slug}' from the package failed:`, e.message); }
   }
