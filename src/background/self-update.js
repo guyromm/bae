@@ -82,8 +82,9 @@ export function createSelfUpdate({ call, reload, log }) {
     const r = await call({ type: 'db:query', sql: `SELECT value FROM _meta WHERE key = 'running_build_sha'`, params: [] }, 60000);
     if (r?.rows?.[0]?.value !== st.sha) return;   // still the old one: the next check writes it again (MAX_TRIES)
     const dir = await getDir();
-    if ((await perm(dir)) === 'granted') for (const p of st.stale || []) { try { const parts = p.split('/'), n = parts.pop(); let d = dir; for (const x of parts) d = await d.getDirectoryHandle(x); await d.removeEntry(n); } catch { /* gone */ } }
-    await save({ state: 'done', doneAt: Date.now(), tries: 0, stale: [], error: null });
+    const may = (await perm(dir)) === 'granted';   // before "Allow on every visit" the reload took it away: the next update removes them
+    if (may) for (const p of st.stale || []) { try { const parts = p.split('/'), n = parts.pop(); let d = dir; for (const x of parts) d = await d.getDirectoryHandle(x); await d.removeEntry(n); } catch { /* gone */ } }
+    await save({ state: 'done', doneAt: Date.now(), tries: 0, stale: may ? [] : st.stale || [], error: null });
     log('info', `self-update: running engine ${st.sha.slice(0, 8)}`);
   }
   const status = async () => { const st = await load(); return { permission: await perm(await getDir()), state: st.state || null, sha: st.sha || null, doneAt: st.doneAt || null, error: st.error || null, busy: !!running }; };

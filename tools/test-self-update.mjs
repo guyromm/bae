@@ -57,8 +57,8 @@ const { createSelfUpdate, safePath, writeOrder } = await import('../src/backgrou
 ok(!safePath('../x') && !safePath('a/../../x') && !safePath('/etc/x') && !safePath('a\\b') && !safePath('') && safePath('assets/a-B_1.wasm'), 'names that leave the folder are refused');
 ok(writeOrder(['manifest.json', 'build-stamp.txt', 'old.js', 'new.js'], new Set(['old.js'])).join() === 'new.js,old.js,manifest.json,build-stamp.txt', 'new names first, manifest and stamp last');
 const E = (o) => Object.entries(o).map(([path, t]) => ({ path, hex: Buffer.from(t).toString('hex') }));
-async function world({ permission = 'granted', tabs = [], focused = [], build: b, disk = {}, userRound = 0, failAt = null } = {}) {
-  const files = { 'files.json': JSON.stringify({ files: ['old.js', 'same.js'] }), 'old.js': 'o', 'same.js': 's', 'manifest.json': 'm1', 'bootstrap.json': 'MINE', 'build-stamp.txt': '100', ...disk }, order = [], st = {}, log = []; let reloads = 0, running = 'v1'; const opened = [];
+async function world({ permission: permission0 = 'granted', tabs = [], focused = [], build: b, disk = {}, userRound = 0, failAt = null } = {}) {
+  const files = { 'files.json': JSON.stringify({ files: ['old.js', 'same.js'] }), 'old.js': 'o', 'same.js': 's', 'manifest.json': 'm1', 'bootstrap.json': 'MINE', 'build-stamp.txt': '100', ...disk }, order = [], st = {}, log = []; let permission = permission0, reloads = 0, running = 'v1'; const opened = [];
   const dirAt = (pre) => ({ queryPermission: async () => permission, getDirectoryHandle: async (n) => dirAt(pre + n + '/'), removeEntry: async (n) => { delete files[pre + n]; },
     getFileHandle: async (n, o) => { const p = pre + n; if (!o?.create && !(p in files)) throw new Error('NotFound'); return { getFile: async () => ({ text: async () => files[p] }), createWritable: async () => { let v; return { write: async (x) => { if (failAt === p) throw new Error('disk full'); v = Buffer.from(x).toString(); }, close: async () => { files[p] = v; order.push(p); }, abort: async () => {} }; } }; } });
   const dir = dirAt('');
@@ -66,7 +66,7 @@ async function world({ permission = 'granted', tabs = [], focused = [], build: b
   globalThis.fetch = async () => ({ ok: true, text: async () => '100' });
   globalThis.chrome = { runtime: { getURL: (p) => 'x://' + p }, storage: { local: { get: async (k) => ({ [k]: st[k] }), set: async (o) => Object.assign(st, structuredClone(o)) } }, tabs: { query: async () => tabs, create: async (o) => { opened.push(o); } }, windows: { getAll: async () => [1, 2].map((id) => ({ id, focused: focused.includes(id) })) } };
   const su = createSelfUpdate({ log: (l, m) => log.push(m), reload: async () => { reloads++; }, call: async (m) => (m.type === 'scraper:engine-self-update' ? (b || { ready: false, why: 'current' }) : { rows: /user_round_ms/.test(m.sql) ? [{ t: userRound }] : [{ value: running }] }) });
-  return { su, files, order, st, log, get reloads() { return reloads; }, get opened() { return opened; }, now: (v) => { running = v; } };
+  return { su, files, order, st, log, get reloads() { return reloads; }, get opened() { return opened; }, now: (v, p) => { running = v; if (p) permission = p; } };
 }
 const nb = { ready: true, sha: 'v2', from: 'v1', files: E({ 'files.json': '{"files":["same.js","a/new.js"]}', 'same.js': 's2', 'a/new.js': 'n', 'manifest.json': 'm2', 'build-stamp.txt': '200', 'bootstrap.json': 'THEIRS' }) };
 let w = await world({ build: nb }); r = await w.su.check();
@@ -79,6 +79,7 @@ w = await world({ build: nb, tabs: [{ ...D, lastAccessed: Date.now() - 3 * HOUR 
 w.st.self_update.waitSince = Date.now() - 25 * HOUR; r = await w.su.check(); ok(r.state === 'written', '... but holds an update back for a day at most');
 w = await world({ build: nb, tabs: [{ ...D, lastAccessed: Date.now() - 3 * HOUR }, { ...D, active: false, lastAccessed: 1 }], focused: [2] }); r = await w.su.check(); w.now('v2'); await w.su.started(); ok(r.state === 'written' && w.opened.length === 2, 'dashboards left open in the background come back too');
 w = await world({ build: nb, userRound: Date.now() - 60000 }); await w.su.check(); w.st.self_update.waitSince = 1; r = await w.su.check(); ok(r.state === 'waiting', 'a round is never cut off, however long the wait');
+w = await world({ build: nb }); await w.su.check(); w.now('v2', 'prompt'); await w.su.started(); ok(w.st.self_update.state === 'done' && w.st.self_update.stale.includes('old.js') && 'old.js' in w.files, 'old files it may not remove yet are remembered');
 w = await world({ build: nb, permission: 'prompt' }); r = await w.su.check(); ok(r.state === 'prompt' && !w.order.length, 'nothing is written without the permission');
 w = await world({ build: nb, permission: 'none' }); r = await w.su.check(); ok(r.state === 'none' && !w.order.length && !w.reloads, 'an install without a picked folder does nothing');
 w = await world({ build: nb, tabs: [{ lastAccessed: Date.now() }] }); r = await w.su.check(); ok(r.state === 'waiting' && !w.order.length, 'it waits while the dashboard is in use'); r = await w.su.check(true); ok(r.state === 'written', '... unless the user presses the button');
