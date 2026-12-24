@@ -28,7 +28,7 @@ STALE_S="${STALE_S:-2400}"          # a heartbeat older than this = the monitor 
 # EVER INJECTS — collectors registered, 30KB of code, zero execution, zero capture. ext-health died
 # silently and nothing noticed for ~2 HOURS. Its heartbeat is the tmux pane check below (it does not
 # write a heartbeat file), which is exactly why the pane check exists.
-REQUIRED="${REQUIRED:-capture:collection-monitor revs:rev-watch backup-monitor:backup-monitor feed-yield-monitor:feed-yield-monitor app-sync-monitor:app-sync-monitor p2p-heal:p2p-heal ui-error-monitor:ui-error-monitor offsite-backup:offsite-backup}"
+REQUIRED="${REQUIRED:-capture:collection-monitor revs:rev-watch backup-monitor:backup-monitor feed-yield-monitor:feed-yield-monitor app-sync-monitor:app-sync-monitor p2p-heal:p2p-heal ui-error-monitor:ui-error-monitor offsite-backup:offsite-backup disk-speed-watch:disk-speed-watch}"
 # Panes that must exist even though they write no heartbeat file.
 # backup is watched by PANE too: backup-daemon.sh sleeps until its daily run hour and writes
 # .backups/STATUS, not a per-loop heartbeat file, so a heartbeat-age check would false-alarm all day.
@@ -39,7 +39,7 @@ REQUIRED="${REQUIRED:-capture:collection-monitor revs:rev-watch backup-monitor:b
 # title check forever. export-drain died at 19:16 with `Terminated` in its pane; the pane (and title)
 # survived, every check reported it "running", and the IG export sat 19 HOURS behind with 53,612 rows
 # unpushed. So panes are checked for LIVENESS (a child process under the pane's shell), not presence.
-REQUIRED_PANES="${REQUIRED_PANES:-ext-health chrome backup export-monitor collection-alarm reactions-monitor backup-monitor feed-yield-monitor app-sync-monitor p2p-heal ui-error-monitor offsite-backup}"
+REQUIRED_PANES="${REQUIRED_PANES:-ext-health chrome backup export-monitor collection-alarm reactions-monitor backup-monitor feed-yield-monitor app-sync-monitor p2p-heal ui-error-monitor offsite-backup disk-speed-watch}"
 # The TikTok-only instance (tmux.sh chrome-tiktok, .env TIKTOK_INSTANCE=1, #242/4) and its monitor, where enabled.
 if [ "${TIKTOK_INSTANCE:-0}" = 1 ]; then REQUIRED="$REQUIRED tiktok-monitor:tiktok-monitor"; REQUIRED_PANES="$REQUIRED_PANES chrome-tiktok tiktok-monitor"; fi
 

@@ -211,6 +211,8 @@ WORKERS[rbackup-offload]="bash -c 'bash \"$DIR/tools/rbackup-offload.sh\"'"
 WORKERS[offsite-backup]="bash -c 'bash \"$DIR/tools/offsite-backup.sh\"'"
 # Rolling retirement of LIVE r older than 14 days, only ids already in verified r backups (the maintainer, 2026-10-26). Backups untouched.
 WORKERS[r-retire]="bash -c 'bash \"$DIR/tools/r-retire.sh\"'"
+# Free space every 5 s: alarms when the disk would be full within 15 min at its current speed (#1367).
+WORKERS[disk-speed-watch]="bash -c 'bash \"$DIR/tools/disk-speed-watch.sh\"'"
 WORKERS[heap-watch]="bash -c 'CfT_PORT=$CfT_PORT INTERVAL=30 bash \"$DIR/tools/heap-watch.sh\"'"
 # Peer app heads not absorbed (divergence/conflict/auto-pull off) → agent merges (2026-10-08).
 # INSTANCE OVERLAY: workers that talk to this instance's own central systems are never in the public engine; they live in
