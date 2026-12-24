@@ -448,6 +448,7 @@
         if (next.map(a => a.slug).join(',') !== apps.map(a => a.slug).join(',')) {
           apps = next;
           rememberApps(next);
+          loadPrefixes();                                // an app installed while this page is open
           if (!active) {
             active = getHash() || defaultActive();
           }
@@ -513,7 +514,13 @@
     // Prefer the hash; else default to the first app once apps are known.
     active = getHash() || defaultActive();
     // Fallback re-sync: even with no broadcasts, pick up a later enable within ~5s.
-    const appPoll = setInterval(() => { if (!document.hidden) syncApps(); }, 15000);
+    const appPoll = setInterval(async () => {
+      if (document.hidden) return;
+      await syncApps();
+      // An app on screen without its table prefix (it was still installing when the list was read) would say
+      // "Loading its tables" until the page is reloaded: ask again.
+      if (active?.kind === 'tab' && active.scope !== 'engine' && prefixOf[active.scope] == null) loadPrefixes();
+    }, 15000);
     // Dev hot-reload: watch the active app's sha and remount the iframe when it changes (~1.5s).
     // 1.5s hot-reload polling ran scraper:list-summaries ~40x/min REGARDLESS of which view was open,
     // competing with capture on the single SQLite connection for a DEV convenience. 6s + hidden-tab
@@ -527,7 +534,8 @@
   function defaultActive() { return { kind: 'tab', scope: 'engine', tab: 'overview' }; }
 
   // App slug -> table prefix, for the app-scoped Data and P2P tabs (SnapshotsView filters by prefix). One snap:tables
-  // read (manifest-derived, no table scan); retried once later in case the worker wasn't ready.
+  // read (manifest-derived, no table scan); retried once later in case the worker wasn't ready, and read again when the
+  // app list changes or the app on screen is missing from it.
   async function loadPrefixes() {
     for (let i = 0; i < 2; i++) {
       try {
