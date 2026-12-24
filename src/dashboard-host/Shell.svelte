@@ -17,6 +17,7 @@
   import { readViewKey, writeViewKey } from './lib/view-state.js';
   import ConfigTab from './views/ConfigTab.svelte';
   import SetupPanel from './views/SetupPanel.svelte';
+  import SelfUpdateBar from './views/SelfUpdateBar.svelte';
   import HomeView from './views/HomeView.svelte';
   import EngineTargets from './views/EngineTargets.svelte';
   import EngineRecurring from './views/EngineRecurring.svelte';
@@ -706,6 +707,8 @@
       <button onclick={openScriptsSetting}>Open the setting</button>
     </div>
   {/if}
+
+  {#if !setupOn && !scriptsOff}<SelfUpdateBar newer={engineUpdate} />{/if}
 
   {#if setupOn}
     <div class="setup-wrap"><SetupPanel apps={pkg} ready={pkgReady} {scriptsOff} {scriptsKnown} late={setupLate} onOpenSetting={openScriptsSetting} onDone={() => { setupSkipped = true; }} /></div>

@@ -622,6 +622,31 @@ export async function exportBundlePlan(db, slug, have = [], { publicOnly = false
            refs: refs.map((x) => ({ ref: x.ref, sha: x.sha })), parts, missingBytes, totalObjects: all.rows.length };
 }
 
+/** THE BUILD THIS INSTALL MAY REPLACE ITSELF WITH (#37/18): the published build of the engine it holds, when that engine is
+ *  newer than the running one. Stricter than a zip the user installs by hand, because nobody looks: the engine commit and the
+ *  build commit must both be signed by a trusted developer, and every object is hashed again (an import checks the form of
+ *  what a peer sends, not that it matches its id). -> { ready: false, why } | { ready: true, sha, from, buildSha, files } */
+export async function engineSelfUpdate(db, runningStamp) {
+  const val = async (sql) => (await db.query(sql)).rows?.[0]?.v || null, no = (why) => ({ ready: false, why });
+  const sha = await val(`SELECT installed_sha AS v FROM scraper WHERE id = 'engine'`), from = await val(`SELECT value AS v FROM _meta WHERE key = 'running_build_sha'`);
+  if (!sha || !from || !(Number(runningStamp) > 0)) return no('unknown version');
+  if (sha === from) return no('current');
+  const br = await engineBuildRef(db, 'engine', sha);
+  if (br.builtFor !== sha) return no('the build has not arrived');
+  if (br.stamp && br.stamp === Number(runningStamp)) return no('current');
+  if (!((await commitTimeMs(db, 'engine', sha)) > Number(runningStamp))) return no('the engine here is older than the running one');
+  const t = await engineUpdateTrust(db, [sha, br.sha]);
+  if (!t.ok) return no('not signed by a trusted developer');
+  const objects = await loadVersion(db, 'engine', br.sha);
+  for (const [id, z] of objects) if (await sha1HexOf(await inflate(z)) !== id) throw new Error(`the build is damaged: object ${id.slice(0, 10)} does not match its id`);
+  const commit = await readObject(objects, br.sha), files = new Map();
+  await walkTree(objects, parseCommit(commit.payload).tree, '', files);
+  const out = [];
+  for (const [path, b] of files) if (path.startsWith('dist/')) out.push({ path: path.slice(5), hex: bytesToHex(b) });
+  return { ready: true, sha, from, buildSha: br.sha, files: out };
+}
+const sha1HexOf = async (b) => bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-1', b)));
+
 /** The objects of one planned part, in bundle form (hex loose bytes). */
 export async function exportObjects(db, scraperId, shas = []) {
   const want = (Array.isArray(shas) ? shas : []).filter((x) => typeof x === 'string' && OBJ_SHA.test(x));

@@ -20,6 +20,7 @@ import {
 // ensureHeavyHost() no-ops on Chromium, so importing it here is free there.
 import { ensureHeavyHost, sendToHeavyHost } from '../shared/heavy-host.js';
 import { isWorkersOwnTab } from './worker-tab-match.js';
+import { createSelfUpdate } from './self-update.js';
 
 // ---- OFFSCREEN PORT STATE — MUST BE DECLARED BEFORE ANY chrome.* LISTENER REGISTRATION ----
 // These four bindings back getOffscreenPort() / the offscreen relay. They are `let`/`const`, so they
@@ -2550,6 +2551,12 @@ function handleRuntimeMessage(msg, sender, sendResponse) {
     fn(sender?.tab?.id, msg).then(sendResponse, (e) => sendResponse({ error: String(e?.message || e) }));
     return true;
   }
+  // Bae's own update on an ordinary computer (#37/18): from the dashboard only, never from an app or a page.
+  if (msg.type === 'self-update:status' || msg.type === 'self-update:now') {
+    if (!String(sender?.url || '').startsWith(chrome.runtime.getURL('src/dashboard-host/'))) { sendResponse({ error: 'not allowed' }); return false; }
+    (msg.type === 'self-update:now' ? selfUpdate.check(true) : selfUpdate.status()).then(sendResponse, (e) => sendResponse({ error: String(e?.message || e) }));
+    return true;
+  }
   // Is "Allow User Scripts" on? (see userScriptsOn)
   if (msg.type === 'userscripts:state') {
     userScriptsOn().then((on) => sendResponse({ on }));
@@ -3644,6 +3651,18 @@ async function stampRunningBuild() {
   console.warn('[background] could not record sw_running_build');
 }
 stampRunningBuild();
+
+// ---- Self-update (#37/18) ---- An install whose user never picked the folder (every dev host too) stops at the first line of it.
+const selfUpdate = createSelfUpdate({
+  call: callWorker,
+  reload: async () => { await flushBeforeReload(); chrome.runtime.reload(); },
+  log: (level, msg) => { console.log('[background]', msg); callWorker({ type: 'db:query', sql: `INSERT INTO log (source, level, msg) VALUES ('self-update', ?, ?)`, params: [level, msg] }).catch(() => {}); },
+});
+if (!isFirefox) {
+  chrome.alarms.create('self-update', { periodInMinutes: 60, delayInMinutes: 5 });
+  chrome.alarms.onAlarm.addListener((a) => { if (a.name === 'self-update') selfUpdate.check().catch(() => {}); });
+  setTimeout(() => { selfUpdate.started().catch((e) => console.warn('[background] self-update:', e?.message)); }, 20_000);
+}
 
 // ---- Dev auto-reload ----
 // Polls build-stamp.txt (written by Vite's buildStampPlugin on every build).
