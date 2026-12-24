@@ -141,7 +141,11 @@
       showUpdateHelp = true;
       zipping = `Saved ${r.name} (${(r.bytes / 1e6).toFixed(1)} MB) to your Downloads. Now follow the steps below; your data stays.`
         + (r.exact ? '' : ` (An even newer version, ${String(r.wanted).slice(0, 7)}, is still on its way.)`);
-    } catch (e) { error = e.message; zipping = ''; }
+    } catch (e) {
+      zipping = '';
+      if (/no published build/.test(e.message)) zipping = 'No newer version has reached this computer yet. Keep Chrome open and online, and try again in a few minutes.';
+      else error = e.message;
+    }
   }
   async function doDownloadSelf() {
     zipping = 'packaging…'; error = '';
@@ -633,7 +637,7 @@
       <button onclick={doDownloadUpdate} disabled={!!zipping && zipping.startsWith('packaging')} title="The newest version of Bae that has reached this computer, with this install's own settings. Made here; nothing is sent.">⬇ Get the update zip</button>
       <label class="ai"><input type="checkbox" checked={autoInstall} onchange={toggleAutoInstall} /> auto-install peer apps (disabled)</label>
       <label class="ai" title="Advertise app CODE to peers even for apps you have not enabled, so they can be seeded onward. Never shares collected data — that rides on the per-app data rooms, which this does not affect. Apps always arrive disabled at the other end."><input type="checkbox" checked={shareDisabled} onchange={toggleShareDisabled} /> seed disabled apps to peers</label>
-      <button onclick={doDownloadSelf} disabled={!!zipping && zipping.startsWith('packaging')} title="Built, runnable extension (.zip) — unzip + Load unpacked. The consumer install. Carries no trust-group secrets.">⬇ Extension (.zip)</button>
+      <button onclick={doDownloadSelf} disabled={!!zipping && zipping.startsWith('packaging')} title="The version running here, for another person — not an update for this computer. Unzip + Load unpacked. The consumer install. Carries no trust-group secrets.">⬇ Zip for someone else</button>
       <button onclick={zbToggle} class:on={zbOpen} title="Choose the apps, tables and secrets a consumer zip hands its recipient">⚙ Build a consumer zip…</button>
       <button onclick={doDownloadDevEnv} disabled={!!zipping && zipping.startsWith('dev env')} title="Full engine dev env: a git repo with history + tools + tmux.sh. unzip → git checkout -f HEAD → npm install → ./build.sh">⬇ Dev env (.zip)</button>
       {#if zipping}<span class="zipmsg">{zipping}</span>{/if}
