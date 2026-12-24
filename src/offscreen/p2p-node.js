@@ -5655,7 +5655,10 @@ async function clearBootstrapPending() {
 async function maybeAutoPullMerge(peerId, catalog) {
   const scrapers = catalog?.scrapers || [];
   if (scrapers.length && await codeDistrustOf(peerId)) return;   // no code from a peer that lost code trust (#1220)
-  for (const s of scrapers) {
+  // THE ENGINE LAST (#37/16/1): its 31 MB shared the line while a laptop was online for half a minute, and three app updates of
+  // 0.1 MB were never asked for.
+  const isEng = (s) => (s?.isEngine || s?.slug === 'engine' ? 1 : 0);
+  for (const s of [...scrapers].sort((a, b) => isEng(a) - isEng(b))) {
     if (!s?.slug || !s.head) continue;
     // The ENGINE repo is NEVER installed/enabled/merged as an APP (no app schema/prefix; MV3 can't
     // hot-run it). BUT a peer-wide-trusted peer's engine SHOULD be PULLED into our DB store so we
