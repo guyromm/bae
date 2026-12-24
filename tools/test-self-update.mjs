@@ -27,7 +27,7 @@ const V1 = commit('alice', true), V2 = commit('alice', true), VB = commit('bob',
 const build = (who, sign, eng, text) => { const blob = g(who, false, ['hash-object', '-w', '--stdin'], text), man = g(who, false, ['hash-object', '-w', '--stdin'], '{"v":2}');
   const dist = g(who, false, ['mktree'], `100644 blob ${blob}\tapp.js\n100644 blob ${man}\tmanifest.json\n`), tree = g(who, false, ['mktree'], `040000 tree ${dist}\tdist\n`);
   return { sha: g(who, sign, ['commit-tree', ...(sign ? ['-S'] : []), tree], `b\n\nEngine-Sha: ${eng}\nBuild-Stamp: ${clock}999\n`), blob }; };
-const B2 = build('alice', true, V2, 'new code'), B2u = build('alice', false, V2, 'unsigned'), B2b = build('bob', true, V2, 'by bob'), BB = build('bob', true, VB, 'all bob');
+const B1 = build('alice', true, V1, 'old code'), B2 = build('alice', true, V2, 'new code'), B2u = build('alice', false, V2, 'unsigned'), B2b = build('bob', true, V2, 'by bob'), BB = build('bob', true, VB, 'all bob');
 const objs = []; for (const a of readdirSync(join(dir, '.git/objects')).filter((x) => x.length === 2)) for (const b of readdirSync(join(dir, '.git/objects', a))) objs.push([a + b, readFileSync(join(dir, '.git/objects', a, b))]);
 rmSync(dir, { recursive: true, force: true });
 const store = async ({ engine = V2, bref = B2.sha, running = V1, change = {} } = {}) => {
@@ -44,7 +44,8 @@ const STAMP = 1700000150 * 1000;   // the running build was made between V1 and 
 const ask = async (o, stamp = STAMP) => engineSelfUpdate(await store(o), stamp).catch((e) => ({ ready: false, why: 'ERR ' + e.message }));
 let r = await ask(); ok(r.ready && r.sha === V2 && r.files.map((f) => f.path).join() === 'app.js,manifest.json' && Buffer.from(r.files[0].hex, 'hex').toString() === 'new code', `a newer signed build is taken (${r.why || 'ready'})`);
 r = await ask({ running: V2 }); ok(!r.ready && r.why === 'current', 'the running version is not installed again');
-r = await ask({}, 1900000000000); ok(!r.ready && /older/.test(r.why), 'an engine older than the running build is never installed');
+r = await ask({ engine: V1, bref: B1.sha, running: V2 }, 1900000000000); ok(!r.ready && /older/.test(r.why), 'an engine older than the running one is never installed');
+r = await ask({}, 1900000000000); ok(r.ready, 'one merged while the running one was still building is newer all the same');
 r = await ask({ bref: B2u.sha }); ok(!r.ready && /signed/.test(r.why), 'an unsigned build is refused');
 r = await ask({ bref: B2b.sha }); ok(!r.ready && /signed/.test(r.why), "a stranger's build of our engine is refused");
 r = await ask({ engine: VB, bref: BB.sha }); ok(!r.ready && /signed/.test(r.why), "a stranger's engine is refused");
