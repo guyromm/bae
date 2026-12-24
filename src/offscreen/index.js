@@ -1144,6 +1144,31 @@ async function initP2P() {
 const STORE_LIMIT_NEW_INSTALL = 20e9;
 function ap0Label(cfg) { return cfg?.autoPullPeer?.peer_label || null; }
 
+// APPS INSIDE THE ZIP (#37/16): an app that no public room serves can come with the package itself. bundled-apps.json =
+// [{ bundle, meta }]: bundle is the app's git store (scraper:export-bundle; signatures are checked on import as for any
+// other), meta its first settings (only the app's own keys, only where unset). An app that is already here is left alone, so
+// this never overwrites a newer version or switches on what the user switched off. Loading the zip is the consent.
+async function installBundledApps() {
+  let list;
+  try { const r = await fetch(chrome.runtime.getURL('bundled-apps.json')); if (!r.ok) return; list = await r.json(); } catch { return; }
+  for (const { bundle, meta } of Array.isArray(list) ? list : []) {
+    const slug = bundle?.slug;
+    if (!slug || slug === 'engine') continue;
+    try {
+      const run = async (type, payload) => { const r = await execWorker(type, payload); if (r?.error) throw new Error(r.error); return r; };
+      const have = await run('db:query', { sql: `SELECT installed_sha FROM scraper WHERE id = ?`, params: [slug] });
+      if (have.rows?.[0]?.installed_sha) continue;
+      await run('scraper:import-bundle', { bundle, peerId: null });
+      for (const [k, v] of Object.entries(meta || {})) {
+        if (!bundle.tablePrefix || !k.startsWith(bundle.tablePrefix)) continue;
+        await run('db:exec', { sql: `INSERT INTO _meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING`, params: [k, String(v)] });
+      }
+      await run('scraper:enable', { slug });
+      console.log(`[offscreen] app '${slug}' installed from the package`);
+    } catch (e) { console.error(`[offscreen] app '${slug}' from the package failed:`, e.message); }
+  }
+}
+
 async function applyBootstrapConfig() {
   let cfg;
   try {
@@ -1151,6 +1176,14 @@ async function applyBootstrapConfig() {
     if (!resp.ok) return;                         // no bootstrap file in this package — normal
     cfg = await resp.json();
   } catch { return; }                             // absent/unreadable — nothing to do
+  // STORE LIMIT, on every start (#37/16): an install from before #1284 has no limit, and its update must bring one without
+  // the user doing anything. Only when nothing is set: a limit the user chose or removed (0) stays.
+  try {
+    await execWorker('db:exec', {
+      sql: `INSERT INTO _meta (key, value) VALUES ('p2p_store_limit_bytes', ?) ON CONFLICT (key) DO NOTHING`,
+      params: [String(Number.isFinite(cfg?.storeLimitBytes) ? cfg.storeLimitBytes : STORE_LIMIT_NEW_INSTALL)],
+    });
+  } catch (e) { console.warn('[offscreen] store limit default failed:', e.message); }
   // LOG MASTER SECRET first — BEFORE the autoPullPeer guard below returns.
   // A zip may legitimately carry a log secret without an auto-pull peer, and the early return would
   // otherwise silently discard it, leaving the install unable to decrypt any shared logs.
@@ -1424,6 +1457,7 @@ async function boot() {
     await queryWorker(`INSERT INTO _meta (key, value) VALUES ('storage_persisted', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, [ok ? '1' : '0']);
   } catch {}
   try { await applyBootstrapConfig(); } catch {}   // seed auto-pull whitelist before P2P connects
+  try { await installBundledApps(); } catch (e) { console.warn('[offscreen] bundled apps failed:', e.message); }
   try { await deriveLegacyConsumerScope(); } catch {}
   try {
     await Promise.race([

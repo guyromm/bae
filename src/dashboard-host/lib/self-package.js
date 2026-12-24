@@ -250,8 +250,14 @@ export async function buildConsumerZipFromStore({ trigger = true, scope = null }
  * result says so (exact false, wanted = the engine whose build is missing, sameAsRunning when it is the running build).
  */
 export async function buildSelfUpdateZip({ trigger = true } = {}) {
-  const res = await chrome.runtime.sendMessage({ type: 'scraper:package-consumer-zip', slug: 'engine' });
-  if (res?.error) throw new Error(res.error);
+  // A busy database (a big download being stored) can miss this request's time limit: ask again before giving up.
+  let res = null;
+  for (let i = 0; i < 4; i++) {
+    res = await chrome.runtime.sendMessage({ type: 'scraper:package-consumer-zip', slug: 'engine' });
+    if (!/worker response lost/.test(res?.error || '')) break;
+    await new Promise((r) => setTimeout(r, 5000));
+  }
+  if (res?.error) throw new Error(/worker response lost/.test(res.error) ? 'the database is busy right now; try again in a few minutes' : res.error);
   if (!res?.files?.length) throw new Error('the new build has no files');
   const zip = new JSZip();
   for (const f of res.files) if (f.path !== 'bootstrap.json') zip.file(f.path, hexToBytes(f.hex));
