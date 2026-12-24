@@ -16,6 +16,7 @@ import { fingerprint as ikFingerprint, verifyObject as ikVerify } from '../share
 
 import { joinRoom as joinRoomRaw, selfId, getRelaySockets } from 'trystero/nostr';
 import { createBudget } from '../shared/p2p-budget.js';
+import { coalesce } from '../shared/coalesce.js';
 import { installSigner } from './nostr-sign.js';
 import { validateInbound } from '../shared/p2p-validate.js';
 import { createDedupe, textOf } from '../shared/p2p-dedupe.js';
@@ -1122,6 +1123,10 @@ installSigner((n) => {
   if (Date.now() - _signDropNoted < 60_000) return; _signDropNoted = Date.now();
   persistP2p('warn', `signing backlog full: ${n} connection messages dropped so far; peers are reconnecting faster than they can be answered`);
 });
+// peerId -> when a message of its was last refused. Such a peer IS here: the room watchdog must not take it for a lost one.
+const _refusedAt = new Map();
+const _refusedLately = (pid) => Date.now() - (_refusedAt.get(pid) || 0) < 120_000;
+setInterval(() => { for (const [k, t] of _refusedAt) if (Date.now() - t > 600_000) _refusedAt.delete(k); }, 10 * 60_000);
 const _budgetNoted = new Map();      // identity -> last refusal log time (one line a minute per identity)
 // #1102 item 5: an identical message from the same connection inside 15 s is dropped after one hash (src/shared/p2p-dedupe.js).
 const _dedupe = createDedupe();
@@ -1171,6 +1176,7 @@ function budgetedAction(action, room, type, gated) {
         const text = r.ok ? textOf(data, Infinity) : null;
         if (r.ok && _dedupe.check(key, context?.peerId || '', room, type, data, text).dup) return;
         if (!r.ok) {
+          if (context?.peerId) _refusedAt.set(String(context.peerId), Date.now());
           const last = _budgetNoted.get(key) || 0;
           if (r.newlyPenalised || Date.now() - last > 60_000) {
             _budgetNoted.set(key, Date.now());
@@ -1587,7 +1593,8 @@ function roomWatchdogTick() {
   const fresh = (iso) => !!iso && now - Date.parse(iso) < 120_000;
   const inData = new Map();   // peerId -> displayName, seen in any data room in the last 2 min
   for (const [, m] of dataPeers) for (const [pid, e] of m) if (fresh(e?.lastSeenAt)) inData.set(pid, e?.displayName || null);
-  const discFresh = (pid) => fresh(discPeers.get(pid)?.lastSeenAt);
+  for (const pid of _refusedAt.keys()) if (_refusedLately(pid) && isTrustGroupPeer(pid) && !inData.has(pid)) inData.set(pid, peerDisplayName(pid) || null);
+  const discFresh = (pid) => fresh(discPeers.get(pid)?.lastSeenAt) || _refusedLately(pid);
   // (b) discovery dead while data rooms work
   const noDisc = [...inData.keys()].filter((pid) => !discFresh(pid));
   _rw.disc = noDisc.length ? _rw.disc + 1 : 0;
@@ -1656,7 +1663,7 @@ function roomWatchdogTick() {
   };
   for (const slug of dataRooms.keys()) {
     const here = dataPeers.get(slug) || new Map();
-    const missing = [...inData.keys()].filter((pid) => isTrustGroupPeer(pid) && runsApp(pid, slug) && !fresh(here.get(pid)?.lastSeenAt));
+    const missing = [...inData.keys()].filter((pid) => isTrustGroupPeer(pid) && runsApp(pid, slug) && !_refusedLately(pid) && !fresh(here.get(pid)?.lastSeenAt));
     const st = _rwApp.get(slug) || { n: 0, next: 0 };
     st.n = missing.length ? st.n + 1 : 0;
     const iFirst = missing.some((pid) => selfId < pid);
@@ -2461,6 +2468,10 @@ async function refreshAndBroadcast() {
   await refreshAllCatalogs();
   broadcastAllCatalogs();
 }
+// ONE SEED SWITCHED ON OR OFF (#393/9, 12-24). Each one used to rebuild and resend EVERY app's catalog to EVERY room: a restart
+// with 435 seeds and ~49 rooms sent ~21,000 messages. The other side's budget (2400 a minute) then ignored this install,
+// its watchdog took that for a lost peer and rejoined every room, and the resends began again. Now at most one per 10 s.
+const readvertiseSoon = coalesce(async () => { await refreshAndBroadcast(); broadcastState(); }, 10_000);
 
 function stopP2P() {
   stopRoomWatchdog();
@@ -3194,7 +3205,7 @@ async function activateSeedInner(seedId, prefetchedMeta, opts = {}) {
 
   // Refresh catalogs with new magnet and broadcast (non-blocking —
   // don't let slow catalog queries delay the next seed activation)
-  refreshAndBroadcast().then(() => broadcastState()).catch(() => {});
+  readvertiseSoon();
 
   broadcastState();
   logMsg(`seeding #${seedId} — magnet: ${(torrent.magnetURI || '(pending)').slice(0, 40)}...`);
@@ -3216,7 +3227,7 @@ function deactivateSeed(seedId) {
   saveActiveSeeds().catch(() => {});
 
   // Refresh catalogs to remove magnet
-  refreshAndBroadcast().then(() => broadcastState()).catch(() => {});
+  readvertiseSoon();
 
   logMsg(`stopped seeding #${seedId}`);
 }
