@@ -121,6 +121,14 @@
   let zipping = $state('');            // self-download progress label
 
   // The banner's button: the NEWER build (received with the engine over P2P), never the running one (#37/11).
+  // Chrome blocks links to its own pages, so these are buttons. The list page takes the dropped .zip; ?id= is this
+  // extension's own page, with its "Allow User Scripts" switch.
+  const openExtensions = (own = false) => chrome.tabs.create({ url: own ? 'chrome://extensions/?id=' + chrome.runtime.id : 'chrome://extensions/' });
+  let extCopied = $state(false);
+  async function copyExtensionsUrl() {
+    try { await navigator.clipboard.writeText('chrome://extensions'); extCopied = true; setTimeout(() => (extCopied = false), 1500); }
+    catch (e) { error = `could not copy: ${e.message}`; }
+  }
   async function doDownloadUpdate() {
     zipping = 'packaging the new version…'; error = '';
     try {
@@ -692,16 +700,19 @@
           {showUpdateHelp ? 'Hide' : 'How do I install it?'}
         </button>
         {#if zipping}<span class="zipmsg">{zipping}</span>{/if}
+        {#if zipping.includes('chrome://extensions')}<button class="ub-link" onclick={() => openExtensions()}>Open chrome://extensions</button>{/if}
       </div>
       {#if showUpdateHelp}
         <ol class="ub-steps">
-          <li><strong>Download</strong> the .zip above, then <strong>unzip</strong> it.</li>
-          <li>Open <code>chrome://extensions</code> in a new tab.</li>
-          <li>Turn on <strong>Developer mode</strong> (toggle, top-right).</li>
-          <li><strong>Drag the unzipped folder</strong> onto that page — or use “Load unpacked” and pick it.</li>
-          <li>Open the extension’s <strong>Details</strong> and enable <strong>Allow User Scripts</strong>.
-              Collection cannot run without it.</li>
-          <li>Reload this dashboard. This banner disappears once the new version is running.</li>
+          <li>Press <strong>Download the new version</strong> above. The .zip lands in your Downloads; don't unzip it.</li>
+          <li>Open <button class="ub-link" onclick={() => openExtensions()}>chrome://extensions</button>
+              <button class="ub-copy" onclick={copyExtensionsUrl} title="Copy the address" aria-label="Copy the address">{extCopied ? '✓ copied' : '⧉'}</button>
+              (a new tab). <strong>Developer mode</strong>, top right, has to be on.</li>
+          <li><strong>Drag the .zip</strong> from Downloads onto that page. It replaces this version and keeps your data.
+              Never press <strong>Remove</strong> there: that deletes the data.</li>
+          <li>This dashboard closes. Open it again from the extension's icon; this banner is gone.</li>
+          <li>If nothing is collected afterwards, open <button class="ub-link" onclick={() => openExtensions(true)}>this extension’s Details</button>
+              and check that <strong>Allow User Scripts</strong> is on.</li>
         </ol>
         <p class="ub-note">
           Your collected data lives in the browser’s storage for this extension, not in the .zip —
@@ -1163,6 +1174,7 @@
   .ub-cta:disabled { opacity: .55; cursor: default; }
   .ub-link { background: none; border: none; color: #8a5a22; text-decoration: underline; cursor: pointer;
              font-size: 12px; padding: 0; }
+  .ub-copy { background: none; border: none; color: #8a5a22; cursor: pointer; font-size: 12px; padding: 0 2px; }
   .ub-steps { margin: 12px 0 6px; padding-left: 22px; font-size: 12.5px; line-height: 1.75; color: #4a3a2a; }
   .ub-note { margin: 4px 0 0; font-size: 11.5px; color: #6b5a48; font-style: italic; }
 
