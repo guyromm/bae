@@ -644,12 +644,14 @@ async function _registerCollectorsImpl(force = false, reloadSlug = null) {
     // respawns; getScripts() can read back empty). Their open tabs are reloaded below.
     const fpById = (s) => new Map(String(s || '').split('|').filter(Boolean).map((p) => { const i = p.lastIndexOf(':'); return [p.slice(0, i), p.slice(i + 1)]; }));
     const prevFp = fpById(stored), nextFp = fpById(fingerprint);
-    const changedSlugs = stored ? _scraperRuntimes.map((rt) => rt.slug)
+    // The FIRST registration ever (nothing stored) counts every app: on a new install with "Allow User Scripts" already on, the
+    // worker tabs opened a moment before it, and nothing loaded the collector into them (up to a day without one, #37/16/1).
+    const changedSlugs = _scraperRuntimes.map((rt) => rt.slug)
       .filter((slug) => {
         const rt = _scraperRuntimes.find((r) => r.slug === slug);
         const own = new Set([rt?.manifest?.collector?.id || `${slug}-collector`, `${slug}-dbbridge`]);   // exact ids: yad2 vs yad2-june
         return [...nextFp].some(([id, fp]) => own.has(id) && prevFp.get(id) !== fp);
-      }) : [];
+      });
     console.warn(`[background] re-registering collectors (ids ${have || '∅'} -> ${want}, codeChanged=${codeChanged}) — open worker tabs will restart`);
     try {
       const present = live.map(s => s.id);
@@ -2512,6 +2514,14 @@ function handleRuntimeMessage(msg, sender, sendResponse) {
       console.log(`[background] ${slug}: worker tab moved to its own window (visibleTab; the front tab is in use)`);
       return { ok: true, activated: true, ownWindow: true };
     })().then(sendResponse, (e) => sendResponse({ error: String(e?.message || e) }));
+    return true;
+  }
+  // { on } -> { ok, on } | { error }: a worker tab asks to be drawn while it is behind another tab. See renderTab().
+  if (msg.type === 'worker:render') {
+    const tabId = sender?.tab?.id;
+    if (tabId == null || ![...workerTabIds.values()].includes(tabId)) { sendResponse({ error: 'worker:render: not a worker tab' }); return false; }
+    if (!globalThis.renderTab) { sendResponse({ error: 'worker:render: no CDP capture backend in this browser' }); return false; }
+    globalThis.renderTab(tabId, msg.on === true).then(sendResponse, (e) => sendResponse({ error: String(e?.message || e) }));
     return true;
   }
   if (msg.type === 'img:cached') {

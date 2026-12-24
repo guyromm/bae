@@ -245,6 +245,23 @@ async function cachedMedia(tabId, opts = {}) {
   return { results };
 }
 globalThis.cachedMedia = cachedMedia;
+
+// DRAW A BACKGROUND WORKER TAB ({type:'worker:render'}, #37/13). A tab behind another one is not drawn: no animation frames, no
+// IntersectionObserver, so a feed that loads on scroll never loads there. A user always has another tab in front. Focus
+// emulation makes Chrome draw the tab where it is; nothing comes to the front. On only while the collector asks for it: it
+// ends on request, when the tab leaves the page, or after RENDER_MAX_MS.
+const RENDER_MAX_MS = 10 * 60000;
+const renderedTabs = new Map();   // tabId -> timer
+async function renderTab(tabId, on) {
+  if (!tabId || !attachedTabs.has(tabId)) return { error: 'worker:render: this tab has no capture debugger' };
+  clearTimeout(renderedTabs.get(tabId)); renderedTabs.delete(tabId);
+  await chrome.debugger.sendCommand({ tabId }, 'Emulation.setFocusEmulationEnabled', { enabled: !!on });
+  if (on) renderedTabs.set(tabId, setTimeout(() => { renderTab(tabId, false).catch(() => {}); }, RENDER_MAX_MS));
+  return { ok: true, on: !!on };
+}
+globalThis.renderTab = renderTab;
+chrome.webNavigation.onBeforeNavigate.addListener((d) => { if (d.frameId === 0 && renderedTabs.has(d.tabId)) renderTab(d.tabId, false).catch(() => {}); });
+
 globalThis.captureMapSizes = () => ({ pendingRequests: pendingRequests.size, pendingResponses: pendingResponses.size, finishedRequests: finishedRequests.size, attachedTabs: attachedTabs.size, imageTabs: imageResponses.size, mediaTabs: mediaResponses.size });
 
 // Clean up on tab close
