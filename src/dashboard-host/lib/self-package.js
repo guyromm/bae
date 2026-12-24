@@ -7,6 +7,7 @@
 // its own package), and JSZip them. No `downloads` permission needed — an <a download>
 // blob URL triggers the save from the dashboard page.
 import JSZip from 'jszip';
+import { zipFileName, cleanDevelopers } from '../../shared/person-zip.js';
 
 // Fetch the packaged file manifest produced at build time.
 async function fetchFileList() {
@@ -65,6 +66,7 @@ export async function downloadExtensionZip(onProgress = null, { scope = null, tr
   // bootstrap at all.)
   const { bootstrap, warning: bootstrapWarning } = await synthBootstrap(scope);
   if (bootstrap) zip.file('bootstrap.json', JSON.stringify(bootstrap, null, 2));
+  await addBundledApps(zip, scope, bootstrap);
 
   // STORE-level (no recompress) — the JS/WASM payload is already minified; DEFLATE
   // would burn CPU for little gain on a 6-7MB bundle.
@@ -73,10 +75,29 @@ export async function downloadExtensionZip(onProgress = null, { scope = null, tr
   // Version-stamped filename from the extension manifest.
   let version = '0';
   try { version = (chrome.runtime.getManifest?.().version) || '0'; } catch {}
-  const name = `bae-v${version}.zip`;
+  const name = zipFileName(scope?.person, `v${version}`);
 
   if (trigger) triggerDownload(blob, name);
   return { blob, fileCount: done, bytes: blob.size, name, skipped, bootstrapWarning };
+}
+
+/**
+ * APPS INSIDE THE ZIP (#37/17). With scope.bundleApps the chosen apps' code travels in bundled-apps.json, so they come on by
+ * themselves at the first start without waiting for this install to be online (installBundledApps in offscreen/index.js).
+ * Only the line of code this install serves to the zip's own members goes in (export set: the current head and its history),
+ * and NONE of this install's settings (meta stays empty). An app that cannot be packed stops the zip: a person must never
+ * get a package that silently lacks an app. Without a bootstrap the apps would never get an update, so that stops it too.
+ */
+async function addBundledApps(zip, scope, bootstrap) {
+  if (scope?.bundleApps !== true) return;
+  if (!bootstrap) throw new Error('this zip would get no updates (no P2P name here yet: connect P2P once, then try again)');
+  const list = [];
+  for (const slug of scope.apps || []) {
+    const bundle = await chrome.runtime.sendMessage({ type: 'scraper:export-bundle', slug, publicOnly: true, zipNamed: true });
+    if (bundle?.error || !bundle?.head || !bundle.objects?.length) throw new Error(`${slug} could not be put in the zip: ${bundle?.error || 'no code here'}`);
+    list.push({ bundle, meta: {} });
+  }
+  zip.file('bundled-apps.json', JSON.stringify(list), { compression: 'DEFLATE' });   // hex text: half the size
 }
 
 function triggerDownload(blob, name) {
@@ -133,7 +154,8 @@ async function synthBootstrap(scope = null) {
     } catch { /* no seeded tables / older worker — apps still auto-pull, data uses defaults */ }
     let autoPullDeny = [];
     if (scope?.apps) {
-      const r = await chrome.runtime.sendMessage({ type: 'db:query', sql: `SELECT id FROM scraper WHERE id <> 'engine'`, params: [] });
+      // A private app is never offered to others, so it needs no deny row, and its name must not travel in someone's zip.
+      const r = await chrome.runtime.sendMessage({ type: 'db:query', sql: `SELECT id FROM scraper WHERE id <> 'engine' AND id NOT IN (SELECT app FROM app_private)`, params: [] });
       if (r?.error) throw new Error(`app list: ${r.error}`);
       autoPullDeny = (r?.rows || []).map(x => x.id).filter(slug => !scope.apps.includes(slug));
     }
@@ -170,7 +192,7 @@ async function synthBootstrap(scope = null) {
     // p2p:zip-create; the zip carries the child side. The secret is a credential of this one zip: the zip itself is.
     let zipGroup = null;
     if (scope?.pyramid !== false) {
-      const z = await chrome.runtime.sendMessage({ type: 'p2p:zip-create', apps: scope?.apps || [], tables: scope?.tables || null, note: scope?.zipNote || null });
+      const z = await chrome.runtime.sendMessage({ type: 'p2p:zip-create', apps: scope?.apps || [], tables: scope?.tables || null, note: scope?.zipNote || scope?.person || null });
       if (z?.error || !z?.secret) throw new Error(`zip group: ${z?.error || 'no secret returned'}`);
       zipGroup = { zipId: z.zipId, secret: z.secret, apps: z.apps, tables: z.tables, parentName: z.parentName };
     }
@@ -186,7 +208,9 @@ async function synthBootstrap(scope = null) {
       // scope.storeLimitGB: the size at which the new install stops downloading data (0 = no limit; default in applyBootstrapConfig)
       ...(scope?.storeLimitGB != null ? { storeLimitBytes: Number(scope.storeLimitGB) * 1e9 } : {}),
       ...(autoPullDeny.length ? { autoPullDeny } : {}),
-      ...(scope ? { scope: { ...scope, collectSetup: undefined } } : {}),
+      // scope.trustedDevelopers ['gh:<account>']: whose signed updates (engine and apps) install by themselves there.
+      ...(cleanDevelopers(scope?.trustedDevelopers).length ? { trustedDevelopers: cleanDevelopers(scope.trustedDevelopers) } : {}),
+      ...(scope ? { scope: { ...scope, collectSetup: undefined, trustedDevelopers: undefined, bundleApps: undefined, person: undefined } } : {}),
       // scope.collectSetup (with collect: true): what this install collects, instead of the apps' defaults (shared/collect-setup.js).
       ...(scope?.collect === true && scope.collectSetup ? { collectSetup: scope.collectSetup } : {}),
       // scope.view (board #44): per-app DEFAULT VIEW, e.g. {facebook: {label: '7 targets', pages: [urls]}}. Data from the zip
@@ -234,9 +258,10 @@ export async function buildConsumerZipFromStore({ trigger = true, scope = null }
   }
   const { bootstrap, warning } = await synthBootstrap(scope);
   if (bootstrap) zip.file('bootstrap.json', JSON.stringify(bootstrap, null, 2));
+  await addBundledApps(zip, scope, bootstrap);
 
   const blob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
-  const name = `bae-${String(res.sha).slice(0, 8)}.zip`;
+  const name = zipFileName(scope?.person, String(res.sha).slice(0, 8));
   if (trigger) triggerDownload(blob, name);
   return { blob, sha: res.sha, fileCount: res.files.length, name, bootstrapWarning: warning };
 }

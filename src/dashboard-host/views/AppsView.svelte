@@ -17,6 +17,7 @@
     setAutoPull, getAutoPull,
     getTrustGroups, setTrustSecret, removeTrustSecret,
   } from '../lib/p2p.js';
+  import { installSteps } from '../../shared/person-zip.js';
   import { downloadExtensionZip, downloadDevEnv, downloadAppRepo, buildSelfUpdateZip } from '../lib/self-package.js';
   import { getHashParam, setHashParam } from '../lib/hashstate.js';
 
@@ -212,6 +213,11 @@
   let zbTables = $state({});      // table -> chosen
   let zbTrust = $state(false);    // include trust-group secrets (credential)
   let zbLogs = $state(true);      // log readers' PUBLIC keys only; no secret
+  let zbPerson = $state('');      // who the zip is for: file name + the name of its share on this page
+  let zbInside = $state(true);    // the apps' code goes into the zip, so they come on without a download
+  let zbDevs = $state([]);        // [{ id, label, on }]: developers trusted here for every app
+  let zbPrivate = $state([]);     // private apps: their data never travels over P2P
+  let zbMade = $state(null);      // { name, person, steps } of the last zip
   let zbCollect = $state(false);  // scope.collect: a scoped consumer browses only unless this is set
   async function zbLoad() {
     try {
@@ -222,6 +228,12 @@
     for (const x of apps) a[x.id] = !!x.enabled;            // default: the apps enabled here
     for (const g of zbByApp) for (const tb of g.tables) t[tb] = true;
     zbApps = a; zbTables = t;
+    try { zbPrivate = ((await chrome.runtime.sendMessage({ type: 'db:query', sql: `SELECT app FROM app_private`, params: [] }))?.rows || []).map((x) => x.app); } catch { zbPrivate = []; }
+    try {   // the trust list itself: an install that never received the engine's code has no commit history to read names from
+      const r = await chrome.runtime.sendMessage({ type: 'db:query', sql: `SELECT dev FROM dev_trust WHERE app = '*' AND dev LIKE 'gh:%' ORDER BY dev`, params: [] });
+      if (r?.error) throw new Error(r.error);
+      zbDevs = (r?.rows || []).map((x) => ({ id: x.dev, label: x.dev.slice(3), on: true }));
+    } catch (e) { zbDevs = []; error = `trusted developers could not be read: ${e.message}`; }
   }
   async function zbToggle() {
     zbOpen = !zbOpen;
@@ -237,16 +249,25 @@
   // Only tables of chosen apps, and only the ticked ones; always explicit, so an unticked table is never downloaded.
   const zbChosenTables = () => zbChosenApps().flatMap((slug) => zbAppTables(slug).filter((t) => zbTables[t]));
   async function doDownloadScoped() {
-    const scope = { apps: zbChosenApps(), tables: zbChosenTables(), trustGroups: zbTrust === true, logShare: zbLogs, collect: zbCollect === true };
+    const scope = { apps: zbChosenApps(), tables: zbChosenTables(), trustGroups: zbTrust === true, logShare: zbLogs, collect: zbCollect === true,
+      person: zbPerson.trim() || undefined, bundleApps: zbInside === true, trustedDevelopers: zbDevs.filter((d) => d.on).map((d) => d.id) };
+    zbMade = null;
+    if (!zbPerson.trim()) { error = 'Write who the zip is for: each person gets their own.'; return; }
     if (!scope.apps.length) { error = 'Choose at least one app for the zip.'; return; }
     zipping = 'packaging…'; error = '';
     try {
       const r = await downloadExtensionZip(({ done, total }) => { zipping = `packaging ${done}/${total}…`; }, { scope });
       zipping = `downloaded ${r.name} (${(r.bytes / 1e6).toFixed(1)} MB): ${scope.apps.length} app(s), ${scope.tables.length} table(s)`
-        + (scope.trustGroups ? ', WITH trust-group secrets (treat the file as a credential)' : ', no secrets');
+        + (scope.trustGroups ? ', WITH trust-group secrets (treat the file as a credential)' : `; only for ${scope.person}: it holds their share secret`);
       if (r.skipped?.length) error = `WARNING: ${r.skipped.length} file(s) could not be read and were skipped (zip may be incomplete): ${r.skipped.slice(0, 5).join(', ')}${r.skipped.length > 5 ? '…' : ''}. A rebuild (./build.sh) refreshes files.json.`;
       if (r.bootstrapWarning) error = `NOTE: ${r.bootstrapWarning}`;
+      zbMade = { name: r.name, person: scope.person, steps: installSteps(r.name) };
     } catch (e) { error = e.message; zipping = ''; }
+  }
+  let zbCopied = $state(false);
+  async function zbCopySteps() {
+    try { await navigator.clipboard.writeText(zbMade.steps.map((s, i) => `${i + 1}. ${s}`).join('\n')); zbCopied = true; setTimeout(() => { zbCopied = false; }, 2000); }
+    catch (e) { error = `could not copy: ${e.message}`; }
   }
 
   async function doDownloadDevEnv() {
@@ -648,8 +669,10 @@
   {#if zbOpen}
     <div class="zipb">
       <h3>Build a consumer zip</h3>
-      <p class="zb-sub">The recipient installs the extension, pulls the chosen apps from this peer and downloads only the
-        chosen tables over P2P. Nothing else of this install travels with it.</p>
+      <p class="zb-sub">One zip for one person: the chosen apps come on by themselves, and only the chosen tables are downloaded
+        over P2P. None of this install's own settings or data are in it. The file holds that person's own share secret, so
+        send it only to them.</p>
+      <label class="zb-person">For <input type="text" bind:value={zbPerson} placeholder="name of the person" maxlength="40" /></label>
       <div class="zb-bulk">
         <button type="button" onclick={() => zbSetAllApps(true)}>All apps</button>
         <button type="button" onclick={() => zbSetAllApps(false)}>No apps</button>
@@ -670,8 +693,17 @@
         </div>
       {/each}
       <div class="zb-opts">
+        <label title="Off: the recipient fetches the apps from this install at the first start, which must be online then."><input type="checkbox" bind:checked={zbInside} /> put the apps inside the zip</label>
+        {#each zbDevs as d (d.id)}
+          <label title="Signed updates by this developer, for Bae and its apps, install there without asking"><input type="checkbox" bind:checked={d.on} /> updates by <strong>{d.label}</strong> install by themselves</label>
+        {/each}
+        {#if !zbDevs.some((d) => d.on)}<div class="zb-warn-box">No trusted developer: updates will not install by themselves there.</div>{/if}
         <label title="Readers' PUBLIC keys only: the recipient can share its logs with this install's log readers. Carries no secret."><input type="checkbox" bind:checked={zbLogs} /> let the recipient share its logs with this install's log readers</label>
         <label title="Off: the recipient only browses the data it downloads, and the apps' capture targets are not seeded. On: it collects with the apps' own config, like this install."><input type="checkbox" bind:checked={zbCollect} /> the recipient collects too (seeds the apps' capture targets)</label>
+        {#if !zbCollect && zbChosenApps().some((x) => zbPrivate.includes(x))}
+          <div class="zb-warn-box">{zbChosenApps().filter((x) => zbPrivate.includes(x)).join(', ')}: private, no data comes over P2P. Without
+            "the recipient collects too" it stays empty there.</div>
+        {/if}
         <label class="zb-warn"><input type="checkbox" bind:checked={zbTrust} /> include this install's trust-group secrets</label>
         {#if zbTrust}
           <div class="zb-warn-box">A trust-group secret is a CREDENTIAL: whoever holds the zip joins your trust groups and is
@@ -681,6 +713,13 @@
       </div>
       <button onclick={doDownloadScoped} disabled={!!zipping && zipping.startsWith('packaging')}>⬇ Download this zip</button>
       {#if zipping}<span class="zipmsg">{zipping}</span>{/if}
+      {#if zbMade}
+        <div class="zb-made">
+          <strong>What {zbMade.person} does with {zbMade.name}</strong>
+          <button type="button" class="zb-link" onclick={zbCopySteps}>{zbCopied ? 'copied' : 'copy the steps'}</button>
+          <ol>{#each zbMade.steps as s}<li>{s}</li>{/each}</ol>
+        </div>
+      {/if}
     </div>
   {/if}
 
@@ -1199,6 +1238,10 @@
   .zipb { border: 1px solid #dadce0; border-radius: 6px; padding: 10px 14px; margin: 8px 0 14px; background: #fafbfc; }
   .zipb h3 { margin: 0 0 4px; font-size: 15px; }
   .zb-sub { margin: 0 0 8px; font-size: 12px; color: #5f6368; }
+  .zb-person { display: block; margin: 0 0 10px; font-size: 13px; }
+  .zb-person input { margin-left: 6px; padding: 4px 8px; width: 220px; max-width: 100%; font: inherit; }
+  .zb-made { margin-top: 12px; font-size: 13px; max-width: 720px; }
+  .zb-made ol { margin: 6px 0 0; padding-left: 20px; line-height: 1.5; }
   .zb-app { margin: 4px 0; }
   .engine-rev { font-size: 12px; color: #5f6368; margin: -4px 0 6px; }
   .engine-rev code { font-size: 12px; }

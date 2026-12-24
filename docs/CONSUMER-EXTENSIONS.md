@@ -1,9 +1,10 @@
 # Consumer extensions: the zip, its bootstrap.json, and what it pre-approves
 
 A **consumer extension** is a copy of this extension that another person installs from a zip built on an existing
-install (the *producer*). The zip carries the built extension and **no data and no app code**. On its first P2P
-connect the fresh install pulls the chosen apps from the producer and downloads the chosen tables. All of this is
-driven by one file in the zip, `bootstrap.json`.
+install (the *producer*). The zip carries the built extension, **no data**, and, when built for a named person, the
+code of the chosen apps, so they come on by themselves at the first start. A plain zip carries no app code: the fresh
+install pulls the apps from the producer on its first P2P connect. Chosen tables are downloaded over P2P. All of this is
+driven by `bootstrap.json` (and `bundled-apps.json` for the apps inside).
 
 ## Building one
 
@@ -12,6 +13,10 @@ On the Apps page:
 - **⬇ Extension (.zip)**: the plain zip. It hands over every app and table this install shares, and **no secrets**.
   The recipient collects with the apps' own config, like the producer.
 - **⚙ Build a consumer zip…** (URL key `zipb=1`) chooses what the zip hands over:
+  - **For:** the person's name (required). It names the file and the zip's share group on the Apps page; it is not in the zip's settings.
+  - **Put the apps inside the zip:** on by default (`scope.bundleApps`). Code only, never this install's settings. An app that cannot be packed stops the zip.
+  - **Updates by <developer> install by themselves:** the developers trusted here for every app (`scope.trustedDevelopers`).
+  - The install steps to send along appear after the download, with a copy button.
   - **Apps:** default is the apps enabled here. Unticked apps are never pulled or installed.
   - **Tables per app:** default is all. Unticked tables are never auto-downloaded.
   - **Log sharing:** the producer's log readers' *public* keys, so the recipient can share its logs with them.
@@ -33,6 +38,7 @@ Written by `synthBootstrap()` (`src/dashboard-host/lib/self-package.js`). The fr
 | `autoPullDeny` | the producer's apps outside `scope.apps`: deny rows, which beat the `'*'` row | once |
 | `autoDownload` | `{table: {flavors:['ids','data']}}` for chosen tables, `{enabled:false}` for the rest | once |
 | `scope` | `{apps, tables, collect, trustGroups, logShare, peers, view}` as chosen; stored as `_meta.p2p_consumer_scope` | once |
+| `trustedDevelopers` | `['gh:<account>']`: signed updates by these developers, engine and apps, install by themselves | once, so a trust taken back stays back |
 | `view` | per-app default view, e.g. `{facebook: {label, pages:[urls]}}` → `_meta.view_default:<slug>` | once, never overwritten |
 | `collectSetup` | only with `scope.collect: true`: `{<app>: {rows: {<table without prefix>: [{col: value}]}, meta: {key: value}}}`, what this install collects. Replaces the app's seed config; only the app's own tables and keys; never over existing rows (`src/shared/collect-setup.js`) | once, when the app is installed |
 | `logShare` | `{readers:[{id, publicJwk}]}`: public keys only; turns log sharing on if none are set yet | once |
