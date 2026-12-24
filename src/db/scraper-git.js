@@ -591,6 +591,10 @@ export async function exportBundle(db, slug, { publicOnly = false, zipNamed = fa
 // DO NOTHING), and refs travel only with the last part, so the head moves only once its objects are all here. A
 // transfer cut off midway resumes: the next request's 'have' already lists the parts that landed.
 export const BUNDLE_PART_BYTES = 4 * 1024 * 1024;   // ~8 MB as hex: Trystero gives one message 120 s (transferTimeoutMs), so a part fits at >= ~70 KB/s
+// SMALL PARTS FIRST (12-24): a connection that lives a few seconds never finished a 4 MB part, so every reconnect began again
+// at nothing. The first parts of every transfer are small and hold the smallest objects: whatever arrives is kept, and the
+// next request starts after it.
+const FIRST_PARTS = 8, FIRST_PART_BYTES = 256 * 1024;
 const OBJ_SHA = /^[0-9a-f]{40}$|^[0-9a-f]{64}$/;
 
 /** The object ids this instance holds for a scraper (the requester's 'have'); [] if not installed. */
@@ -610,10 +614,10 @@ export async function exportBundlePlan(db, slug, have = [], { publicOnly = false
   const all0 = await db.query(`SELECT sha, length(content) AS n FROM scraper_git_object WHERE scraper_id = $1 ORDER BY sha`, [summary.scraperId]);
   const all = pub ? { rows: all0.rows.filter((o) => pub.keep.has(o.sha)) } : all0;
   const parts = []; let cur = [], curBytes = 0, missingBytes = 0;
-  for (const o of all.rows) {
-    if (haveSet.has(o.sha)) continue;
-    const n = Number(o.n) || 0;
-    if (cur.length && curBytes + n > BUNDLE_PART_BYTES) { parts.push(cur); cur = []; curBytes = 0; }
+  const size = (o) => Number(o.n) || 0;
+  for (const o of all.rows.filter((x) => !haveSet.has(x.sha)).sort((a, b) => size(a) - size(b))) {
+    const n = size(o);
+    if (cur.length && curBytes + n > (parts.length < FIRST_PARTS ? FIRST_PART_BYTES : BUNDLE_PART_BYTES)) { parts.push(cur); cur = []; curBytes = 0; }
     cur.push(o.sha); curBytes += n; missingBytes += n;
   }
   if (cur.length) parts.push(cur);
