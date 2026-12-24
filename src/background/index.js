@@ -759,7 +759,7 @@ async function selfHealWorkerTabs() {
 
     const pats = getWorkerTabPatterns();
     if (!pats.length) return;   // no app loaded → no worker tabs to heal
-    const tabs = await chrome.tabs.query({ url: pats });
+    const tabs = (await chrome.tabs.query({ url: pats })).filter((t) => !isUserTabOfPrivateApp(t));
     let healed = 0;
     for (const tab of tabs) {
       if (await contentScriptAlive(tab.id)) continue;   // still injected — leave it
@@ -1211,7 +1211,7 @@ async function ensureWorkerTabsPresent() {
   if (_ensuringWorkerTabs) return;                 // an ensure is already in flight — don't stack
   _ensuringWorkerTabs = true;
   try {
-    try { await reloadWorkerTabsOnErrorPages(await chrome.tabs.query({ url: getWorkerTabPatterns() })); } catch {}
+    try { await reloadWorkerTabsOnErrorPages((await chrome.tabs.query({ url: getWorkerTabPatterns() })).filter((t) => !isUserTabOfPrivateApp(t))); } catch {}
     await loadBotWallCooldowns();                  // honour a back-off that survived an SW respawn
     await loadWorkerSleeps();                      // an app asleep until its next round needs no tab (#355/18/1)
     try { await probeExpiredBotWalls(); } catch (e) { console.warn('[background] bot-wall home probe failed:', e?.message); }
@@ -1995,7 +1995,7 @@ async function throttleRefreshTick() {
 
   // The worker tab(s) must actually be open (nothing to refresh otherwise).
   const pats = getWorkerTabPatterns();
-  const workerTabs = pats.length ? await chrome.tabs.query({ url: pats }) : [];
+  const workerTabs = (pats.length ? await chrome.tabs.query({ url: pats }) : []).filter((t) => !isUserTabOfPrivateApp(t));
   if (!workerTabs.length) return;
 
   // Throttle signature — the DEFINITIVE one: FB returns HTTP 200 with an error body
@@ -3080,7 +3080,7 @@ async function handleNavCold(msg, sender, sendResponse) {
       catch { workerTabIds.delete(Number(msg.wi)); }
     }
     if (!tabId) {
-      const tabs = await chrome.tabs.query({ url: ['*://*.facebook.com/*'] });
+      const tabs = (await chrome.tabs.query({ url: ['*://*.facebook.com/*'] })).filter((t) => !isUserTabOfPrivateApp(t));
       tabs_count = tabs.length;
       const wi = msg.wi != null ? String(msg.wi) : null;
       let match = null;
@@ -3116,13 +3116,28 @@ async function handleNavCold(msg, sender, sendResponse) {
 // (navigating it away): it closed the user's three logged-in tabs minutes after the apps were enabled. For such an app a
 // tab is the engine's only when it carries the app's worker marker or is a tracked worker tab; any other tab on its
 // hosts is the user's and is never closed, adopted or re-homed.
+//
+// OWN TABS ONLY (#1202/7, 12-24): on a person's own computer the same holds for every app. A package with bootstrap.json
+// scope.ownTabsOnly = true (it collects for somebody else's pool, e.g. Facebook pages) must not pick up what that person
+// reads: friends' timelines, private groups. There every unmarked, untracked tab is the user's, and capture does not
+// attach to it (mayCaptureTab, used by capture-chrome.js).
+const _ownTabsOnlyLoaded = fetch(chrome.runtime.getURL('bootstrap.json')).then((r) => (r.ok ? r.json() : null), () => null)
+  .then((b) => b?.scope?.ownTabsOnly === true, () => true);   // a bootstrap that cannot be read: the narrow side
+let _ownTabsOnly = false;
+_ownTabsOnlyLoaded.then((v) => { _ownTabsOnly = v; });
+export async function mayCaptureTab(tab) {
+  if (!(await _ownTabsOnlyLoaded)) return true;
+  await _workerTabIdsLoaded;
+  _ownTabsOnly = true;
+  return !isUserTabOfPrivateApp(tab);
+}
 function isUserTabOfPrivateApp(tab) {
   try {
     const url = String(tab?.url || tab?.pendingUrl || '');
     const host = new URL(url).hostname;
     for (const rt of _scraperRuntimes) {
       const m = rt.manifest;
-      if (!m?.collection?.userTabs) continue;
+      if (!m?.collection?.userTabs && !_ownTabsOnly) continue;
       const pats = m.collector?.matches || m.match?.hosts || [];
       const onHost = pats.some((p) => {
         const mh = String(p).replace(/^\*:\/\//, '').replace(/\/.*$/, '').replace(/^\*\./, '');

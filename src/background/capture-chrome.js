@@ -3,7 +3,7 @@
 // request/response pairs from yad2.co.il tabs and inserts them into the
 // local SQLite r table via the offscreen document worker.
 
-import { dbExec, dbExecBatch, getCaptureConfigs, workerAppForTab } from './index.js';
+import { dbExec, dbExecBatch, getCaptureConfigs, workerAppForTab, mayCaptureTab } from './index.js';
 import { extractOpName } from '../shared/op-name.js';
 import { contentKey } from '../shared/content-key.js';
 import { appForUrlWith } from '../shared/app-attribution.js';
@@ -101,7 +101,7 @@ const finishedRequests = new Set();
 chrome.webNavigation.onBeforeNavigate.addListener(
   (details) => {
     if (details.frameId === 0 && !attachedTabs.has(details.tabId) && TARGET_PATTERN.test(details.url)) {
-      attach(details.tabId);
+      attach(details.tabId, details.url);
     }
   }
 );
@@ -114,7 +114,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     TARGET_PATTERN.test(tab.url) &&
     !attachedTabs.has(tabId)
   ) {
-    attach(tabId);
+    attach(tabId, tab.url);
   }
 });
 
@@ -254,7 +254,8 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   clearTab(tabId);
 });
 
-async function attach(tabId) {
+async function attach(tabId, url) {
+  if (!(await mayCaptureTab({ id: tabId, url }))) return;   // the user's own tab on an own-tabs-only install
   try {
     await chrome.debugger.attach({ tabId }, '1.3');
     attachedTabs.add(tabId);
