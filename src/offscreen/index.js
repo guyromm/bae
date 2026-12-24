@@ -15,6 +15,8 @@
 import { cleanCollectSetup } from '../shared/collect-setup.js';
 import { tryPersistStorage } from '../shared/browser-caps.js';
 import { changeTrustList } from '../shared/trust-store.js';
+import { createTrace } from '../shared/request-trace.js';
+const portTrace = createTrace();   // dashboard requests by their port message id (#955)
 
 // PERSISTENT STORAGE (2026-10-28). The DB lives in OPFS, which Chrome treats as BEST-EFFORT storage unless the
 // origin is persistent: under disk pressure it EVICTS it. On dev-a the disk ran out at ~06:05Z, Chrome swapped
@@ -99,6 +101,7 @@ function enqueue(msg, meta) {
                       // behind a multi-minute ingest would strand the caller's response.
                       || msg.type.startsWith('log:'));
   if (meta) meta._queuedAt = Date.now();
+  if (meta?.ui) portTrace.mark(meta.portMsgId, 'queued', { dispatched: undefined, answered: undefined, portError: undefined });
   if (meta?.capture) {
     capQueue.push({ msg, meta });
   } else if (isHighPriority && meta?.port) {
@@ -140,6 +143,7 @@ function drain() {
   // when the timeout should start, not when the message entered the queue.
   if (next.meta.onDispatch) next.meta.onDispatch();
 
+  if (next.meta.ui) portTrace.mark(next.meta.portMsgId, 'dispatched');
   // A caller's wait, made visible (#955): how long a SW-port message (dashboard, collector, health check) sat in line,
   // and what ran just before it. queryWorker/execWorker log their own waits below.
   const portWait = next.meta.port && next.meta._queuedAt ? Date.now() - next.meta._queuedAt : 0;
@@ -300,6 +304,7 @@ worker.onmessage = (e) => {
   const p = pending.get(id);
   if (p) {
     pending.delete(id);
+    if (p.ui) portTrace.mark(p.portMsgId, 'answered');
 
     // Skip JSON size estimation for binary responses (ArrayBuffer can't be stringified)
     if (!rest._binary) {
@@ -342,6 +347,7 @@ worker.onmessage = (e) => {
         }
       } catch (err) {
         console.error(`[offscreen] port.postMessage failed for portMsgId=${p.portMsgId}:`, err.message);
+        if (p.ui) portTrace.mark(p.portMsgId, 'failed', { portError: err.message });
         try { p.port.postMessage({ _portMsgId: p.portMsgId, error: err.message }); } catch {}
       }
     }
@@ -1100,7 +1106,7 @@ async function initP2P() {
   // Remote UI channel (dials out to a relay; off unless _meta remote_ui_url + remote_ui_token are set).
   // Started BEFORE P2P: p2p init awaits seeding hundreds of MB of torrents (minutes), and the remote
   // dashboard must not depend on — or wait for — P2P (observed: never attached after a restart).
-  import('./remote-ui.js').then((rui) => rui.init(queryWorker))
+  import('./remote-ui.js').then((rui) => rui.init(queryWorker, (id) => portTrace.get(id)))
     .catch((err) => console.error('[offscreen] remote-ui init failed:', err));
 
   try {

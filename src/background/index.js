@@ -21,6 +21,8 @@ import {
 import { ensureHeavyHost, sendToHeavyHost } from '../shared/heavy-host.js';
 import { isWorkersOwnTab } from './worker-tab-match.js';
 import { createSelfUpdate } from './self-update.js';
+import { createTrace } from '../shared/request-trace.js';
+const uiTrace = createTrace();   // web-dashboard requests by their _rq (#955)
 
 // ---- OFFSCREEN PORT STATE — MUST BE DECLARED BEFORE ANY chrome.* LISTENER REGISTRATION ----
 // These four bindings back getOffscreenPort() / the offscreen relay. They are `let`/`const`, so they
@@ -2551,6 +2553,7 @@ function handleRuntimeMessage(msg, sender, sendResponse) {
     fn(sender?.tab?.id, msg).then(sendResponse, (e) => sendResponse({ error: String(e?.message || e) }));
     return true;
   }
+  if (msg.type === 'request-trace') { sendResponse({ trace: uiTrace.get(msg.rq) }); return false; }
   // Bae's own update on an ordinary computer (#37/18): from the dashboard only, never from an app or a page.
   if (msg.type === 'self-update:status' || msg.type === 'self-update:now') {
     if (!String(sender?.url || '').startsWith(chrome.runtime.getURL('src/dashboard-host/'))) { sendResponse({ error: 'not allowed' }); return false; }
@@ -2719,6 +2722,7 @@ function handleRuntimeMessage(msg, sender, sendResponse) {
           return;
         }
 
+        const rq = msg._rq; delete msg._rq; uiTrace.mark(rq, 'received');
         const port = await getOffscreenPort();
         const id = portMsgId++;
         // RELAY ROUND-TRIP OBSERVATION (2026-10-15). The FB collector logs ~1,500 db-timeouts/hour (15 s) for
@@ -2743,9 +2747,11 @@ function handleRuntimeMessage(msg, sender, sendResponse) {
             if (dt > 15000) { s.late++; if (dt > s.lateMax) s.lateMax = dt; }
             if (dt > s.max) s.max = dt;
           }
+          uiTrace.mark(rq, 'replied');
           cb(resp);
         });
         port.postMessage(ui ? { _portMsgId: id, _ui: 1, ...msg } : { _portMsgId: id, ...msg });
+        uiTrace.mark(rq, 'posted', { portMsgId: id });
       } catch (err) {
         console.log(`[bg:relay] error: ${err.message}`);
         sendResponse({ error: String(err) });
