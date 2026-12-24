@@ -130,15 +130,15 @@
     catch (e) { error = `could not copy: ${e.message}`; }
   }
   async function doDownloadUpdate() {
-    zipping = 'packaging the new version…'; error = '';
+    zipping = 'packaging the new version…'; error = ''; showUpdateHelp = true;
     try {
       const r = await buildSelfUpdateZip();
       const size = `${(r.bytes / 1e6).toFixed(1)} MB`;
       zipping = r.exact
-        ? `downloaded ${r.name} (${size}): drag it from Downloads onto chrome://extensions — your data stays`
+        ? `downloaded ${r.name} (${size}): extract it, then load that folder on chrome://extensions (steps below); your data stays`
         : r.sameAsRunning
           ? `downloaded ${r.name} (${size}): this is the build you are running; the build of ${String(r.wanted).slice(0, 7)} has not arrived yet (it comes over P2P), so installing this changes nothing`
-          : `downloaded ${r.name} (${size}): the newest build here (engine ${r.sha.slice(0, 7)}), newer than yours; the build of ${String(r.wanted).slice(0, 7)} has not arrived yet. Drag it onto chrome://extensions — your data stays`;
+          : `downloaded ${r.name} (${size}): the newest build here (engine ${r.sha.slice(0, 7)}), newer than yours; the build of ${String(r.wanted).slice(0, 7)} has not arrived yet. Extract it, then load that folder on chrome://extensions (steps below); your data stays`;
     } catch (e) { error = e.message; zipping = ''; }
   }
   async function doDownloadSelf() {
@@ -704,12 +704,16 @@
       </div>
       {#if showUpdateHelp}
         <ol class="ub-steps">
-          <li>Press <strong>Download the new version</strong> above. The .zip lands in your Downloads; don't unzip it.</li>
+          <li>Press <strong>Download the new version</strong> above. The .zip lands in your Downloads.</li>
+          <li><strong>Extract it</strong> into a folder that can stay, for example Documents/bae. Chrome runs the extension
+              from that folder: don't delete or move it later.</li>
           <li>Open <button class="ub-link" onclick={() => openExtensions()}>chrome://extensions</button>
               <button class="ub-copy" onclick={copyExtensionsUrl} title="Copy the address" aria-label="Copy the address">{extCopied ? '✓ copied' : '⧉'}</button>
               (a new tab). <strong>Developer mode</strong>, top right, has to be on.</li>
-          <li><strong>Drag the .zip</strong> from Downloads onto that page. It replaces this version and keeps your data.
-              Never press <strong>Remove</strong> there: that deletes the data.</li>
+          <li>Press <strong>Load unpacked</strong>, top left, and choose the extracted folder (the one with manifest.json in
+              it). It replaces this version and keeps your data, also when the folder is a different one than before.
+              Never press <strong>Remove</strong> there: that deletes the data.
+              In some Chromes, dragging the .zip itself onto the page works too.</li>
           <li>This dashboard closes. Open it again from the extension's icon; this banner is gone.</li>
           <li>If nothing is collected afterwards, open <button class="ub-link" onclick={() => openExtensions(true)}>this extension’s Details</button>
               and check that <strong>Allow User Scripts</strong> is on.</li>
