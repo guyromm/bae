@@ -1648,6 +1648,17 @@ const AUTO_RAISE_MS = 2500;          // activation within this of a nav = the br
 // worker tab to switch account was thrown back to a blank tab on every click, because IG's in-app navigation fires
 // onUpdated(url) on an active worker tab). Cleared as soon as another tab in that window becomes active.
 const userInspecting = new Set();
+// A PAGE THAT ASKS "Leave site?" COMES TO THE FRONT (#37/13, 12-24). After one key press in a worker tab, a page with a
+// beforeunload handler asks on the next reload or navigation; capture-chrome.js answers at once, but Chrome has already raised
+// the tab, and what the user typed went into the site. A reload changes no URL, so the guard below took it for a click.
+const workerActivatedAt = new Map();   // worker tabId → ts it last became active
+globalThis.workerTabAsked = async (tabId) => {
+  if (!isTrackedWorkerTabId(tabId)) return;
+  lastWorkerNav.set(tabId, Date.now());                                     // activation still to come: the guard deflects it
+  if (Date.now() - (workerActivatedAt.get(tabId) || 0) > AUTO_RAISE_MS) return;
+  userInspecting.delete(tabId);                                             // activation just seen: it was not a click
+  try { restoreUserTab((await chrome.tabs.get(tabId)).windowId, tabId); } catch {}
+};
 
 async function restoreUserTab(windowId, workerTabId) {
   try {
@@ -1679,6 +1690,7 @@ chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
     // Identity we can trust: the marker hash, or a tab id the SW itself created. Nothing else.
     const isWorker = isTrackedWorkerTabId(tabId) || isWorkerTabUrl(t.url || '');
     if (isWorker) {
+      workerActivatedAt.set(tabId, Date.now());
       // A worker tab just became active. If it navigated in the last few seconds, this is the browser
       // auto-raising it after an in-page nav — kick focus back to the user's tab. Otherwise it's a
       // deliberate manual click; leave it so the user can inspect the collector.
@@ -1703,7 +1715,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   lastWorkerNav.set(tabId, Date.now());
   if (tab?.active && !userInspecting.has(tabId)) restoreUserTab(tab.windowId, tabId);
 });
-chrome.tabs.onRemoved.addListener((tabId) => { lastWorkerNav.delete(tabId); userInspecting.delete(tabId); netErrorRehomeAt.delete(tabId); });
+chrome.tabs.onRemoved.addListener((tabId) => { lastWorkerNav.delete(tabId); workerActivatedAt.delete(tabId); userInspecting.delete(tabId); netErrorRehomeAt.delete(tabId); });
 
 // RECOVER DEAD worker tabs. A reaction cold-nav (chrome.tabs.update to a permalink) can FAIL to
 // load and leave the tab on chrome-error://chromewebdata/ (or otherwise off facebook.com). Our

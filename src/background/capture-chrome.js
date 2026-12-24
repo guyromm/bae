@@ -335,6 +335,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   // unfreezes immediately. Fires on capture-attached tabs only (the worker/permalink tabs).
   if (method === 'Page.javascriptDialogOpening') {
     chrome.debugger.sendCommand({ tabId }, 'Page.handleJavaScriptDialog', { accept: true }).catch(() => {});
+    if (params?.type === 'beforeunload') globalThis.workerTabAsked?.(tabId);   // give the user their tab back
     return;
   }
 
