@@ -484,12 +484,13 @@
   // Without Chrome's "Allow User Scripts" no collector runs and nothing says so: a new install collected nothing for days
   // (#37/16). Shown on every screen while an app is set to collect; it goes away by itself once the switch is on.
   let scriptsOff = $state(false), scriptsKnown = $state(false);
+  let viewOnly = $state(false);         // a package made to look at data, not to collect: it never needs that switch (#37/17)
   async function checkUserScripts() {
     try {
       const r = await chrome.runtime.sendMessage({ type: 'userscripts:state' });
       scriptsKnown = typeof r?.on === 'boolean';
       if (r?.on !== false) { scriptsOff = false; return; }
-      if (pkg.length) { scriptsOff = true; return; }   // a package's apps are there to collect: say it before they are in
+      if (pkg.length && !viewOnly) { scriptsOff = true; return; }   // a package's apps are there to collect: say it before they are in
       const c = await query("SELECT 1 AS y FROM _meta WHERE key LIKE '%autocollect' AND value IN ('1','true') LIMIT 1");
       scriptsOff = (c.rows || c).length > 0;
     } catch { /* the worker is starting: the next round asks again */ }
@@ -506,6 +507,7 @@
   async function watchSetup() {
     let list;
     try { const r = await fetch(chrome.runtime.getURL('bundled-apps.json')); if (!r.ok) return; list = await r.json(); } catch { return; }
+    try { const b = await fetch(chrome.runtime.getURL('bootstrap.json')); if (b.ok) viewOnly = (await b.json())?.scope?.collect === false; } catch { /* no settings file: it collects */ }
     const slugs = (Array.isArray(list) ? list : []).map((x) => x?.bundle?.slug).filter((s) => s && s !== 'engine');
     if (!slugs.length) return;
     pkg = slugs.map((slug) => ({ slug, name: slug.split('-').map((w, i) => (i ? w : w[0].toUpperCase() + w.slice(1))).join(' '), done: false }));
@@ -711,7 +713,7 @@
   {#if !setupOn && !scriptsOff}<SelfUpdateBar newer={engineUpdate} />{/if}
 
   {#if setupOn}
-    <div class="setup-wrap"><SetupPanel apps={pkg} ready={pkgReady} {scriptsOff} {scriptsKnown} late={setupLate} onOpenSetting={openScriptsSetting} onDone={() => { setupSkipped = true; }} /></div>
+    <div class="setup-wrap"><SetupPanel apps={pkg} ready={pkgReady} needScripts={!viewOnly || scriptsOff} {scriptsOff} {scriptsKnown} late={setupLate} onOpenSetting={openScriptsSetting} onDone={() => { setupSkipped = true; }} /></div>
   {/if}
   <main class:behind={setupOn}>
     {#if active?.kind === 'tool'}
