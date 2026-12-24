@@ -1732,13 +1732,13 @@ self.onmessage = async (e) => {
 
       case 'scraper:export-bundle': {
         // Full git store (objects + refs) for sending to a peer (#30).
-        result = await exportBundle(db, payload.slug, { publicOnly: !!payload.publicOnly });
+        result = await exportBundle(db, payload.slug, { publicOnly: !!payload.publicOnly, zipNamed: !!payload.zipNamed });
         break;
       }
 
       // v2 bundles in bounded parts (#20/2 item 4b): see scraper-git.js INCREMENTAL BUNDLES.
       case 'scraper:object-index': { result = await objectIndex(db, payload.slug); break; }
-      case 'scraper:export-plan': { result = await exportBundlePlan(db, payload.slug, payload.have || [], { publicOnly: !!payload.publicOnly }); break; }
+      case 'scraper:export-plan': { result = await exportBundlePlan(db, payload.slug, payload.have || [], { publicOnly: !!payload.publicOnly, zipNamed: !!payload.zipNamed }); break; }
       case 'scraper:export-objects': { result = { objects: await exportObjects(db, payload.scraperId, payload.shas || []) }; break; }
       case 'scraper:import-objects': { result = await importObjectsPart(db, payload.scraperId, payload.objects || []); break; }
 
@@ -1823,7 +1823,7 @@ self.onmessage = async (e) => {
 
       case 'scraper:export-graph': {
         // Cheap commit-DAG skeleton for genealogy analysis (no objects).
-        result = await exportGraph(db, payload.slug, { publicOnly: !!payload.publicOnly });
+        result = await exportGraph(db, payload.slug, { publicOnly: !!payload.publicOnly, zipNamed: !!payload.zipNamed });
         break;
       }
 

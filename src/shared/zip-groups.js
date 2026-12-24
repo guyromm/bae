@@ -86,6 +86,15 @@ export function engineCatalogForGate(e, cat) {
   return { ...cat, scrapers: (cat.scrapers || []).filter((s) => s?.slug === 'engine' || s?.isEngine || e.apps.includes(s?.slug)) };
 }
 
+// PRIVATE APPS IN A ZIP (#37/16): a private app is in no public catalog, so an install built from a zip that carries one
+// never learned of its updates. Its PARENT announces it, only in that zip's own room (joined with the zip's secret) and only
+// when the zip names the app: an empty app list ("all apps") never includes a private one.
+export function zipNamesApp(e, slug) { return isZipEntry(e) && e.role === 'parent' && e.apps.includes(slug); }
+export function withPrivateApps(e, cat, privateApps) {
+  const add = (privateApps || []).filter((s) => zipNamesApp(e, s?.slug) && !(cat?.scrapers || []).some((x) => x?.slug === s.slug));
+  return cat && add.length ? { ...cat, scrapers: [...(cat.scrapers || []), ...add] } : cat;
+}
+
 // Is `peerName` the zip's parent (for a child-role entry)? The parent is named in the bootstrap; this is the same
 // display-name trust the bootstrap's auto-pull row already gives it (see docs/CONSUMER-EXTENSIONS.md, risks).
 export function isZipParent(e, peerName) { return isZipEntry(e) && e.role === 'child' && !!e.parentName && peerName === e.parentName; }

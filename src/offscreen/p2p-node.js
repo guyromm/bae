@@ -31,7 +31,7 @@ import { selectRangeDownloads, rangeDiff, tableDiff, RANGE_DL_DEFAULTS, INGEST_R
 import { planTableRanges, isDeltaSeed, isLegacyDelta, planLegacyDelta, deltaFoldRows, deltaCarriesNewRows } from '../shared/seed-ranges.js';
 import {
   normalizeTrustEntry, splitGates, isZipEntry, isZipLabel, zipHasApp, catalogForGate, engineCatalogForGate, isZipParent,
-  zipDataInGrant, zipDataOutGrant, zipCodeInGrant, zipCodeOutAllowed, zipLabel,
+  zipDataInGrant, zipDataOutGrant, zipCodeInGrant, zipCodeOutAllowed, zipLabel, zipNamesApp, withPrivateApps,
 } from '../shared/zip-groups.js';
 
 // TURN relay for peers that can't establish direct ICE (e.g. same-LAN mDNS
@@ -481,6 +481,11 @@ let wtClient = null;
 // Discovery channel singletons + per-app data-channel maps (replace the old single `room`/catalog).
 let discRoom = null;                        // the discovery Trystero room (null = P2P inactive)
 let _discCatalogAction = null;              // engine-catalog action on discRoom
+// Apps we hold but do not announce to everyone (private ones, and ones switched off here): announced and served only inside a
+// zip that names them (#37/16).
+let _zipOnlyApps = [];
+const zipServesHeld = (e, slug) => zipNamesApp(e, slug) && _zipOnlyApps.some((s) => s.slug === slug);
+const codeCatalogFor = (e) => withPrivateApps(e, engineCatalogForGate(e, localEngineCatalog), _zipOnlyApps);
 let localEngineCatalog = null;              // { displayName, scrapers[] } we advertise on discovery
 const discPeers = new Map();                // peerId → { displayName, scrapers[], firstSeenAt, lastSeenAt }
 const dataRooms = new Map();                // slug → Trystero room
@@ -1062,6 +1067,7 @@ async function refreshEngineCatalog() {
     // A private app is not announced at all (#37/16): the catalog goes to every stranger in the discovery room, and "this
     // install has a bank app" is itself private. What is not in the catalog is not served in the public room either.
     scrapers = (sres?.scrapers || []).filter(s => !s.private && (s.isEngine || s.enabled || shareDisabled) && (s.isEngine || appInConsumerScope(s.slug || s.id)));
+    _zipOnlyApps = (sres?.scrapers || []).filter((s) => !s.isEngine && s.slug && s.head && !scrapers.includes(s));
   } catch { /* older worker / no scrapers — advertise none */ }
   // Log the count ONLY when it changes: this runs on every heartbeat, so logging unconditionally
   // would bury the log. A change here is exactly what you want to see after flipping the flag or
@@ -1300,7 +1306,7 @@ function rangeSeedEntries(slug) {
 // A missing room = silent no-advertise, so we log per-room seed counts for observability.
 function broadcastAllCatalogs() {
   // gated + public code rooms; a zip room gets only the zip's apps + engine (#37)
-  if (localEngineCatalog) for (const [kind, acts] of _codeRooms) acts.catalog.send(engineCatalogForGate(entryOfKind(kind), localEngineCatalog));
+  if (localEngineCatalog) for (const [kind, acts] of _codeRooms) acts.catalog.send(codeCatalogFor(entryOfKind(kind)));
   const slugs = new Set(dataCatalogActions.keys());
   for (const [, z] of _zipRooms) for (const slug of z.data.keys()) slugs.add(slug);
   for (const slug of slugs) sendDataCatalog(slug);
@@ -1748,7 +1754,7 @@ function joinDiscoveryRoom() {
   room.onPeerJoin = (peerId) => {
     logMsg(`disc peer ${peerLabel(peerId)} joined`);
     persistP2p('info', `discovery: peer ${peerLabel(peerId)} (${String(peerId).slice(0, 8)}) joined`);
-    if (localEngineCatalog) _codeRooms.get('disc')?.catalog.send(engineCatalogForGate(_roomGate?.entry, localEngineCatalog), { target: peerId });
+    if (localEngineCatalog) _codeRooms.get('disc')?.catalog.send(codeCatalogFor(_roomGate?.entry), { target: peerId });
     broadcastState();
   };
   room.onPeerLeave = (peerId) => {
@@ -1805,7 +1811,7 @@ function wireCodeRoom(room, kind) {
       const tag = `bundle v2 '${slug}' for ${peerLabel(peerId)}`;
       try {
         // The public code room serves only the public line of a repo (scraper-git.js publicExportSet); trust rooms get all.
-        const plan = await _execWorker('scraper:export-plan', { slug, have: Array.isArray(req.have) ? req.have : [], publicOnly: kind === 'pub' || zipRoom() });
+        const plan = await _execWorker('scraper:export-plan', { slug, have: Array.isArray(req.have) ? req.have : [], publicOnly: kind === 'pub' || zipRoom(), zipNamed: zipRoom() && zipServesHeld(zent(), slug) });
         if (plan?.error || !Array.isArray(plan?.parts)) throw new Error(plan?.error || 'export plan failed');
         const n = Math.max(1, plan.parts.length);
         const head = { slug: plan.slug, scraperId: plan.scraperId, tablePrefix: plan.tablePrefix, v: 2, parts: n };
@@ -1825,7 +1831,7 @@ function wireCodeRoom(room, kind) {
       return;
     }
     try {
-      const bundle = await _execWorker('scraper:export-bundle', { slug, publicOnly: kind === 'pub' || zipRoom() });
+      const bundle = await _execWorker('scraper:export-bundle', { slug, publicOnly: kind === 'pub' || zipRoom(), zipNamed: zipRoom() && zipServesHeld(zent(), slug) });
       if (bundle?.error || !Array.isArray(bundle?.objects)) throw new Error(bundle?.error || 'export returned no objects');
       logMsg(`sending bundle '${slug}'@${String(bundle.head).slice(0,8)} (${bundle.objects.length} objects) to ${peerLabel(peerId)}`);
       await acts.sendBundle.send(bundle, { target: peerId });   // awaited: the serve slot is held until it has gone out
@@ -1972,7 +1978,7 @@ function wireCodeRoom(room, kind) {
     if (kind === 'pub' && (!(await publicCodeOn()) || !localEngineCatalog?.scrapers?.some((x) => x?.slug === req.slug))) return;
     if (zipRoom() && !isTrustGroupPeer(peerId) && (!zipParentRoom() || !zipMember(peerId) || !zipCodeOutAllowed(zent(), req.slug))) return;
     try {
-      const graph = await _execWorker('scraper:export-graph', { slug: req.slug, publicOnly: kind === 'pub' || zipRoom() });
+      const graph = await _execWorker('scraper:export-graph', { slug: req.slug, publicOnly: kind === 'pub' || zipRoom(), zipNamed: zipRoom() && zipServesHeld(zent(), req.slug) });
       acts.sendGraph.send({ reqId: req.reqId, slug: req.slug, graph }, { target: peerId });
     } catch (e) {
       acts.sendGraph.send({ reqId: req.reqId, slug: req.slug, error: e.message }, { target: peerId });
@@ -2331,7 +2337,7 @@ function joinZipDisc(gate) {
   wireZipMembers(disc, e);
   disc.onPeerJoin = (peerId) => {
     logMsg(`zip ${e.zipId}: peer ${peerLabel(peerId)} joined its discovery room`);
-    if (localEngineCatalog) _codeRooms.get(kind)?.catalog.send(engineCatalogForGate(e, localEngineCatalog), { target: peerId });
+    if (localEngineCatalog) _codeRooms.get(kind)?.catalog.send(codeCatalogFor(e), { target: peerId });
     broadcastState();
   };
   disc.onPeerLeave = (peerId) => { peerDisplayName(peerId); broadcastState(); };
