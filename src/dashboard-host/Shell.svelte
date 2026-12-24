@@ -17,6 +17,7 @@
   import { readViewKey, writeViewKey } from './lib/view-state.js';
   import ConfigTab from './views/ConfigTab.svelte';
   import SetupPanel from './views/SetupPanel.svelte';
+  import SelfUpdateBar from './views/SelfUpdateBar.svelte';
   import HomeView from './views/HomeView.svelte';
   import EngineTargets from './views/EngineTargets.svelte';
   import EngineRecurring from './views/EngineRecurring.svelte';
@@ -77,8 +78,8 @@
     dataSub = id;
   }
 
-  // ENGINE UPDATE BADGE. MV3 forbids an extension updating itself, so a stale install stays stale
-  // until the user re-installs by hand. The Apps view carries the full banner + instructions; this
+  // ENGINE UPDATE BADGE. An install that may not write its own folder yet (SelfUpdateBar, #37/18) stays stale
+  // until the user allows that or re-installs by hand. The Apps view carries the full banner + instructions; this
   // dot is what makes them LOOK there — otherwise the notice is invisible unless they happen to open
   // that tab. Same conservative rule as the banner: only when both shas are known and differ.
   let engineUpdate = $state(false);
@@ -706,6 +707,8 @@
       <button onclick={openScriptsSetting}>Open the setting</button>
     </div>
   {/if}
+
+  {#if !setupOn && !scriptsOff}<SelfUpdateBar newer={engineUpdate} />{/if}
 
   {#if setupOn}
     <div class="setup-wrap"><SetupPanel apps={pkg} ready={pkgReady} {scriptsOff} {scriptsKnown} late={setupLate} onOpenSetting={openScriptsSetting} onDone={() => { setupSkipped = true; }} /></div>

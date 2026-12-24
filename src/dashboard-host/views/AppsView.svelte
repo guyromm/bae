@@ -689,8 +689,8 @@
       </div>
       <p class="ub-body">
         Running <code>{runningSha.slice(0, 7)}</code> · available <code>{engineHead.slice(0, 7)}</code>.
-        A browser extension cannot update itself, so this one has to be re-installed by hand — it
-        takes about a minute and <strong>your database is not touched</strong>.
+        If you let Bae update itself (the line at the top of this page), it installs this on its own. You can also
+        install it by hand; it takes about a minute. <strong>Your database is not touched</strong> either way.
       </p>
       <div class="ub-actions">
         <button class="ub-cta" onclick={doDownloadUpdate} disabled={!!zipping && zipping.startsWith('packaging')}>

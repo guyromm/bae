@@ -35,7 +35,7 @@ import { generateInstanceKey, validInstanceKey, signObject, generateEncKey, seal
 import { appDevelopers, appTrustDecided, setDevTrust, devTrustCheck, appSharing, trustOverview, codeDistrust, setCodeDistrust } from '../db/app-developers.js';
 import { installedCard, exportCards, missingCards, storeCards, offeredCards } from '../db/app-cards.js';
 import { updateCandidate, listUpdateCandidates, keepCandidate, purgeCandidate, isIgnoredUpdate, pinnedSignerKeys } from '../db/update-candidates.js';
-import { checkoutScraper, checkoutScraperWithGit, instantiateScraper, exportBundle, importBundle, repoSummary, objectIndex, exportBundlePlan, exportObjects, importObjectsPart, exportGraph, analyzeGenealogy, cloneScraper, mergeScraper, finalizeMerge, fetchPeerAsBranch, recordCodeEvent, missingCommits, headContains, engineBuildRef, commitTimeMs, applyHeldEngineUpdate } from '../db/scraper-git.js';
+import { engineSelfUpdate, checkoutScraper, checkoutScraperWithGit, instantiateScraper, exportBundle, importBundle, repoSummary, objectIndex, exportBundlePlan, exportObjects, importObjectsPart, exportGraph, analyzeGenealogy, cloneScraper, mergeScraper, finalizeMerge, fetchPeerAsBranch, recordCodeEvent, missingCommits, headContains, engineBuildRef, commitTimeMs, applyHeldEngineUpdate } from '../db/scraper-git.js';
 import { enabledScraperRuntimes } from './scraper-runtime.js';
 import { describeMeta, findDecl, checkValue, unsetSettings, ENGINE_META_KEYS } from './meta-keys.js';
 import { initConfigIo, listConfigEntities, exportConfig, analyzeImport, applyImport } from './config-io.js';
@@ -550,7 +550,7 @@ self.onmessage = async (e) => {
   }
   const appCaller = callerOf(payload);
   if (appCaller) {
-    const refused = /^(db:dump|db:close-for-reload|db:reclaim-unused|rbackup:|config:(export|apply|meta-set|meta-clear)|scraper:(access-set|package-consumer-zip|export-devenv|enable|disable|migrate-|dev-trust-set|trust-overview|code-distrust|cards-store|merge|update-keep|update-purge|engine-update-|recurring$))/.test(type)
+    const refused = /^(db:dump|db:close-for-reload|db:reclaim-unused|rbackup:|config:(export|apply|meta-set|meta-clear)|scraper:(access-set|package-consumer-zip|engine-self-update|export-devenv|enable|disable|migrate-|dev-trust-set|trust-overview|code-distrust|cards-store|merge|update-keep|update-purge|engine-update-|recurring$))/.test(type)
       || (type.startsWith('snap:') && [payload.table, payload.name, payload.view, ...(Array.isArray(payload.tables) ? payload.tables : [])]
         .some((t) => typeof t === 'string' && !appMayTouch(appCaller, t)));
     if (refused) { self.postMessage({ __mid: id, error: `${type}: not allowed from app code (${appCaller})` }); return; }
@@ -1943,6 +1943,9 @@ self.onmessage = async (e) => {
                    wanted, exact: !wanted || builtFor === wanted };
         break;
       }
+
+      // The signed, checked build this install may replace itself with (#37/18, src/background/self-update.js).
+      case 'scraper:engine-self-update': { result = await engineSelfUpdate(db, payload.stamp); break; }
 
       case 'scraper:commit-time': {
         // For the update banner (12-16): when was the available engine committed? Compared with the running build's stamp,
