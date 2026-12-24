@@ -17,7 +17,11 @@
 // Progress is kept in .db-quick-check/chunk-state.json, so a run that stops (time budget, Chrome restart) resumes at
 // the next range on the next run. Unfinished tables go first; a finished table starts over after the others finish.
 //
-// Usage: node tools/db-chunk-check.mjs [--tables t1,t2] [--max-minutes 120] [--rows 20000] [--pause-ms 500]
+// Bite size: rows differ from bytes to megabytes, so a bite starts at 100 rows and follows the clock: doubled while its slowest
+// statement stays under 0.7 s (up to --rows), halved above 3 s. A bite that gets no answer is tried again at a tenth of the size.
+// (12-24: a table of 2,118 rows and several GB was one 20,000-row bite; it held the DB past the worker's limit twice.)
+//
+// Usage: node tools/db-chunk-check.mjs [--tables t1,t2] [--max-minutes 120] [--rows 20000 (most per bite)] [--pause-ms 500]
 //   default tables: .db-quick-check/deferred.txt (the tables quick_check could not finish inside its cap)
 // Output: one line per finding plus a summary; exit 0 = no corruption found so far, 2 = corruption found, 1 = error.
 import { execFileSync } from 'node:child_process';
@@ -37,18 +41,21 @@ if (!tables.length) { console.log('nothing to check (no --tables, deferred.txt e
 mkdirSync(OUT, { recursive: true });
 
 const ident = (s) => '"' + String(s).replace(/"/g, '""') + '"';
-function q(sql) {
+let slowest = 0;   // ms of the slowest statement since the bite began
+function q(sql, tries = 2) {
   // One statement through the extension (tools/db.mjs). A bite that does not answer inside the timeout is retried once
   // after a pause (the DB may be busy with a snapshot tick or a Chrome restart); a second miss stops the run.
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < tries; attempt++) {
+    const at = Date.now();
     try {
       // process.execPath, not 'node': cron's PATH finds /usr/bin/node v18, which has no global WebSocket for db.mjs.
       const out = execFileSync('timeout', [String(QUERY_TIMEOUT_S), process.execPath, DIR + 'tools/db.mjs', '--json', sql], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+      slowest = Math.max(slowest, Date.now() - at);
       return JSON.parse(out);
     } catch (e) {
       const msg = String(e.stdout || '') + String(e.stderr || '') + String(e.message || '');
       if (/SQLITE_CORRUPT|malformed|disk image/i.test(msg)) { const err = new Error(msg.slice(0, 400)); err.corrupt = true; throw err; }
-      if (attempt === 0) { execFileSync('sleep', ['30']); continue; }
+      if (attempt < tries - 1) { execFileSync('sleep', ['30']); continue; }
       throw new Error(msg.slice(0, 400));
     }
   }
@@ -91,24 +98,35 @@ for (const t of tables) {
   if (!s || s.done) s = state[t] = { started: new Date().toISOString(), lo: 0, rows: 0, missing: {}, corrupt: [], done: false };
   log(`[${t}] ${cols.length} columns, ${idx.length} indexes checked, rowid ${s.lo}..${maxId}`);
   const readExpr = cols.map((c) => `total(length(CAST(${ident(c)} AS BLOB)))`).join(' + ');
+  let n = Math.max(1, Math.min(ROWS, s.bite || 100)), misses = 0;
   while (s.lo < maxId && Date.now() - t0 < MAX_MS) {
-    const lo = s.lo, hi = Math.min(maxId, lo + ROWS);
+    const lo = s.lo, hi = Math.min(maxId, lo + n);
+    slowest = 0;
     const range = `rowid > ${lo} AND rowid <= ${hi}`;
     try {
-      const r = q(`SELECT COUNT(*) AS n, ${readExpr} AS bytes FROM ${ident(t)} WHERE ${range}`)[0];
-      s.rows += Number(r?.n || 0);
+      const r = q(`SELECT COUNT(*) AS n, ${readExpr} AS bytes FROM ${ident(t)} WHERE ${range}`, 1)[0];
+      const found = {};
       for (const ix of idx) {
         const match = ix.cols.map((c) => `y.${ident(c)} IS x.${ident(c)}`).join(' AND ');
         const miss = Number(q(`SELECT COUNT(*) AS m FROM ${ident(t)} AS x WHERE x.${range}
-            AND NOT EXISTS (SELECT 1 FROM ${ident(t)} AS y INDEXED BY ${ident(ix.name)} WHERE ${match} AND y.rowid = x.rowid)`)[0]?.m || 0);
-        if (miss) { s.missing[ix.name] = (s.missing[ix.name] || 0) + miss; log(`[${t}] FINDING: ${miss} row(s) in rowid ${lo}..${hi} missing from index ${ix.name}`); corruptFound = true; }
+            AND NOT EXISTS (SELECT 1 FROM ${ident(t)} AS y INDEXED BY ${ident(ix.name)} WHERE ${match} AND y.rowid = x.rowid)`, 1)[0]?.m || 0);
+        if (miss) { found[ix.name] = miss; log(`[${t}] FINDING: ${miss} row(s) in rowid ${lo}..${hi} missing from index ${ix.name}`); corruptFound = true; }
       }
+      s.rows += Number(r?.n || 0);   // counted once the whole bite is through: a bite tried again must not count twice
+      for (const [k, m] of Object.entries(found)) s.missing[k] = (s.missing[k] || 0) + m;
+      misses = 0;
+      if (slowest < 700) n = Math.min(ROWS, n * 2); else if (slowest > 3000) n = Math.max(1, Math.floor(n / 2));
     } catch (e) {
-      if (!e.corrupt) { log(`[${t}] stopped at rowid ${lo}: ${e.message}`); save(); process.exit(1); }
+      if (!e.corrupt) {
+        if (++misses >= 4) { log(`[${t}] stopped at rowid ${lo}: ${e.message}`); save(); process.exit(1); }
+        s.bite = n = Math.max(1, Math.floor(n / 10));
+        log(`[${t}] no answer for rowid ${lo}..${hi}, again with ${n} rows: ${e.message.slice(0, 80)}`);
+        save(); execFileSync('sleep', ['30']); continue;
+      }
       s.corrupt.push({ lo, hi, error: e.message.slice(0, 200) }); corruptFound = true;
       log(`[${t}] FINDING: SQLITE_CORRUPT reading rowid ${lo}..${hi}: ${e.message.slice(0, 160)}`);
     }
-    s.lo = hi; save();
+    s.lo = hi; s.bite = n; save();
     if (PAUSE) execFileSync('sleep', [String(PAUSE / 1000)]);
   }
   if (s.lo >= maxId) { s.done = true; s.finished = new Date().toISOString(); save(); }
