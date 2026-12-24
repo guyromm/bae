@@ -16,6 +16,7 @@
   import TableBrowser from './lib/TableBrowser.svelte';
   import { readViewKey, writeViewKey } from './lib/view-state.js';
   import ConfigTab from './views/ConfigTab.svelte';
+  import SetupPanel from './views/SetupPanel.svelte';
   import HomeView from './views/HomeView.svelte';
   import EngineTargets from './views/EngineTargets.svelte';
   import EngineRecurring from './views/EngineRecurring.svelte';
@@ -481,14 +482,49 @@
 
   // Without Chrome's "Allow User Scripts" no collector runs and nothing says so: a new install collected nothing for days
   // (#37/16). Shown on every screen while an app is set to collect; it goes away by itself once the switch is on.
-  let scriptsOff = $state(false);
+  let scriptsOff = $state(false), scriptsKnown = $state(false);
   async function checkUserScripts() {
     try {
       const r = await chrome.runtime.sendMessage({ type: 'userscripts:state' });
+      scriptsKnown = typeof r?.on === 'boolean';
       if (r?.on !== false) { scriptsOff = false; return; }
+      if (pkg.length) { scriptsOff = true; return; }   // a package's apps are there to collect: say it before they are in
       const c = await query("SELECT 1 AS y FROM _meta WHERE key LIKE '%autocollect' AND value IN ('1','true') LIMIT 1");
       scriptsOff = (c.rows || c).length > 0;
     } catch { /* the worker is starting: the next round asks again */ }
+  }
+  const openScriptsSetting = () => chrome.tabs.create({ url: 'chrome://extensions/?id=' + chrome.runtime.id });
+
+  // SETTING UP (#37/16/1): the apps a package brings (bundled-apps.json) take about a minute to install, and until then
+  // screens are missing or empty. SetupPanel covers the page until they are in and "Allow User Scripts" is on. An app counts
+  // as in once the installer recorded it (_meta bundled_app:<slug>) or it is switched on.
+  let pkg = $state([]);                 // [{ slug, name, done }]
+  let pkgReady = $state(false);         // the engine has answered
+  let setup = $state(false), setupLate = $state(false), setupSkipped = $state(false);
+  const setupOn = $derived(setup && !setupSkipped);
+  async function watchSetup() {
+    let list;
+    try { const r = await fetch(chrome.runtime.getURL('bundled-apps.json')); if (!r.ok) return; list = await r.json(); } catch { return; }
+    const slugs = (Array.isArray(list) ? list : []).map((x) => x?.bundle?.slug).filter((s) => s && s !== 'engine');
+    if (!slugs.length) return;
+    pkg = slugs.map((slug) => ({ slug, name: slug.split('-').map((w, i) => (i ? w : w[0].toUpperCase() + w.slice(1))).join(' '), done: false }));
+    // A page opened long after the install must not flash this screen: it shows after the first answer, or after a second without one.
+    const slow = setTimeout(() => { setup = true; }, 1000), t0 = Date.now();
+    for (;;) {
+      try {
+        const ph = slugs.map(() => '?').join(',');
+        const r = await query(`SELECT substr(key, 13) AS s FROM _meta WHERE key IN (${ph}) UNION SELECT id FROM scraper WHERE enabled = 1 AND id IN (${ph})`, [...slugs.map((s) => 'bundled_app:' + s), ...slugs]);
+        const inn = new Set((r.rows || r).map((x) => x.s));
+        const before = pkg.filter((a) => a.done).length;
+        pkg = pkg.map((a) => ({ ...a, done: inn.has(a.slug) })); pkgReady = true;
+        const all = pkg.every((a) => a.done);
+        if (pkg.filter((a) => a.done).length !== before) syncApps();
+        if (!all) setup = true;
+        else { clearTimeout(slow); await checkUserScripts(); if (scriptsOff) setup = true; loadPrefixes(); return; }
+      } catch { /* the engine is starting */ }
+      setupLate = Date.now() - t0 > 4 * 60000;
+      await new Promise((r) => setTimeout(r, 2000));
+    }
   }
 
   onMount(async () => {
@@ -498,6 +534,7 @@
     // to the app too, as Back/Forward does, or it keeps showing the previous screen under the new URL.
     window.addEventListener('hashchange', onPopState);
     window.addEventListener('popstate', onPopState);   // browser Back/Forward through our pushState entries
+    watchSetup();
     // Draw the last known app list (and the screen in the URL) at once; loadApps() below confirms or corrects it.
     const cached = cachedApps();
     if (cached.length) { apps = cached; active = getHash() || defaultActive(); }
@@ -509,7 +546,7 @@
     checkEngineUpdate();
     setInterval(checkEngineUpdate, 60 * 60 * 1000);
     checkUserScripts();
-    setInterval(() => { if (!document.hidden) checkUserScripts(); }, 10000);
+    setInterval(() => { if (!document.hidden) checkUserScripts(); }, 5000);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) checkUserScripts(); });
     // Prefer the hash; else default to the first app once apps are known.
     active = getHash() || defaultActive();
@@ -662,15 +699,18 @@
       {/each}
     </div>
   </header>
-  {#if scriptsOff}
+  {#if scriptsOff && !setupOn}
     <div class="scripts-off" role="alert">
       <strong>Nothing is being collected.</strong>
       <span>Chrome is blocking it. Press the button and turn on <strong>Allow User Scripts</strong> on the page that opens.</span>
-      <button onclick={() => chrome.tabs.create({ url: 'chrome://extensions/?id=' + chrome.runtime.id })}>Open the setting</button>
+      <button onclick={openScriptsSetting}>Open the setting</button>
     </div>
   {/if}
 
-  <main>
+  {#if setupOn}
+    <div class="setup-wrap"><SetupPanel apps={pkg} ready={pkgReady} {scriptsOff} {scriptsKnown} late={setupLate} onOpenSetting={openScriptsSetting} onDone={() => { setupSkipped = true; }} /></div>
+  {/if}
+  <main class:behind={setupOn}>
     {#if active?.kind === 'tool'}
       {#if active.id === 'apps'}<AppsView />
       {:else if active.id === 'db'}<DbInfo />
@@ -759,8 +799,10 @@
      only thing that makes a user LOOK there, since MV3 means a stale extension never self-updates. */
   .updot { color: #d2802f; font-size: 15px; line-height: 1; margin-left: 5px; vertical-align: -1px; }
 
-  .scripts-off { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 10px 14px;
-    background: #b3261e; color: #fff; font-size: 14px; }
+  .scripts-off { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 16px; padding: 16px 18px;
+    background: #b3261e; color: #fff; font-size: 18px; }
+  .setup-wrap { flex: 1; overflow: auto; }
+  main.behind { display: none; }
   .scripts-off button { background: #fff; color: #b3261e; border: 0; border-radius: 5px; padding: 6px 12px; font-weight: 600; cursor: pointer; }
 
   :global(body) { margin: 0; background: #fafafa; font-family: system-ui, sans-serif; }
