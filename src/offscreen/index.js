@@ -1144,6 +1144,20 @@ async function initP2P() {
 const STORE_LIMIT_NEW_INSTALL = 20e9;
 function ap0Label(cfg) { return cfg?.autoPullPeer?.peer_label || null; }
 
+// DEVELOPERS THE PACKAGE TRUSTS (#37/16): bootstrap.json trustedDevelopers = ['gh:<GitHub account>', ...], chosen by whoever
+// made the package for this person. Same rows as the Trust button writes. Once per install, so taking the trust back holds.
+async function seedTrustedDevelopers() {
+  let list;
+  try { const r = await fetch(chrome.runtime.getURL('bootstrap.json')); if (!r.ok) return; list = (await r.json())?.trustedDevelopers; } catch { return; }
+  list = (Array.isArray(list) ? list : []).filter((d) => /^gh:[A-Za-z0-9-]{1,39}$/.test(d));
+  if (!list.length) return;
+  const run = async (type, payload) => { const r = await execWorker(type, payload); if (r?.error) throw new Error(r.error); return r; };
+  const mark = 'package_developers_seeded';
+  if ((await run('db:query', { sql: `SELECT 1 FROM _meta WHERE key = ?`, params: [mark] })).rows?.length) return;
+  await run('scraper:dev-trust-set', { slug: 'engine', answers: list.map((dev) => ({ dev, scope: 'trust' })), decided: false });
+  await run('db:exec', { sql: `INSERT INTO _meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING`, params: [mark, list.join(',')] });
+}
+
 // APPS INSIDE THE ZIP (#37/16): an app that no public room serves can come with the package itself. bundled-apps.json =
 // [{ bundle, meta }]: bundle is the app's git store (scraper:export-bundle; signatures are checked on import as for any
 // other), meta its first settings (only the app's own keys, only where unset). An app that is already here is left alone, so
@@ -1457,6 +1471,7 @@ async function boot() {
     await queryWorker(`INSERT INTO _meta (key, value) VALUES ('storage_persisted', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, [ok ? '1' : '0']);
   } catch {}
   try { await applyBootstrapConfig(); } catch {}   // seed auto-pull whitelist before P2P connects
+  try { await seedTrustedDevelopers(); } catch (e) { console.warn('[offscreen] trusted developers from the package failed:', e.message); }
   try { await installBundledApps(); } catch (e) { console.warn('[offscreen] bundled apps failed:', e.message); }
   try { await deriveLegacyConsumerScope(); } catch {}
   try {
