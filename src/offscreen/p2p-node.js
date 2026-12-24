@@ -33,6 +33,7 @@ import {
   normalizeTrustEntry, splitGates, isZipEntry, isZipLabel, zipHasApp, catalogForGate, engineCatalogForGate, isZipParent,
   zipDataInGrant, zipDataOutGrant, zipCodeInGrant, zipCodeOutAllowed, zipLabel, zipNamesApp, withPrivateApps,
 } from '../shared/zip-groups.js';
+import { changeTrustList } from '../shared/trust-store.js';
 
 // TURN relay for peers that can't establish direct ICE (e.g. same-LAN mDNS
 // obfuscation, symmetric NAT).
@@ -5362,12 +5363,9 @@ async function loadTrustSecrets() {
   return (Array.isArray(v) ? v : []).map(normalizeTrustEntry).filter(Boolean);
 }
 
-async function saveTrustSecrets(list) {
-  await _execWorker('db:exec', {
-    sql: `INSERT INTO _meta (key, value) VALUES ('p2p_trust_secrets', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
-    params: [JSON.stringify(list)],
-  });
-}
+// Every add and removal goes through here, one after the other (src/shared/trust-store.js).
+const changeTrustSecrets = (change) => changeTrustList(_queryWorker, (sql, params) => _execWorker('db:exec', { sql, params }),
+  (list) => change(list.map(normalizeTrustEntry).filter(Boolean)));
 
 // A REAL trust group member: full peer-wide trust, as before. A peer met only in a consumer zip's trust room is NOT
 // (zip labels are 'zip:<id>'); what it may do is decided per zip by the policy in src/shared/zip-groups.js.
@@ -6759,9 +6757,7 @@ async function handleMessage(msg) {
       } else if (msg.tables && typeof msg.tables === 'object') tables = msg.tables;
       const entry = normalizeTrustEntry({ kind: 'zip', zipId, role: 'parent', secret, apps, tables, parentName: displayName,
         note: msg.note || null, createdAt: new Date().toISOString() });
-      const list = await loadTrustSecrets();
-      list.push(entry);
-      await saveTrustSecrets(list);
+      await changeTrustSecrets((list) => [...list, entry]);
       await regateRooms(`zip ${zipId} created`);
       await syncTrustRooms();
       persistP2p('info', `zip ${zipId}: created (apps ${apps.join(',') || 'all'}${tables ? ', scoped tables' : ''}${entry.note ? ', for ' + entry.note : ''}); its rooms are joined, its secret is only in the zip`);
@@ -6785,9 +6781,7 @@ async function handleMessage(msg) {
       if (!label) return { error: 'label required' };
       if (isZipLabel(label)) return { error: "labels starting with 'zip:' are consumer zips (made by the zip builder)" };
       if (secret.length < 8) return { error: 'secret must be at least 8 characters' };
-      const list = (await loadTrustSecrets()).filter(t => t.label !== label);
-      list.push({ label, secret });
-      await saveTrustSecrets(list);
+      const list = await changeTrustSecrets((l) => [...l.filter(t => t.label !== label), { label, secret }]);
       await regateRooms(`trust group '${label}' set`);
       await syncTrustRooms();
       logMsg(`trust group '${label}' set (${list.length} group(s))`);
@@ -6795,10 +6789,8 @@ async function handleMessage(msg) {
       return { ok: true, groups: list.length };
     }
     case 'p2p:remove-trust-secret': {   // { label }
-      const list = await loadTrustSecrets();
-      const next = list.filter(t => t.label !== msg.label);
-      if (next.length === list.length) return { error: 'no such group' };
-      await saveTrustSecrets(next);
+      const next = await changeTrustSecrets((l) => (l.some(t => t.label === msg.label) ? l.filter(t => t.label !== msg.label) : null));
+      if (!next) return { error: 'no such group' };
       if (isZipLabel(msg.label)) {
         // REVOKE ONE ZIP (#37): its rooms are left below; rows it sent stay, attributed (zip_member). The marker keeps
         // a consumer's bootstrap.json from re-adding the group on its next boot. Purging its rows is a separate,

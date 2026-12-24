@@ -14,6 +14,7 @@
 
 import { cleanCollectSetup } from '../shared/collect-setup.js';
 import { tryPersistStorage } from '../shared/browser-caps.js';
+import { changeTrustList } from '../shared/trust-store.js';
 
 // PERSISTENT STORAGE (2026-10-28). The DB lives in OPFS, which Chrome treats as BEST-EFFORT storage unless the
 // origin is persistent: under disk pressure it EVICTS it. On dev-a the disk ran out at ~06:05Z, Chrome swapped
@@ -1255,22 +1256,18 @@ async function applyBootstrapConfig() {
     } catch (e) { console.warn('[offscreen] log secret bootstrap failed:', e.message); }
   }
 
+  const changeTrust = (change) => changeTrustList((sql, params) => execWorker('db:query', { sql, params }), (sql, params) => execWorker('db:exec', { sql, params }), change);
   // TRUST GROUP SECRETS — merged on EVERY boot, additively (a label already present is kept as-is; nothing
   // is ever removed), so a zip-provisioned install rejoins its trust groups even after an OPFS wipe.
   if (Array.isArray(cfg?.trustSecrets) && cfg.trustSecrets.length) {
     try {
-      const r = await execWorker('db:query', { sql: `SELECT value FROM _meta WHERE key='p2p_trust_secrets'`, params: [] });
-      let have = []; try { have = JSON.parse(r?.rows?.[0]?.value || '[]'); } catch {}
-      if (!Array.isArray(have)) have = [];
-      const labels = new Set(have.map(t => t?.label));
-      const add = cfg.trustSecrets.filter(t => t?.label && typeof t.secret === 'string' && t.secret.length >= 8 && !labels.has(t.label));
-      if (add.length) {
-        await execWorker('db:exec', {
-          sql: `INSERT INTO _meta (key, value) VALUES ('p2p_trust_secrets', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
-          params: [JSON.stringify([...have, ...add.map(t => ({ label: String(t.label).slice(0, 40), secret: t.secret }))])],
-        });
-        console.log(`[offscreen] bootstrap.json: added ${add.length} trust group(s): ${add.map(t => t.label).join(', ')}`);
-      }
+      let add = [];
+      await changeTrust((have) => {
+        const labels = new Set(have.map(t => t?.label));
+        add = cfg.trustSecrets.filter(t => t?.label && typeof t.secret === 'string' && t.secret.length >= 8 && !labels.has(t.label));
+        return add.length ? [...have, ...add.map(t => ({ label: String(t.label).slice(0, 40), secret: t.secret }))] : null;
+      });
+      if (add.length) console.log(`[offscreen] bootstrap.json: added ${add.length} trust group(s): ${add.map(t => t.label).join(', ')}`);
     } catch (e) { console.warn('[offscreen] trust secret bootstrap failed:', e.message); }
   }
 
@@ -1280,19 +1277,13 @@ async function applyBootstrapConfig() {
   // and keeping it removed needs the bootstrap file gone too (a re-provisioned zip).
   if (cfg?.zipGroup?.zipId && typeof cfg.zipGroup.secret === 'string' && cfg.zipGroup.secret.length >= 16) {
     try {
-      const r = await execWorker('db:query', { sql: `SELECT value FROM _meta WHERE key='p2p_trust_secrets'`, params: [] });
-      let have = []; try { have = JSON.parse(r?.rows?.[0]?.value || '[]'); } catch {}
-      if (!Array.isArray(have)) have = [];
       const zg = cfg.zipGroup;
       const label = 'zip:' + String(zg.zipId).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32);
       const revoked = (await execWorker('db:query', { sql: `SELECT value FROM _meta WHERE key = ?`, params: ['p2p_zip_revoked:' + label.slice(4)] }))?.rows?.[0]?.value;
-      if (!revoked && !have.some((t) => t?.label === label)) {
-        have.push({ label, secret: zg.secret, kind: 'zip', zipId: label.slice(4), role: 'child', apps: Array.isArray(zg.apps) ? zg.apps : [],
-          tables: zg.tables || null, parentName: zg.parentName || ap0Label(cfg), createdAt: new Date().toISOString() });
-        await execWorker('db:exec', {
-          sql: `INSERT INTO _meta (key, value) VALUES ('p2p_trust_secrets', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
-          params: [JSON.stringify(have)],
-        });
+      const added = !revoked && await changeTrust((have) => (have.some((t) => t?.label === label) ? null
+        : [...have, { label, secret: zg.secret, kind: 'zip', zipId: label.slice(4), role: 'child', apps: Array.isArray(zg.apps) ? zg.apps : [],
+          tables: zg.tables || null, parentName: zg.parentName || ap0Label(cfg), createdAt: new Date().toISOString() }]));
+      if (added) {
         console.log(`[offscreen] bootstrap.json: joined zip group ${label} (parent ${zg.parentName || ap0Label(cfg)})`);
       }
     } catch (e) { console.warn('[offscreen] zip group bootstrap failed:', e.message); }

@@ -21,6 +21,7 @@ import { existsSync, mkdirSync, cpSync, writeFileSync, readFileSync, rmSync } fr
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
+import WebSocket from 'ws'; // Node's own client closes the socket on the zip's ~14 MB reply
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const DIST = join(ROOT, 'dist');
@@ -165,7 +166,8 @@ async function main() {
   // a throwaway REAL trust group on A (assertion 6); its secret is random and never printed
   const realLabel = 'e2e-real-' + Date.now().toString(36);
   const realSecret = [...crypto.getRandomValues(new Uint8Array(24))].map((b) => b.toString(16).padStart(2, '0')).join('');
-  await sendMsg(PA, { type: 'p2p:set-trust-secret', label: realLabel, secret: realSecret });
+  const setReal = await sendMsg(PA, { type: 'p2p:set-trust-secret', label: realLabel, secret: realSecret });
+  if (!setReal?.ok) { finish(results, `A did not take the trust group: ${setReal?.error}`); return; }
   await insertRows(PA, 'e2e-pyr-a-', 5);
   log(`A = ${nameA}: 5 synthetic rows, real trust group ${realLabel}`);
 
