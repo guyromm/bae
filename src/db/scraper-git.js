@@ -484,7 +484,7 @@ export async function engineBuildRef(db, scraperId = 'engine', forSha = null) {
   return tip || { sha: b, builtFor: null };
 }
 
-export async function publicExportSet(db, slug) {
+export async function publicExportSet(db, slug, { zipNamed = false } = {}) {
   const summary = await repoSummary(db, slug);
   if (!summary?.head) throw new Error(`'${slug}' has no head to publish`);
   const { objects } = await loadRepo(db, summary.scraperId);
@@ -521,8 +521,9 @@ export async function publicExportSet(db, slug) {
   // A PRIVATE app's code goes to the public only where its root is listed on purpose (#37/16): without any graft row (a
   // consumer install) every enabled app used to be publishable, private ones included.
   const priv = ((await db.query(`SELECT COUNT(*) AS n FROM app_private WHERE app = $1`, [slug]))?.rows?.[0]?.n || 0) > 0;
-  if (priv && !slugRoots.has(roots[0])) throw new Error(`'${slug}' is a private app: not published`);
-  if (anyGraft && !slugRoots.has(roots[0])) {
+  // zipNamed: the asker is a verified member of a zip of ours that names this app, so it already holds the app (#37/16).
+  if (priv && !zipNamed && !slugRoots.has(roots[0])) throw new Error(`'${slug}' is a private app: not published`);
+  if (anyGraft && !zipNamed && !slugRoots.has(roots[0])) {
     throw new Error(`'${slug}' is not publishable: its history starts at ${roots[0].slice(0, 10)}, which is not a published root (private history)`);
   }
   const refs = [{ ref: 'refs/heads/master', sha: summary.head }, { ref: 'HEAD', sha: 'ref: refs/heads/master' }];
@@ -554,9 +555,9 @@ export async function publicExportSet(db, slug) {
   return { summary, keep, commits, root: roots[0], refs };
 }
 
-export async function exportBundle(db, slug, { publicOnly = false } = {}) {
+export async function exportBundle(db, slug, { publicOnly = false, zipNamed = false } = {}) {
   if (publicOnly) {
-    const pub = await publicExportSet(db, slug);
+    const pub = await publicExportSet(db, slug, { zipNamed });
     const objs = await exportObjects(db, pub.summary.scraperId, [...pub.keep]);
     return { slug: pub.summary.slug, scraperId: pub.summary.scraperId, tablePrefix: pub.summary.tablePrefix, head: pub.summary.head, objects: objs, refs: pub.refs };
   }
@@ -598,8 +599,8 @@ export async function objectIndex(db, slug) {
 }
 
 /** Plan a v2 transfer: refs + the missing objects grouped into parts by size. Reads sizes only, no content. */
-export async function exportBundlePlan(db, slug, have = [], { publicOnly = false } = {}) {
-  const pub = publicOnly ? await publicExportSet(db, slug) : null;
+export async function exportBundlePlan(db, slug, have = [], { publicOnly = false, zipNamed = false } = {}) {
+  const pub = publicOnly ? await publicExportSet(db, slug, { zipNamed }) : null;
   const summary = pub ? pub.summary : await repoSummary(db, slug);
   if (!summary) throw new Error(`scraper '${slug}' not in registry`);
   const haveSet = new Set((Array.isArray(have) ? have : []).filter((x) => typeof x === 'string' && OBJ_SHA.test(x)));
@@ -1398,10 +1399,10 @@ function parseCommitMeta(payload) {
  * genealogy analysis. Tiny vs a full bundle — just commit metadata, no trees/blobs.
  * Returns { scraperId, head, refs:[{ref,sha}], commits:[{sha,parents,subject,time}] }.
  */
-export async function exportGraph(db, slug, { publicOnly = false } = {}) {
+export async function exportGraph(db, slug, { publicOnly = false, zipNamed = false } = {}) {
   if (publicOnly) {
     // The public line only (see publicExportSet): the head's own history, no other refs.
-    const pub = await publicExportSet(db, slug);
+    const pub = await publicExportSet(db, slug, { zipNamed });
     const { objects } = await loadRepo(db, pub.summary.scraperId);
     const commits = [];
     for (const sha of pub.commits) {

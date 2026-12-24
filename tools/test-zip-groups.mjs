@@ -4,6 +4,7 @@
 import {
   normalizeTrustEntry, splitGates, catalogForGate, engineCatalogForGate, zipDataInGrant, zipDataOutGrant,
   zipCodeInGrant, zipCodeOutAllowed, zipRowProvenance, isZipLabel,
+  withPrivateApps, zipNamesApp,
 } from '../src/shared/zip-groups.js';
 
 let fail = 0;
@@ -27,6 +28,13 @@ ok(normalizeTrustEntry({ label: 'x', secret: 'short' }) === null, 'short secret 
 
 const cat = { displayName: 'peer-a', seeds: [{ table: 'fb_group_posts_snapshot' }, { table: 'fb_reactions_snapshot' }],
   rangeSeeds: [{ table: 'fb_reactions_snapshot' }], tables: [{ name: 'fb_group_posts_snapshot' }, { name: 'fb_reactions_snapshot' }] };
+{ const priv = [{ slug: 'bank', head: 'h' }], base = { scrapers: [{ slug: 'engine' }] };
+  const mk = (x) => normalizeTrustEntry({ kind: 'zip', zipId: 'z', role: 'parent', secret: S, apps: ['bank'], ...x });
+  const has = (e) => withPrivateApps(e, base, priv).scrapers.some((x) => x.slug === 'bank');
+  ok(has(mk({})), 'a zip that names a private app announces it to its members');
+  ok(!has(mk({ apps: ['facebook'] })) && !has(mk({ apps: [] })), 'a zip that does not name it, or names nothing, does not');
+  ok(!has(mk({ role: 'child' })) && !has(real) && !has(null), 'never by a child, in a real group or in a public room');
+  ok(base.scrapers.length === 1 && !zipNamesApp(real, 'bank'), 'the public catalog object itself is not changed'); }
 ok(catalogForGate(real, 'facebook', cat) === cat, 'real group: catalog unchanged');
 { const c = catalogForGate(parent, 'facebook', cat);
   ok(c.seeds.length === 1 && c.rangeSeeds.length === 0 && c.tables.length === 1, 'parent: only the zip tables advertised'); }
