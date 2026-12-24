@@ -9,6 +9,7 @@
 //   • bridges named runtime ports (e.g. 'llm-stream') for streaming features.
 // Config lives in the DB (_meta): remote_ui_url (wss://…/relay/ext) and remote_ui_token. Absent = off.
 // Reconnects with backoff forever, so it survives relay restarts, network blips and engine reboots.
+import { whereStopped } from '../shared/request-trace.js';
 
 const BCAST_RE = /(^|[:-])(state|progress|run-progress|download-done|done|chunk|share-state)$/;
 let queryWorker = null, ws = null, cfg = null, backoff = 1000, started = false;
@@ -59,17 +60,28 @@ function b64(buf) {
   return btoa(s);
 }
 
+let offTrace = () => null, rqSeq = 0;
+const RQ = Math.random().toString(36).slice(2, 8);   // per document, so a restarted offscreen page never reuses a number
+// Asks the service worker for its trace of a hung request and writes where it stopped (see request-trace.js).
+async function logHung(type, rq, sent) {
+  let sw;
+  try { const r = await Promise.race([chrome.runtime.sendMessage({ type: 'request-trace', rq }), new Promise((ok) => setTimeout(ok, 5000))]); if (r) sw = r.trace; } catch {}
+  const w = whereStopped({ sent, sw, off: sw?.portMsgId == null ? null : offTrace(sw.portMsgId) });
+  logRemote('warn', 'remote_ui.req_hung', `${type}: no answer; ${w.stop}`, { type, ms: Date.now() - sent, ...w.times });
+}
+
 async function handle(m) {
   if (m.t === 'req') {
     const type = String(m.msg?.type || '?'), t0 = Date.now();
     let timer, reply;
+    const rq = `${RQ}-${++rqSeq}`;
     try {
       const deadline = new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(`no answer from the extension in ${REQ_DEADLINE_MS / 1000}s`)), REQ_DEADLINE_MS); });
-      const result = await Promise.race([chrome.runtime.sendMessage(m.viewer == null ? m.msg : viewerMsg(m.viewer, m.msg)), deadline]);
+      const result = await Promise.race([chrome.runtime.sendMessage({ ...(m.viewer == null ? m.msg : viewerMsg(m.viewer, m.msg)), _rq: rq }), deadline]);
       reply = { t: 'res', rid: m.rid, ok: true, result };
     } catch (e) {
       reply = { t: 'res', rid: m.rid, ok: false, error: String(e?.message || e) };
-      if (Date.now() - t0 >= REQ_DEADLINE_MS) logRemote('warn', 'remote_ui.req_hung', `${type}: ${reply.error}`, { type, ms: Date.now() - t0 });
+      if (Date.now() - t0 >= REQ_DEADLINE_MS) logHung(type, rq, t0);
     } finally { clearTimeout(timer); }
     const ms = Date.now() - t0;
     if (!send(reply)) logRemote('warn', 'remote_ui.reply_dropped', `${type}: reply after ${ms} ms not delivered (relay socket not open)`, { type, ms });
@@ -118,8 +130,9 @@ async function connect() {
   ws.onerror = () => {};   // onclose follows and handles the retry
 }
 
-export function init(_queryWorker) {
+export function init(_queryWorker, _offTrace) {
   if (started) return; started = true;
+  if (_offTrace) offTrace = _offTrace;
   queryWorker = _queryWorker;
   // Broadcasts sent by OTHER contexts (the SW) arrive here; broadcasts THIS document sends do not
   // (a context never receives its own runtime messages), so tee our own sendMessage too.
