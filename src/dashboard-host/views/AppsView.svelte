@@ -130,16 +130,22 @@
     catch (e) { error = `could not copy: ${e.message}`; }
   }
   async function doDownloadUpdate() {
-    zipping = 'packaging the new version…'; error = ''; showUpdateHelp = true;
+    zipping = 'packaging the new version…'; error = '';
     try {
       const r = await buildSelfUpdateZip();
-      const size = `${(r.bytes / 1e6).toFixed(1)} MB`;
-      zipping = r.exact
-        ? `downloaded ${r.name} (${size}): extract it, then load that folder on chrome://extensions (steps below); your data stays`
-        : r.sameAsRunning
-          ? `downloaded ${r.name} (${size}): this is the build you are running; the build of ${String(r.wanted).slice(0, 7)} has not arrived yet (it comes over P2P), so installing this changes nothing`
-          : `downloaded ${r.name} (${size}): the newest build here (engine ${r.sha.slice(0, 7)}), newer than yours; the build of ${String(r.wanted).slice(0, 7)} has not arrived yet. Extract it, then load that folder on chrome://extensions (steps below); your data stays`;
-    } catch (e) { error = e.message; zipping = ''; }
+      if (r.none) {
+        zipping = r.exact ? 'You already have the newest version that has reached this computer.'
+          : `Version ${String(r.wanted).slice(0, 7)} exists, but its files have not arrived yet. Keep Chrome open and online, and try again in a few minutes.`;
+        return;
+      }
+      showUpdateHelp = true;
+      zipping = `Saved ${r.name} (${(r.bytes / 1e6).toFixed(1)} MB) to your Downloads. Now follow the steps below; your data stays.`
+        + (r.exact ? '' : ` (An even newer version, ${String(r.wanted).slice(0, 7)}, is still on its way.)`);
+    } catch (e) {
+      zipping = '';
+      if (/no published build/.test(e.message)) zipping = 'No newer version has reached this computer yet. Keep Chrome open and online, and try again in a few minutes.';
+      else error = e.message;
+    }
   }
   async function doDownloadSelf() {
     zipping = 'packaging…'; error = '';
@@ -628,9 +634,10 @@
       {#if engineDevs.length}{@render devList(engineDevs, 'the engine')}{/if}
     </div>
     <div class="actions">
+      <button onclick={doDownloadUpdate} disabled={!!zipping && zipping.startsWith('packaging')} title="The newest version of Bae that has reached this computer, with this install's own settings. Made here; nothing is sent.">⬇ Get the update zip</button>
       <label class="ai"><input type="checkbox" checked={autoInstall} onchange={toggleAutoInstall} /> auto-install peer apps (disabled)</label>
       <label class="ai" title="Advertise app CODE to peers even for apps you have not enabled, so they can be seeded onward. Never shares collected data — that rides on the per-app data rooms, which this does not affect. Apps always arrive disabled at the other end."><input type="checkbox" checked={shareDisabled} onchange={toggleShareDisabled} /> seed disabled apps to peers</label>
-      <button onclick={doDownloadSelf} disabled={!!zipping && zipping.startsWith('packaging')} title="Built, runnable extension (.zip) — unzip + Load unpacked. The consumer install. Carries no trust-group secrets.">⬇ Extension (.zip)</button>
+      <button onclick={doDownloadSelf} disabled={!!zipping && zipping.startsWith('packaging')} title="The version running here, for another person — not an update for this computer. Unzip + Load unpacked. The consumer install. Carries no trust-group secrets.">⬇ Zip for someone else</button>
       <button onclick={zbToggle} class:on={zbOpen} title="Choose the apps, tables and secrets a consumer zip hands its recipient">⚙ Build a consumer zip…</button>
       <button onclick={doDownloadDevEnv} disabled={!!zipping && zipping.startsWith('dev env')} title="Full engine dev env: a git repo with history + tools + tmux.sh. unzip → git checkout -f HEAD → npm install → ./build.sh">⬇ Dev env (.zip)</button>
       {#if zipping}<span class="zipmsg">{zipping}</span>{/if}
@@ -681,39 +688,41 @@
        extension updating itself, so a stale install stays stale FOREVER until the user re-installs by
        hand; without this banner nothing tells them, and they silently run old code (the exact case
        where a consumer zip shipped without the P2P switch and could not download apps at all). -->
-  {#if engineStale}
+  {#if engineStale || showUpdateHelp}
     <div class="update-banner">
       <div class="ub-head">
         <span class="ub-badge">Update available</span>
-        <strong>Your installed extension is out of date.</strong>
+        <strong>{engineStale ? 'Your installed extension is out of date.' : 'Install the zip you saved.'}</strong>
       </div>
-      <p class="ub-body">
+      {#if engineStale}<p class="ub-body">
         Running <code>{runningSha.slice(0, 7)}</code> · available <code>{engineHead.slice(0, 7)}</code>.
         If you let Bae update itself (the line at the top of this page), it installs this on its own. You can also
         install it by hand; it takes about a minute. <strong>Your database is not touched</strong> either way.
-      </p>
+      </p>{/if}
       <div class="ub-actions">
         <button class="ub-cta" onclick={doDownloadUpdate} disabled={!!zipping && zipping.startsWith('packaging')}>
-          ⬇ Download the new version (.zip)
+          ⬇ Get the update zip
         </button>
         <button class="ub-link" onclick={() => (showUpdateHelp = !showUpdateHelp)}>
           {showUpdateHelp ? 'Hide' : 'How do I install it?'}
         </button>
         {#if zipping}<span class="zipmsg">{zipping}</span>{/if}
-        {#if zipping.includes('chrome://extensions')}<button class="ub-link" onclick={() => openExtensions()}>Open chrome://extensions</button>{/if}
+        {#if showUpdateHelp}<button class="ub-link" onclick={() => openExtensions()}>Open chrome://extensions</button>{/if}
       </div>
       {#if showUpdateHelp}
         <ol class="ub-steps">
-          <li>Press <strong>Download the new version</strong> above. The .zip lands in your Downloads.</li>
-          <li><strong>Extract it</strong> into a folder that can stay, for example Documents/bae. Chrome runs the extension
-              from that folder: don't delete or move it later.</li>
+          <li>Press <strong>Get the update zip</strong> above. The .zip lands in your Downloads.</li>
+          <li><strong>Extract it</strong> into the folder Bae already runs from and let it replace the files. If you don't know
+              where that is, use a new folder that can stay, for example Documents/bae: Chrome runs Bae from there, so don't
+              delete or move it later.</li>
           <li>Open <button class="ub-link" onclick={() => openExtensions()}>chrome://extensions</button>
               <button class="ub-copy" onclick={copyExtensionsUrl} title="Copy the address" aria-label="Copy the address">{extCopied ? '✓ copied' : '⧉'}</button>
               (a new tab). <strong>Developer mode</strong>, top right, has to be on.</li>
-          <li>Press <strong>Load unpacked</strong>, top left, and choose the extracted folder (the one with manifest.json in
-              it). It replaces this version and keeps your data, also when the folder is a different one than before.
+          <li><strong>Same folder:</strong> press the round arrow on Bae's card. <strong>New folder:</strong> press <strong>Load
+              unpacked</strong>, top left, and choose the extracted folder (the one with manifest.json in it). Both replace this
+              version and keep your data.
               Never press <strong>Remove</strong> there: that deletes the data.
-              In some Chromes, dragging the .zip itself onto the page works too.</li>
+              </li>
           <li>This dashboard closes. Open it again from the extension's icon; this banner is gone.</li>
           <li>If nothing is collected afterwards, open <button class="ub-link" onclick={() => openExtensions(true)}>this extension’s Details</button>
               and check that <strong>Allow User Scripts</strong> is on.</li>

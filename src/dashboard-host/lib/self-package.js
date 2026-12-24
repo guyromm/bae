@@ -247,7 +247,7 @@ export async function buildConsumerZipFromStore({ trigger = true, scope = null }
  * carried over unchanged, so the update is the same install on newer code (same trust/zip groups, same parent). Dragging
  * it onto chrome://extensions keeps the extension id and therefore the database. When the newest engine's build has not
  * arrived, the zip is the newest build this install holds (12-17: refusing left a consumer with no zip at all); the
- * result says so (exact false, wanted = the engine whose build is missing, sameAsRunning when it is the running build).
+ * result says so (exact false, wanted = the engine whose build is missing). none = nothing newer than the running build is here.
  */
 export async function buildSelfUpdateZip({ trigger = true } = {}) {
   // A busy database (a big download being stored) can miss this request's time limit: ask again before giving up.
@@ -259,16 +259,20 @@ export async function buildSelfUpdateZip({ trigger = true } = {}) {
   }
   if (res?.error) throw new Error(/worker response lost/.test(res.error) ? 'the database is busy right now; try again in a few minutes' : res.error);
   if (!res?.files?.length) throw new Error('the new build has no files');
+  let running = null;
+  try { const t = await fetch(chrome.runtime.getURL('build-stamp.txt')); if (t.ok) running = Number(String(await t.text()).trim()) || null; } catch {}
+  const info = { sha: res.sha, exact: res.exact !== false, wanted: res.wanted || null };
+  // Nothing newer here: no file, because installing it would change nothing or go back a version.
+  if (res.stamp && running && res.stamp <= running) return { ...info, none: true };
   const zip = new JSZip();
-  for (const f of res.files) if (f.path !== 'bootstrap.json') zip.file(f.path, hexToBytes(f.hex));
-  try { const b = await fetch(chrome.runtime.getURL('bootstrap.json')); if (b.ok) zip.file('bootstrap.json', await b.text()); } catch { /* no bootstrap here */ }
+  // The files that belong to this install come along unchanged: its settings and secrets, and the apps its package brought.
+  const own = ['bootstrap.json', 'bundled-apps.json'];
+  for (const f of res.files) if (!own.includes(f.path)) zip.file(f.path, hexToBytes(f.hex));
+  for (const p of own) { let r = null; try { r = await fetch(chrome.runtime.getURL(p)); } catch { /* this install has none */ } if (r?.ok) zip.file(p, await r.text()); }
   const blob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
   const name = `bae-${String(res.sha).slice(0, 7)}.zip`;
   if (trigger) triggerDownload(blob, name);
-  let running = null;
-  try { const t = await fetch(chrome.runtime.getURL('build-stamp.txt')); if (t.ok) running = Number(String(await t.text()).trim()) || null; } catch {}
-  return { blob, sha: res.sha, fileCount: res.files.length, name, bytes: blob.size,
-           exact: res.exact !== false, wanted: res.wanted || null, sameAsRunning: !!(res.stamp && running && res.stamp === running) };
+  return { ...info, blob, fileCount: res.files.length, name, bytes: blob.size };
 }
 
 const _H2B = (() => { const m = {}; for (let i = 0; i < 256; i++) m[i.toString(16).padStart(2, '0')] = i; return m; })();
