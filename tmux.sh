@@ -413,6 +413,11 @@ start() {
     if [ -n "$pane_id" ]; then
         tmux send-keys -t "$pane_id" C-c 2>/dev/null
         sleep 0.5
+        # The first Ctrl-C a pane gets also ends the shell that wraps the worker, and the pane closes: the restart then went
+        # to nobody and the worker stayed dead behind a "started" (2026-12-24). Look again before typing.
+        [ "$(_pane_of "$name")" = "$pane_id" ] || pane_id=""
+    fi
+    if [ -n "$pane_id" ]; then
         tmux send-keys -t "$pane_id" " $cmd" Enter 2>/dev/null
     else
         tmux_run_in_pane "$name" "$cmd" "$win"
