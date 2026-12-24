@@ -730,6 +730,32 @@ async function onBoot() {
   // (toolbar action / chrome-extension://<id>/src/dashboard-host/host.html), never on its own.
 }
 chrome.runtime.onInstalled.addListener(onBoot);
+// FIRST STEPS OF A PACKAGE INSTALL (#37/16/1). Its user installs once and expects it to work: open the dashboard, whose setup
+// screen shows the apps going in and the one switch to turn on. Once per profile (an unpacked extension given on the
+// command line reports 'install' at every start), and only for a zip that brings its own apps.
+chrome.runtime.onInstalled.addListener(async (d) => {
+  try {
+    if (d.reason !== 'install' || !(await fetch(chrome.runtime.getURL('bundled-apps.json')).then((r) => r.ok, () => false))) return;
+    if ((await chrome.storage.local.get('setup_opened')).setup_opened) return;
+    await chrome.storage.local.set({ setup_opened: Date.now() });
+    await chrome.tabs.create({ url: chrome.runtime.getURL('src/dashboard-host/host.html') });
+  } catch (e) { console.warn('[background] setup page:', e?.message); }
+});
+// "ALLOW USER SCRIPTS" OFF = nothing collects. The dashboard says so on every screen; the toolbar icon says so when the
+// dashboard is closed (a red "!"). Called, not just looked at: after the switch is turned off the API object can remain in a
+// running worker and only the call fails. Another badge (CAP) is never overwritten or cleared.
+async function userScriptsOn() {
+  if (/firefox/i.test(navigator.userAgent)) return true;   // no such switch there
+  let on = true;
+  try { await chrome.userScripts.getScripts(); } catch { on = false; }
+  try {
+    const now = await chrome.action.getBadgeText({});
+    if (!on && !now) { await chrome.action.setBadgeText({ text: '!' }); await chrome.action.setBadgeBackgroundColor({ color: '#b3261e' }); await chrome.action.setTitle({ title: 'Nothing is being collected: turn on "Allow User Scripts"' }); }
+    else if (on && now === '!') { await chrome.action.setBadgeText({ text: '' }); await chrome.action.setTitle({ title: '' }); }
+  } catch {}
+  return on;
+}
+userScriptsOn();
 chrome.runtime.onStartup.addListener(onBoot);
 
 // CRITICAL: MV3 silently respawns the service worker (~30s idle) firing NO lifecycle
@@ -2502,10 +2528,9 @@ function handleRuntimeMessage(msg, sender, sendResponse) {
     fn(sender?.tab?.id, msg).then(sendResponse, (e) => sendResponse({ error: String(e?.message || e) }));
     return true;
   }
-  // Is "Allow User Scripts" on? Called, not just looked at: after the switch is turned off the API object can remain
-  // in a running worker and only the call fails.
+  // Is "Allow User Scripts" on? (see userScriptsOn)
   if (msg.type === 'userscripts:state') {
-    (async () => { await chrome.userScripts.getScripts(); return true; })().then(() => sendResponse({ on: true }), () => sendResponse({ on: false }));
+    userScriptsOn().then((on) => sendResponse({ on }));
     return true;
   }
   if (msg.type === 'worker:whoami') {
