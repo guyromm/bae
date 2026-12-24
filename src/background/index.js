@@ -1368,6 +1368,13 @@ chrome.alarms.create('register-collectors', { periodInMinutes: 1 });
 // connection idle in between. Snapshot lag is cheap (it catches up in one pass); lost capture is
 // permanent. If a pass ever exceeds 30min, raise this again rather than letting runs overlap.
 chrome.alarms.create('snapshot', { periodInMinutes: 30, delayInMinutes: 6 });
+// A package that brings its own apps (bundled-apps.json, #37/16) is a small personal install: its owner logs in and wants to
+// see the data now, not in 30 minutes, and a pass there takes milliseconds. Kept if it exists: this file runs again on
+// every worker wake, and re-creating an alarm restarts its wait. Runs never stack (the worker skips one already running).
+fetch(chrome.runtime.getURL('bundled-apps.json')).then((r) => r.ok, () => false).then(async (own) => {
+  if (!own) return chrome.alarms.clear('snapshot-soon');
+  if (!(await chrome.alarms.get('snapshot-soon'))) chrome.alarms.create('snapshot-soon', { periodInMinutes: 1, delayInMinutes: 1 });
+}).catch((e) => console.warn('[background] snapshot-soon alarm:', e?.message));
 // EXTERNAL PRIORITY LISTS (2026-10-16): refresh every configured _meta 'priority_list_url:<app>' (offscreen fetch,
 // see src/offscreen/priority-lists.js). Cheap no-op when none is configured. First run 3 min after boot.
 chrome.alarms.create('priority-lists', { periodInMinutes: 30, delayInMinutes: 3 });
@@ -1486,7 +1493,7 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
     await ensureOffscreen();
   } else if (alarm.name === 'ensure-worker-tabs') {
     await ensureWorkerTabsPresent();
-  } else if (alarm.name === 'snapshot') {
+  } else if (alarm.name === 'snapshot' || alarm.name === 'snapshot-soon') {
     try { await workerRequest({ type: 'snap:run' }, 600000); }
     catch (e) { console.warn('[background] snapshot alarm → worker failed:', e.message); }
   } else if (alarm.name === 'backfill-op') {
@@ -2493,6 +2500,12 @@ function handleRuntimeMessage(msg, sender, sendResponse) {
     const fn = globalThis.cachedMedia;
     if (!fn) { sendResponse({ error: 'media:cached: no CDP capture backend in this browser' }); return false; }
     fn(sender?.tab?.id, msg).then(sendResponse, (e) => sendResponse({ error: String(e?.message || e) }));
+    return true;
+  }
+  // Is "Allow User Scripts" on? Called, not just looked at: after the switch is turned off the API object can remain
+  // in a running worker and only the call fails.
+  if (msg.type === 'userscripts:state') {
+    (async () => { await chrome.userScripts.getScripts(); return true; })().then(() => sendResponse({ on: true }), () => sendResponse({ on: false }));
     return true;
   }
   if (msg.type === 'worker:whoami') {
