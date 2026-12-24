@@ -45,6 +45,15 @@ try {
   ok(db.read.file === 0, `file contents read: ${db.read.file}`);
   const some = sent.slice(0, 4), rest = await exportBundlePlan(db, 'engine', some, { publicOnly: true });
   ok(rest.parts.flat().length === sent.length - 4, 'what the asker holds is not sent again');
+  // A big store over a connection that dies after one part each time: every reconnect must get further, to the end.
+  const sizes = [...Array(60).keys()].map((i) => (i % 10 === 0 ? 1.5e6 : 60000)), id = (i) => String(i).padStart(40, '0');
+  const big = { query: async (sql) => ({ rows: /length\(content\)/.test(sql) ? sizes.map((n, i) => ({ sha: id(i), n })) : /FROM scraper_git_ref/.test(sql) ? [] : (await db.query(sql.replaceAll('$1', "'engine'"))).rows }) };
+  const p1 = await exportBundlePlan(big, 'engine', []), bytes = (p) => p.reduce((a, s) => a + sizes[Number(s)], 0);
+  ok(p1.parts.slice(0, 8).every((p) => bytes(p) <= 262144), `the first 8 parts are small: ${p1.parts.map((p) => Math.round(bytes(p) / 1000)).join(' ')} KB`);
+  ok(new Set(p1.parts.flat()).size === 60 && p1.parts.flat().length === 60 && p1.parts.every((p) => p.length === 1 || bytes(p) <= 4 * 1024 * 1024), 'every object once, no part over 4 MB');
+  const have = []; let rounds = 0;
+  while (have.length < 60 && rounds < 99) { have.push(...(await exportBundlePlan(big, 'engine', have)).parts[0]); rounds++; }
+  ok(have.length === 60, `one part per connection still finishes: ${rounds} connections`);
 } finally { rmSync(dir, { recursive: true, force: true }); }
 if (process.argv[2]) { const s = execFileSync('git', ['-C', process.argv[2], 'rev-parse', process.argv[3]], { encoding: 'utf8' }).trim(), db = store(process.argv[2], { 'refs/heads/ext-sqlite': s }), t = Date.now();
   const p = await exportBundlePlan(db, 'engine', [], { publicOnly: true }); console.log(`${p.parts.flat().length} objects, ${(p.missingBytes / 1e6).toFixed(0)} MB to send: ${Date.now() - t} ms, ${(db.read.bytes / 1e6).toFixed(1)} MB read`); }
