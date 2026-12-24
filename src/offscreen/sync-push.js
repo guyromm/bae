@@ -53,6 +53,7 @@ function dbLog(level, msg) {
 }
 
 import { ENGINE_OWNED_COLUMNS } from '../shared/app-schema.js';
+import { pgJson } from '../shared/pg-json.js';
 
 // Columns NEVER sent to a PostgREST remote. The remote table is a 1:1 schema: any column it lacks makes
 // PostgREST reject the WHOLE batch (PGRST204 "Could not find the 'x' column", HTTP 400) and stalls the
@@ -655,7 +656,7 @@ async function pushRemote(remote, drainHard = false) {
       // rows average ~40 KB, so a 2000-row batch was a 79.6 MB body. The proxy answered 413, the halved 38 MB retry
       // hung, and remote #5 stalled on 'Failed to fetch' / timeouts every tick. Bodies over PUSH_BODY_MAX are halved
       // here, before any request goes out.
-      const body = JSON.stringify(pushOpts.insert_rpc ? { p_table: pushOpts.insert_rpc, p_rows: payload } : payload);
+      const body = pgJson(pushOpts.insert_rpc ? { p_table: pushOpts.insert_rpc, p_rows: payload } : payload);
       if (body.length > PUSH_BODY_MAX && rowsToSend.length > 1) {
         const mid = Math.floor(rowsToSend.length / 2);
         const a = await sendBatch(rowsToSend.slice(0, mid));
@@ -1113,7 +1114,7 @@ export async function testInsertSpec(spec) {
         // would break the INSERT-ONLY role with a 403. A 409 duplicate is handled as success below.
         'Prefer': 'return=minimal',
       },
-      body: JSON.stringify(body),
+      body: pgJson(body),
     });
   } catch (e) { return { ok: false, error: `fetch: ${e.message}` }; }
   const text = await resp.text().catch(() => '');
@@ -1196,7 +1197,7 @@ export async function resendRows(remoteId, rowids) {
   const drop = rejectedColumns(remote.id);
   const post = (payload, tok) => fetch(remote.post_url, { method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${tok}`, 'Prefer': 'return=minimal' },
-    body: JSON.stringify(payload) });
+    body: pgJson(payload) });
   const send = async (rows) => {
     if (!rows.length) return { landed: 0, dup: 0 };
     const payload = rows.map((row) => { const r = mapRow(row, columnMapFor(remote), drop); r.synced_by = auth.email; return r; });
