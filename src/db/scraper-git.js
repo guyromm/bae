@@ -518,6 +518,10 @@ export async function publicExportSet(db, slug) {
     anyGraft = ((await db.query(`SELECT COUNT(*) AS n FROM p2p_code_graft`))?.rows?.[0]?.n || 0) > 0;
     slugRoots = new Set(((await db.query(`SELECT commit_sha FROM p2p_code_graft WHERE app = $1`, [slug]))?.rows || []).map((r) => r.commit_sha));
   } catch { /* no table: no grafts */ }
+  // A PRIVATE app's code goes to the public only where its root is listed on purpose (#37/16): without any graft row (a
+  // consumer install) every enabled app used to be publishable, private ones included.
+  const priv = ((await db.query(`SELECT COUNT(*) AS n FROM app_private WHERE app = $1`, [slug]))?.rows?.[0]?.n || 0) > 0;
+  if (priv && !slugRoots.has(roots[0])) throw new Error(`'${slug}' is a private app: not published`);
   if (anyGraft && !slugRoots.has(roots[0])) {
     throw new Error(`'${slug}' is not publishable: its history starts at ${roots[0].slice(0, 10)}, which is not a published root (private history)`);
   }

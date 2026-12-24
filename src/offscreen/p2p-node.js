@@ -1059,7 +1059,9 @@ async function refreshEngineCatalog() {
     const sres = await _execWorker('scraper:list-summaries', {});
     // A scoped consumer advertises only its scope's apps (12-17): it took 36 others before its scope was stored, and
     // their stale heads made a dev host's app-sync monitor try to merge from it. They stay installed, unadvertised.
-    scrapers = (sres?.scrapers || []).filter(s => (s.isEngine || s.enabled || shareDisabled) && (s.isEngine || appInConsumerScope(s.slug || s.id)));
+    // A private app is not announced at all (#37/16): the catalog goes to every stranger in the discovery room, and "this
+    // install has a bank app" is itself private. What is not in the catalog is not served in the public room either.
+    scrapers = (sres?.scrapers || []).filter(s => !s.private && (s.isEngine || s.enabled || shareDisabled) && (s.isEngine || appInConsumerScope(s.slug || s.id)));
   } catch { /* older worker / no scrapers — advertise none */ }
   // Log the count ONLY when it changes: this runs on every heartbeat, so logging unconditionally
   // would bury the log. A change here is exactly what you want to see after flipping the flag or
