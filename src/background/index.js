@@ -1525,7 +1525,15 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   } else if (alarm.name === 'ensure-worker-tabs') {
     await ensureWorkerTabsPresent();
   } else if (alarm.name === 'snapshot' || alarm.name === 'snapshot-soon') {
-    try { await workerRequest({ type: 'snap:run' }, 600000); }
+    // The every-minute pass (snapshot-soon) is for small installs, where it takes milliseconds. With a big app inside (Facebook:
+    // 10-20 s a pass on millions of rows, 12-24) it would keep the database busy, so it waits 20 times what the last pass took.
+    const { snap_last: last } = await chrome.storage.session.get('snap_last');
+    if (alarm.name === 'snapshot-soon' && last && Date.now() - last.end < 20 * last.ms) return;
+    const t0 = Date.now();
+    try {
+      const r = await workerRequest({ type: 'snap:run' }, 600000);
+      if (!r?.skipped) await chrome.storage.session.set({ snap_last: { end: Date.now(), ms: Date.now() - t0 } });
+    }
     catch (e) { console.warn('[background] snapshot alarm → worker failed:', e.message); }
   } else if (alarm.name === 'backfill-op') {
     // One chunk, then yield. Clears its own alarm when there is nothing left to fill, so this
