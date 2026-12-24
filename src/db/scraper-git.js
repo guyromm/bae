@@ -67,9 +67,10 @@ async function loadRepo(db, scraperId) {
 // The repo's COMMIT objects only, for ancestry walks. loadRepo reads every file version ever stored; for the engine that is
 // 551 MB of file contents turned into hex and back on the thread that owns the database, against 1 MB of commits. An
 // engine import did it up to five times, and the database answered nobody for 2.5-3 minutes (12-22).
-async function loadCommits(db, scraperId) {
+const loadCommits = (db, scraperId) => loadTypes(db, scraperId, ['commit']);
+async function loadTypes(db, scraperId, types) {
   const objects = new Map();
-  const o = await db.query(`SELECT sha, hex(content) AS hex FROM scraper_git_object WHERE scraper_id = $1 AND type = 'commit'`, [scraperId]);
+  const o = await db.query(`SELECT sha, hex(content) AS hex FROM scraper_git_object WHERE scraper_id = $1 AND (${types.map((t) => `type = '${t}'`).join(' OR ')})`, [scraperId]);
   for (const row of o.rows) {
     if (row.hex == null) throw new Error(`git object ${row.sha}: content unreadable`);
     objects.set(row.sha, hexToBytes(row.hex));
@@ -487,7 +488,9 @@ export async function engineBuildRef(db, scraperId = 'engine', forSha = null) {
 export async function publicExportSet(db, slug, { zipNamed = false } = {}) {
   const summary = await repoSummary(db, slug);
   if (!summary?.head) throw new Error(`'${slug}' has no head to publish`);
-  const { objects } = await loadRepo(db, summary.scraperId);
+  // Folders and commits only: a file is served by its id, its contents are never read here. Reading them (the engine: 670 MB
+  // against 6 MB) held the database 7-15 s each time an install asked for the engine, and the app updates waited (12-24).
+  const objects = await loadTypes(db, summary.scraperId, ['commit', 'tree']);
   const keep = new Set(), roots = [], commits = [];
   const stack = [summary.head], seenC = new Set();
   const addTree = async (t) => {

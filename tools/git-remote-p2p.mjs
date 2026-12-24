@@ -93,7 +93,7 @@ const local = {
       localHave = new Set(execFileSync('git', ['cat-file', '--batch-check=%(objectname)', '--batch-all-objects'],
         { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 }).split('\n').filter(Boolean));
     } catch { /* empty/new repo — pull everything */ }
-    const metas = sqlRows(`SELECT sha, length(hex(content)) AS hexlen FROM scraper_git_object WHERE scraper_id='${qq(sid)}' ORDER BY sha`)
+    const metas = sqlRows(`SELECT sha, 2 * length(content) AS hexlen FROM scraper_git_object WHERE scraper_id='${qq(sid)}' ORDER BY sha`)
       .filter((m) => !localHave.has(m.sha));
     let total = metas.length, wrote = 0;
     const writeObj = (sha, hex) => {
