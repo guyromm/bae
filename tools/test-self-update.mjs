@@ -27,7 +27,7 @@ const V1 = commit('alice', true), V2 = commit('alice', true), VB = commit('bob',
 const build = (who, sign, eng, text) => { const blob = g(who, false, ['hash-object', '-w', '--stdin'], text), man = g(who, false, ['hash-object', '-w', '--stdin'], '{"v":2}');
   const dist = g(who, false, ['mktree'], `100644 blob ${blob}\tapp.js\n100644 blob ${man}\tmanifest.json\n`), tree = g(who, false, ['mktree'], `040000 tree ${dist}\tdist\n`);
   return { sha: g(who, sign, ['commit-tree', ...(sign ? ['-S'] : []), tree], `b\n\nEngine-Sha: ${eng}\nBuild-Stamp: ${clock}999\n`), blob }; };
-const B2 = build('alice', true, V2, 'new code'), B2u = build('alice', false, V2, 'unsigned'), B2b = build('bob', true, V2, 'by bob'), BB = build('bob', true, VB, 'all bob');
+const B1 = build('alice', true, V1, 'old code'), B2 = build('alice', true, V2, 'new code'), B2u = build('alice', false, V2, 'unsigned'), B2b = build('bob', true, V2, 'by bob'), BB = build('bob', true, VB, 'all bob');
 const objs = []; for (const a of readdirSync(join(dir, '.git/objects')).filter((x) => x.length === 2)) for (const b of readdirSync(join(dir, '.git/objects', a))) objs.push([a + b, readFileSync(join(dir, '.git/objects', a, b))]);
 rmSync(dir, { recursive: true, force: true });
 const store = async ({ engine = V2, bref = B2.sha, running = V1, change = {} } = {}) => {
@@ -44,7 +44,8 @@ const STAMP = 1700000150 * 1000;   // the running build was made between V1 and 
 const ask = async (o, stamp = STAMP) => engineSelfUpdate(await store(o), stamp).catch((e) => ({ ready: false, why: 'ERR ' + e.message }));
 let r = await ask(); ok(r.ready && r.sha === V2 && r.files.map((f) => f.path).join() === 'app.js,manifest.json' && Buffer.from(r.files[0].hex, 'hex').toString() === 'new code', `a newer signed build is taken (${r.why || 'ready'})`);
 r = await ask({ running: V2 }); ok(!r.ready && r.why === 'current', 'the running version is not installed again');
-r = await ask({}, 1900000000000); ok(!r.ready && /older/.test(r.why), 'an engine older than the running build is never installed');
+r = await ask({ engine: V1, bref: B1.sha, running: V2 }, 1900000000000); ok(!r.ready && /older/.test(r.why), 'an engine older than the running one is never installed');
+r = await ask({}, 1900000000000); ok(r.ready, 'one merged while the running one was still building is newer all the same');
 r = await ask({ bref: B2u.sha }); ok(!r.ready && /signed/.test(r.why), 'an unsigned build is refused');
 r = await ask({ bref: B2b.sha }); ok(!r.ready && /signed/.test(r.why), "a stranger's build of our engine is refused");
 r = await ask({ engine: VB, bref: BB.sha }); ok(!r.ready && /signed/.test(r.why), "a stranger's engine is refused");
@@ -56,23 +57,29 @@ const { createSelfUpdate, safePath, writeOrder } = await import('../src/backgrou
 ok(!safePath('../x') && !safePath('a/../../x') && !safePath('/etc/x') && !safePath('a\\b') && !safePath('') && safePath('assets/a-B_1.wasm'), 'names that leave the folder are refused');
 ok(writeOrder(['manifest.json', 'build-stamp.txt', 'old.js', 'new.js'], new Set(['old.js'])).join() === 'new.js,old.js,manifest.json,build-stamp.txt', 'new names first, manifest and stamp last');
 const E = (o) => Object.entries(o).map(([path, t]) => ({ path, hex: Buffer.from(t).toString('hex') }));
-async function world({ permission = 'granted', tabs = [], build: b, disk = {}, userRound = 0, failAt = null } = {}) {
-  const files = { 'files.json': JSON.stringify({ files: ['old.js', 'same.js'] }), 'old.js': 'o', 'same.js': 's', 'manifest.json': 'm1', 'bootstrap.json': 'MINE', 'build-stamp.txt': '100', ...disk }, order = [], st = {}, log = []; let reloads = 0, running = 'v1', opened = 0;
+async function world({ permission: permission0 = 'granted', tabs = [], focused = [], build: b, disk = {}, userRound = 0, failAt = null } = {}) {
+  const files = { 'files.json': JSON.stringify({ files: ['old.js', 'same.js'] }), 'old.js': 'o', 'same.js': 's', 'manifest.json': 'm1', 'bootstrap.json': 'MINE', 'build-stamp.txt': '100', ...disk }, order = [], st = {}, log = []; let permission = permission0, reloads = 0, running = 'v1'; const opened = [];
   const dirAt = (pre) => ({ queryPermission: async () => permission, getDirectoryHandle: async (n) => dirAt(pre + n + '/'), removeEntry: async (n) => { delete files[pre + n]; },
     getFileHandle: async (n, o) => { const p = pre + n; if (!o?.create && !(p in files)) throw new Error('NotFound'); return { getFile: async () => ({ text: async () => files[p] }), createWritable: async () => { let v; return { write: async (x) => { if (failAt === p) throw new Error('disk full'); v = Buffer.from(x).toString(); }, close: async () => { files[p] = v; order.push(p); }, abort: async () => {} }; } }; } });
   const dir = dirAt('');
   globalThis.indexedDB = { open: () => { const q = {}; setTimeout(() => { q.result = { close() {}, transaction: () => ({ objectStore: () => ({ get: () => { const x = { result: permission === 'none' ? undefined : dir }; setTimeout(() => x.onsuccess()); return x; } }) }) }; q.onsuccess(); }); return q; } };
   globalThis.fetch = async () => ({ ok: true, text: async () => '100' });
-  globalThis.chrome = { runtime: { getURL: (p) => 'x://' + p }, storage: { local: { get: async (k) => ({ [k]: st[k] }), set: async (o) => Object.assign(st, structuredClone(o)) } }, tabs: { query: async () => tabs, create: async () => { opened++; } } };
+  globalThis.chrome = { runtime: { getURL: (p) => 'x://' + p }, storage: { local: { get: async (k) => ({ [k]: st[k] }), set: async (o) => Object.assign(st, structuredClone(o)) } }, tabs: { query: async () => tabs, create: async (o) => { opened.push(o); } }, windows: { getAll: async () => [1, 2].map((id) => ({ id, focused: focused.includes(id) })) } };
   const su = createSelfUpdate({ log: (l, m) => log.push(m), reload: async () => { reloads++; }, call: async (m) => (m.type === 'scraper:engine-self-update' ? (b || { ready: false, why: 'current' }) : { rows: /user_round_ms/.test(m.sql) ? [{ t: userRound }] : [{ value: running }] }) });
-  return { su, files, order, st, log, get reloads() { return reloads; }, get opened() { return opened; }, now: (v) => { running = v; } };
+  return { su, files, order, st, log, get reloads() { return reloads; }, get opened() { return opened; }, now: (v, p) => { running = v; if (p) permission = p; } };
 }
 const nb = { ready: true, sha: 'v2', from: 'v1', files: E({ 'files.json': '{"files":["same.js","a/new.js"]}', 'same.js': 's2', 'a/new.js': 'n', 'manifest.json': 'm2', 'build-stamp.txt': '200', 'bootstrap.json': 'THEIRS' }) };
 let w = await world({ build: nb }); r = await w.su.check();
 ok(r.state === 'written' && w.reloads === 1 && w.files['a/new.js'] === 'n' && w.files['manifest.json'] === 'm2' && w.order.at(-1) === 'build-stamp.txt', 'written and reloaded, the stamp last');
 ok(w.files['bootstrap.json'] === 'MINE', "the install's own bootstrap.json is kept"); ok(w.files['old.js'] === 'o', 'files of the old version stay until the new one runs');
 w.now('v2'); await w.su.started(); ok(!('old.js' in w.files) && w.files['same.js'] === 's2' && w.st.self_update.state === 'done', 'then only the old ones go');
-w = await world({ build: nb }); await w.su.check(true); w.now('v2'); await w.su.started(); ok(w.opened === 1, 'after "Update now" the dashboard opens again');
+const HOUR = 3600000, D = { url: 'x://src/dashboard-host/host.html#/?app=a&tab=b', windowId: 1, active: true };
+w = await world({ build: nb, tabs: [D], focused: [1] }); await w.su.check(true); w.now('v2'); await w.su.started(); ok(w.opened.length === 1 && w.opened[0].url === D.url && w.opened[0].active, 'after "Update now" the dashboard opens again on the same screen');
+w = await world({ build: nb, tabs: [{ ...D, lastAccessed: Date.now() - 3 * HOUR }], focused: [1] }); r = await w.su.check(); ok(r.state === 'waiting' && !w.order.length, 'a dashboard in front for hours is still in use');
+w.st.self_update.waitSince = Date.now() - 25 * HOUR; r = await w.su.check(); ok(r.state === 'written', '... but holds an update back for a day at most');
+w = await world({ build: nb, tabs: [{ ...D, lastAccessed: Date.now() - 3 * HOUR }, { ...D, active: false, lastAccessed: 1 }], focused: [2] }); r = await w.su.check(); w.now('v2'); await w.su.started(); ok(r.state === 'written' && w.opened.length === 2, 'dashboards left open in the background come back too');
+w = await world({ build: nb, userRound: Date.now() - 60000 }); await w.su.check(); w.st.self_update.waitSince = 1; r = await w.su.check(); ok(r.state === 'waiting', 'a round is never cut off, however long the wait');
+w = await world({ build: nb }); await w.su.check(); w.now('v2', 'prompt'); await w.su.started(); ok(w.st.self_update.state === 'done' && w.st.self_update.stale.includes('old.js') && 'old.js' in w.files, 'old files it may not remove yet are remembered');
 w = await world({ build: nb, permission: 'prompt' }); r = await w.su.check(); ok(r.state === 'prompt' && !w.order.length, 'nothing is written without the permission');
 w = await world({ build: nb, permission: 'none' }); r = await w.su.check(); ok(r.state === 'none' && !w.order.length && !w.reloads, 'an install without a picked folder does nothing');
 w = await world({ build: nb, tabs: [{ lastAccessed: Date.now() }] }); r = await w.su.check(); ok(r.state === 'waiting' && !w.order.length, 'it waits while the dashboard is in use'); r = await w.su.check(true); ok(r.state === 'written', '... unless the user presses the button');

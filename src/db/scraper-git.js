@@ -634,7 +634,10 @@ export async function engineSelfUpdate(db, runningStamp) {
   const br = await engineBuildRef(db, 'engine', sha);
   if (br.builtFor !== sha) return no('the build has not arrived');
   if (br.stamp && br.stamp === Number(runningStamp)) return no('current');
-  if (!((await commitTimeMs(db, 'engine', sha)) > Number(runningStamp))) return no('the engine here is older than the running one');
+  // Newer = committed after the running build was made, or descended from the running engine (one merged while the previous
+  // one was still building is a little older than that build).
+  if (!((await commitTimeMs(db, 'engine', sha)) > Number(runningStamp))
+    && !(await ancestorSet(await loadTypes(db, 'engine', ['commit']), sha, await loadGrafts(db, 'engine'))).has(from)) return no('the engine here is older than the running one');
   const t = await engineUpdateTrust(db, [sha, br.sha]);
   if (!t.ok) return no('not signed by a trusted developer');
   const objects = await loadVersion(db, 'engine', br.sha);
