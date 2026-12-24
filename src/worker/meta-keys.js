@@ -47,7 +47,7 @@ export const ENGINE_META_KEYS = [
     .map((pattern) => ({ pattern, type: 'string', kind: 'state', description: 'Runtime cursor / watermark / pace mark. Editing it by hand skips or repeats work.' })),
   ...['running_build', 'running_build_sha', 'sw_running_build', 'schema_version', 'storage_persisted', 'probe_write_test',
       'r_backup_last_id', 'rederived_tables', 'sync_push_rr_cursor', 'p2p_display_name', 'p2p_active_seeds', 'p2p_analyze_results',
-      'p2p_auto_download', 'p2p_completed_dl_keys', 'p2p_dl_resumable', 'p2p_last_attempt_tf', 'engine_migration_blocked']
+      'p2p_auto_download', 'p2p_completed_dl_keys', 'p2p_dl_resumable', 'p2p_last_attempt_tf', 'p2p_last_attempts', 'engine_migration_blocked']
     .map((key) => ({ key, type: 'string', kind: 'state', description: 'Runtime state kept by the engine.' })),
   // ---- clearable flags ----
   { pattern: '*_wall', type: 'json', kind: 'state', clearable: true, description: 'A collector stopped at a wall and needs a human: look, then clear it (collection-alarm).' },

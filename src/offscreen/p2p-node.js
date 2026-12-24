@@ -28,6 +28,7 @@ zstdReady().catch((err) => console.error('[p2p] zstd codec init failed', err));
 import { StreamDecoder } from '../shared/zstd-frames.js';
 import { createVirtualTorrent, createPreloadedStore, createFileStore, createOnDemandStore, SNAPSHOT_TABLES, setSnapshotTables, WT_TRACKERS, regenerateFrame, sha1Hex } from '../shared/virtual-torrent.js';
 import { selectRangeDownloads, rangeDiff, tableDiff, RANGE_DL_DEFAULTS, INGEST_RULE_VER, analysisStaleForRule2, verdictStaleForRule2, staleWholeTableKeys } from '../shared/range-download.js';
+import { mustWait, minDiffFor, noteAttempt, noteOutcome, parseAttempts } from '../shared/download-gate.js';
 import { planTableRanges, isDeltaSeed, isLegacyDelta, planLegacyDelta, deltaFoldRows, deltaCarriesNewRows } from '../shared/seed-ranges.js';
 import {
   normalizeTrustEntry, splitGates, isZipEntry, isZipLabel, zipHasApp, catalogForGate, engineCatalogForGate, isZipParent,
@@ -636,7 +637,6 @@ const NEW_SEED_RETRY_MS = 20 * 60 * 1000;
 // Any byte or a finished download clears it. A manual (boosted) download ignores it.
 const NO_DATA_BACKOFF_MAX_MS = 30 * 60 * 1000;
 const noDataStreak = new Map();              // infohash -> { n: attempts in a row with no new bytes, until: ms }
-const lastAttemptIH = new Map();             // table:flavor -> infohash of the last dispatched seed (in memory)
 const TRANSIENT_RETRY_MS = 90 * 1000;        // retry a transiently-failed (watchdog, 0-progress)
                                              // download after this short delay — long enough for
                                              // the DB contention that tripped the watchdog to pass,
@@ -709,7 +709,7 @@ function noteRangeWaits(entries, now) {
     persistP2p('info', `range wait ${shortTable(table)}: ${ws.length} range(s) waiting >= ${RANGE_WAIT_MIN_MS / 60000} min; ${parts.join('; ')}${ws.length > 6 ? '; ...' : ''}`);
   }
 }
-const lastAttemptTF = new Map();             // table:flavor → ms of last auto-download dispatch.
+const lastAttemptTF = new Map();             // table:flavor → its last whole-table/tail downloads by size, [{ms, rows, ih, done?, landed?}] (download-gate.js).
                                              // Rate-limits retries INCLUDING failed/timed-out analyses,
                                              // and survives invalidateStalePeerAnalysis (which clears
                                              // failedDlKeys on peer re-seed). Without this, a large ids
@@ -732,8 +732,6 @@ const STABILIZE_MODE = false;
 // analysis showing >= minDiffRows new/newer rows (computeDownloadQueue), so it is never a blind full copy.
 // A CODE default, not a _meta setting, so it survives a DB wipe by construction; _meta.p2p_auto_download
 // can still narrow it per table.
-const SMALL_DIFF_SEED_ROWS = 200_000;   // a seed this small is pulled on any new/newer row (see the minDiffRows gate)
-const SMALL_DIFF_SEED_BYTES = 32e6;     // ...and only if its file is this small (12-20: row count alone let 230 MB seeds through)
 const AUTO_DL_TABLE_DEFAULTS = { enabled: true, flavors: ['ids', 'data'], minDiffRows: 200, minIntervalMs: 120 * 60 * 1000 };
 let autoDownloadConfig = {};  // populated from _meta on init
 
@@ -1259,12 +1257,17 @@ async function getSnapCatalogTables(force = false) {
 // and the table stats from the TTL-cached snap:catalog.
 async function refreshDataCatalog(slug) {
   const seeds = [];
+  const chunkedTables = new Set([...closedRanges.values()].map((s) => s.table_name));
   for (const [seedId, entry] of activeTorrents) {
     const m = entry.seedMeta;
     if (tableToApp.get(m.table_name) !== slug) continue;   // not this app's data
     // D6: a chunked table advertises only its open TAIL in the legacy seeds[] (old peers keep getting every new row
     // and see one seed per table:flavor). Closed ranges get their own field in CL-5.
     if (Number(m.range_closed) === 1 || deltaRanges.has(seedId)) continue;   // deltas go in rangeSeeds[] only (#20)
+    // A delta whose whole-table seed was just retired for a new cut is no delta any more, and it went out here as if it
+    // were the whole table (12-24, #393/9): peers took the 8,716 newest rows for the table. Only a chunked table, one
+    // with closed ranges, offers an open tail here.
+    if (Number(m.range_lo) > 1 && !chunkedTables.has(m.table_name)) continue;
     seeds.push({
       id: seedId, table: m.table_name, flavor: m.flavor, rows: m.row_count,
       timeFrom: m.time_from, timeTo: m.time_to, createdAt: m.created_at,
@@ -3408,7 +3411,14 @@ function startDownload(peerId, peerSeed) {
   if (peerSeed.lo != null && peerSeed.hi != null) {
     rangeDl.set(dlKey, { infohash: peerSeed.infohash || null, pairInfohash: peerSeed.pairInfohash || null,
       table: peerSeed.table, flavor: peerSeed.flavor, lo: peerSeed.lo, hi: peerSeed.hi, seedId: peerSeed.id });
-  } else rangeDl.delete(dlKey);
+  } else {
+    rangeDl.delete(dlKey);
+    // Every whole-table/tail download goes on the table:flavor clock, a manual one too, so a failing one is not re-issued
+    // before the wait ends (download-gate.js mustWait).
+    const tf = `${peerSeed.table}:${peerSeed.flavor}`;
+    lastAttemptTF.set(tf, noteAttempt(lastAttemptTF.get(tf), { ms: Date.now(), rows: peerSeed.rows, ih: magnetInfoHash(peerSeed.magnet) }));
+    saveLastAttemptTF().catch(() => {});
+  }
 
   const dlLabel = `↓ ${peerLabel(peerId)}/${shortTable(peerSeed.table)}.${peerSeed.flavor}`;
   logMsg(`${dlLabel}: starting download (${(peerSeed.rows || 0).toLocaleString()} rows)...`);
@@ -4048,6 +4058,7 @@ async function runAnalyzeOnce(dlKey, fileName) {
       // after the schema was fixed. Still throttled by minIntervalMs, so a permanently bad seed
       // cannot spin.
       const transientWholeCallFailure = (!!ingestError || failed > 0) && inserted === 0;
+      if (!rinfo && !transientWholeCallFailure) noteDlOutcome(dlKey, fileName, { landed: inserted + (Number(ingestResult?.rederived) || 0) });
       // SHORT DATA FILE (2026-12-09, #393/3). A closed range's data file must hold every row its ids pair listed (same
       // rowid range, built together). A peer built 6+ data seeds without frames (11-22..12-03) whose files held 3-60% of
       // the rows; the receiver ingested what was there, recorded the range 'ingested' for good, and the rest never came
@@ -4173,6 +4184,7 @@ async function runAnalyzeOnce(dlKey, fileName) {
         // A closed range's analysis is keyed by its infohash: its data range (pairInfohash) is gated on THIS one.
         ...(rinfo ? { rangeInfohash: rinfo.infohash, pairInfohash: rinfo.pairInfohash, range: [rinfo.lo, rinfo.hi] } : {}),
       });
+      if (!rinfo) noteDlOutcome(dlKey, fileName);
       if (rinfo) {
         const diff = rangeDiff(analyzeResult);
         if (diff != null && diff < RANGE_DL_DEFAULTS.closedMinDiffRows) {
@@ -4295,27 +4307,6 @@ function invalidateStalePeerAnalysis(peerId, catalog) {
  * Returns candidates sorted by: boosted first, then largest-first.
  */
 function computeDownloadQueue() {
-  // Build set of table:flavor combos already completed (any peer)
-  const completedTF = new Set();
-  // Track latest completion time per table:flavor
-  const completedTFTime = new Map();
-  for (const dlKey of completedDlKeys) {
-    const r = analyzeResults.get(dlKey);
-    if (r?.rangeInfohash || rangeDl.has(dlKey)) continue;   // closed ranges never gate the whole-table/tail seeds
-    if (r?.fileName) {
-      const m = parseTransferName(r.fileName);
-      if (m) {
-        const tfKey = `${m.table}:${m.flavor}`;
-        completedTF.add(tfKey);
-        if (r.analyzedAt) {
-          const t = new Date(r.analyzedAt).getTime();
-          const prev = completedTFTime.get(tfKey) || 0;
-          if (t > prev) completedTFTime.set(tfKey, t);
-        }
-      }
-    }
-  }
-
   const now = Date.now();
   const candidates = [];
   // Iterate the DATA-room peers across all locally-enabled apps. A disabled/absent app has no data
@@ -4359,8 +4350,8 @@ function computeDownloadQueue() {
       const boosted = boostedDlKeys.has(dlKey);  // manual boost bypasses rate limits
 
       // Rate-limit ALL retries per table:flavor (incl. failed/timed-out analyses).
-      // The completedTF gate below only covers SUCCESSFUL analyses; a large ids file
-      // whose snap:analyze times out never reaches completedTF, so without this it
+      // A finished analysis is not required for the wait to count: a large ids file
+      // whose snap:analyze times out never finishes, so without this it
       // gets re-downloaded every tick (~4×/min), starving capture+snapshot. lastAttemptTF
       // is stamped at dispatch and is NOT cleared by invalidateStalePeerAnalysis.
       // A transiently-failed key (watchdog with 0 progress) retries on a SHORT interval — the
@@ -4372,23 +4363,12 @@ function computeDownloadQueue() {
       // or timeout that interrupted it cleared transientDlKeys (in-memory, keyed by the rotating peer id), and
       // waiting the full minIntervalMs would sit on hundreds of MB of verified pieces for hours.
       const resumableSeed = !!(_resumable && _resumable.has(magnetInfoHash(s.magnet)));
-      const seedIH = magnetInfoHash(s.magnet);
-      const newSeed = lastAttemptIH.has(tfKey) && lastAttemptIH.get(tfKey) !== seedIH
-        && (completedTFTime.get(tfKey) || 0) >= (lastAttemptTF.get(tfKey) || 0);
-      const effectiveInterval = ((transientDlKeys.has(dlKey) || resumableSeed) && !completedDlKeys.has(dlKey))
-        ? Math.min(TRANSIENT_RETRY_MS, tableCfg.minIntervalMs)
-        : newSeed ? Math.min(NEW_SEED_RETRY_MS, tableCfg.minIntervalMs) : tableCfg.minIntervalMs;
-      if (!boosted) {
-        const lastAttempt = lastAttemptTF.get(tfKey) || 0;
-        if (now - lastAttempt < effectiveInterval) continue;
-      }
-
-      // Skip if we already completed this table:flavor from another peer
-      // UNLESS enough time has elapsed (minIntervalMs) for a re-download
-      if (!boosted && completedTF.has(tfKey)) {
-        const lastTime = completedTFTime.get(tfKey) || 0;
-        if (now - lastTime < (newSeed ? Math.min(NEW_SEED_RETRY_MS, tableCfg.minIntervalMs) : tableCfg.minIntervalMs)) continue;
-      }
+      // The wait itself is decided in download-gate.js: 2 h for the same content, 20 min for a new seed after a finished
+      // one, and only a download of a like size counts (#393/9).
+      const attempts = lastAttemptTF.get(tfKey);
+      if (!boosted && mustWait({ attempts, seed: { rows: s.rows, ih: magnetInfoHash(s.magnet) }, nowMs: now,
+        intervalMs: tableCfg.minIntervalMs, newSeedMs: NEW_SEED_RETRY_MS, retryMs: TRANSIENT_RETRY_MS,
+        retry: transientDlKeys.has(dlKey) || resumableSeed })) continue;
 
       // minDiffRows: is THIS seed worth pulling? An ids analysis describes only the seed it analysed. The old gate took
       // the best diff of ANY ids analysis of the table, from any peer id and any seed. A stale analysis therefore
@@ -4420,7 +4400,7 @@ function computeDownloadQueue() {
         // barby_shows_snapshot analysed new=75 (one row not new) from 12-14 20:42Z on, and was never pulled. Any diff.
         // 12-19 (#393/2): a mid-sized seed with a small diff was never pulled either: a peer's 19,536-row daka90 seed analysed
         // new=14 five times in a day and its data seed was never fetched, so 12-15/12-17 rows stayed missing for days (same
-        // for lastminute 105k, fb_group_posts 74k). Ingesting a seed of up to SMALL_DIFF_SEED_ROWS takes seconds and
+        // for lastminute 105k, fb_group_posts 74k). Ingesting a seed of up to 200k rows takes seconds and
         // mostly skips rows already held, so any diff pulls it; the 200-row floor stays for the big seeds it exists for.
         // 12-20 (#37/13): rows are not cost. fb_marketplace_listing_details holds ~0.5 MB a row (the page HTML), so its
         // ~500-row, 230 MB seed was re-seeded every ~30 min with a few new rows and every peer pulled all of it each time:
@@ -4428,8 +4408,9 @@ function computeDownloadQueue() {
         // (the announced torrent size; an older peer that sends none is judged on rows alone). A big file with few rows
         // waits until a quarter of its rows are new or newer (never more than minDiffRows), so it still arrives, at most
         // a few times a day instead of every re-seed.
-        const smallSeed = s.rows > 0 && s.rows <= SMALL_DIFF_SEED_ROWS && !(Number(s.size) > SMALL_DIFF_SEED_BYTES);
-        const minDiff = smallSeed ? 1 : s.rows > 0 ? Math.min(tableCfg.minDiffRows, Math.ceil(s.rows / 4)) : tableCfg.minDiffRows;
+        // 12-24 (#393/9): and a gap under the limit closes by itself: any missing row pulls the seed once the last pull of
+        // that size is a day old (three days over 256 MB). See download-gate.js, which holds all of these rules.
+        const minDiff = minDiffFor({ attempts, seed: s, nowMs: now, minDiffRows: tableCfg.minDiffRows });
         if (tableDiff(t, { missing: rule2SpaceOk() }) < minDiff) continue;   // new + ingestable newer (keepsOneRowPerKey) + missing sightings (rule 2)
       }
 
@@ -4596,13 +4577,7 @@ function scheduleAutoDownloads() {
       if (c.range) {
         // A closed range is throttled by its own infohash, never by the table:flavor clock the tails use.
         rangeAttempted.set(c.seed.infohash || `${c.peerId}:${c.seed.id}`, Date.now());
-      } else {
-        // Stamp dispatch time per table:flavor so a failing/timed-out analyze can't be
-        // re-issued before minIntervalMs elapses (the gate in computeDownloadQueue).
-        lastAttemptTF.set(`${c.seed.table}:${c.seed.flavor}`, Date.now());
-        if (c.seed.magnet) lastAttemptIH.set(`${c.seed.table}:${c.seed.flavor}`, magnetInfoHash(c.seed.magnet));
-        saveLastAttemptTF().catch(() => {});
-      }
+      }   // anything else: startDownload recorded it on the table:flavor clock
       boostedDlKeys.delete(c.dlKey);  // consumed
     } catch (err) {
       failedDlKeys.set(c.dlKey, err.message);
@@ -4965,11 +4940,18 @@ async function loadCompletedDlKeys() {
   }
 }
 
-// ---- Persistence: per-table:flavor last auto-download attempt (retry rate-limit) ----
+// ---- Persistence: the last downloads per table:flavor (the wait before the next one) ----
+function noteDlOutcome(dlKey, fileName, outcome) {
+  const m = parseTransferName(fileName), ih = _dlInfohash.get(dlKey);
+  if (!m || !ih) return;
+  const tf = `${m.table}:${m.flavor}`;
+  lastAttemptTF.set(tf, noteOutcome(lastAttemptTF.get(tf), ih, outcome));
+  saveLastAttemptTF().catch(() => {});
+}
 async function saveLastAttemptTF() {
   try {
     await _queryWorker(
-      `INSERT INTO _meta (key, value) VALUES ('p2p_last_attempt_tf', $1)
+      `INSERT INTO _meta (key, value) VALUES ('p2p_last_attempts', $1)
        ON CONFLICT (key) DO UPDATE SET value = $1`,
       [JSON.stringify(Object.fromEntries(lastAttemptTF))]
     );
@@ -4980,14 +4962,11 @@ async function saveLastAttemptTF() {
 
 async function loadLastAttemptTF() {
   try {
-    const result = await _queryWorker(
-      `SELECT value FROM _meta WHERE key = 'p2p_last_attempt_tf'`, []
-    );
-    if (result?.rows?.[0]?.value) {
-      const obj = JSON.parse(result.rows[0].value);
-      for (const [k, v] of Object.entries(obj)) lastAttemptTF.set(k, Number(v) || 0);
-      logMsg(`loaded ${lastAttemptTF.size} auto-download attempt timestamps`);
-    }
+    // p2p_last_attempt_tf is the record before 12-24 (one time per table, no size); read once, until the new one exists.
+    const r = await _queryWorker(`SELECT key, value FROM _meta WHERE key IN ('p2p_last_attempts', 'p2p_last_attempt_tf')`, []);
+    const v = Object.fromEntries((r?.rows || []).map((x) => [x.key, x.value]));
+    for (const [k, a] of parseAttempts(v.p2p_last_attempts, v.p2p_last_attempt_tf)) lastAttemptTF.set(k, a);
+    if (lastAttemptTF.size) logMsg(`loaded the last downloads of ${lastAttemptTF.size} table files`);
   } catch (err) {
     logMsg(`loadLastAttemptTF failed: ${err.message}`);
   }

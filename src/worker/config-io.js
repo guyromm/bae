@@ -39,7 +39,7 @@ const ENGINE_ENTITIES = [
     strip: ['id', 'created_at'] },
   // Engine-global config _meta keys — an EXPLICIT ALLOWLIST of true user PREFERENCES only. A broad
   // prefix match (e.g. p2p_*) wrongly swept in RUNTIME STATE (p2p_active_seeds, p2p_completed_dl_keys,
-  // p2p_analyze_results, p2p_last_attempt_tf, download watermarks, …) which is NOT portable config.
+  // p2p_analyze_results, p2p_last_attempts, download watermarks, …) which is NOT portable config.
   // Add a key here only if it's a setting a user would want to carry between installs.
   { id: 'engine_meta', table: '_meta', key: ['key'], label: 'Engine settings (_meta)',
     metaFilter: (k) => ENGINE_META_CONFIG_KEYS.has(k) },
