@@ -2669,6 +2669,11 @@ async function recoverStagedDownloads() {
     const seenIH = new Set();
     for (const f of keep) {
       if (busy(f)) continue;
+      // SWITCHED OFF SINCE (2026-12-24, #1278/1): this path never asked the table's auto-download switch, so two files that
+      // had landed before the user turned a table off added 815,924 rows after the restart. The file is a copy of a
+      // peer's seed: switching the table on again, or a download by hand, fetches it anew.
+      const cfgT = getTableDlConfig(f.table);
+      if (!cfgT.enabled || !(cfgT.flavors || []).includes('data')) { await drop(f, `${f.table} is switched off for downloads: leftover removed, not ingested`); continue; }
       const seed = advertisedSeedFor(f);
       if (!seed && Date.now() - _stagedRecoverStart < STAGED_RECOVER_WAIT_MS) { again = true; continue; }   // catalogs not in yet
       const dlKey = `${f.peerId}:${f.seedId}`;
