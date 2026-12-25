@@ -1110,32 +1110,23 @@ async function armBotWallBackoff(markers, info) {
     + `closed ${info.closed || 0} tab(s). Backing off ${cooldownMin}min then retrying from a fresh tab `
     + `(markers: ${[...markers].sort().join(', ') || 'unknown'}).`);
 
-  // Persist for the dashboard/monitors + survive an SW respawn. Best-effort; never block the guard.
-  try {
-    await workerRequest({
-      type: 'db:exec',
-      sql: `INSERT INTO _meta (key,value) VALUES ('bot_wall_state', ?)
-              ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
-      params: [JSON.stringify({ at: new Date().toISOString(), slots: info.slots || [], closed: info.closed || 0, source: info.source,
-                                markers: [...markers], streak, cooldown_min: cooldownMin,
-                                retry_at: new Date(until).toISOString() })],
-    }, 10000);
-    // Durable per-marker cooldown so a boot after SW respawn still honours the back-off.
-    for (const mk of markers) {
-      await workerRequest({
-        type: 'db:exec',
-        sql: `INSERT INTO _meta (key,value) VALUES ('bot_wall_cooldown:' || ?, ?)
-                ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
-        params: [mk, String(until)],
-      }, 10000).catch(() => {});
-      await workerRequest({
-        type: 'db:exec',
-        sql: `INSERT INTO _meta (key,value) VALUES ('bot_wall_streak:' || ?, ?)
-                ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
-        params: [mk, JSON.stringify(_botWallStreak.get(mk))],
-      }, 10000).catch(() => {});
+  // Persist for the dashboard/monitors + survive an SW respawn, all in ONE transaction (2026-12-25, #162/19: written one by
+  // one, the first statement took over 10 s on a busy DB and the per-marker waits were skipped. The monitor then reported a
+  // missing tab, and a respawned service worker would have gone back to the site 40 min early). Not awaited: tried again
+  // while this back-off is still the current one; the in-memory cooldown stands meanwhile.
+  const upsert = (key, value) => ({ sql: `INSERT INTO _meta (key,value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, params: [key, value] });
+  const statements = [upsert('bot_wall_state', JSON.stringify({ at: new Date(now).toISOString(), slots: info.slots || [], closed: info.closed || 0,
+    source: info.source, markers: [...markers], streak, cooldown_min: cooldownMin, retry_at: new Date(until).toISOString() }))];
+  for (const mk of markers) statements.push(upsert('bot_wall_cooldown:' + mk, String(until)), upsert('bot_wall_streak:' + mk, JSON.stringify(_botWallStreak.get(mk))));
+  (async () => {
+    for (let i = 0; i < 5; i++) {
+      if (![...markers].every((mk) => _botWallCooldownUntil.get(mk) === until)) return;   // cleared or armed anew: its own write counts
+      const r = await workerRequest({ type: 'db:exec-batch', statements }, 30000).catch((e) => ({ error: e?.message || 'failed' }));
+      if (!r?.error) return;
+      await new Promise((res) => setTimeout(res, 5000));
     }
-  } catch { /* DB busy — the in-memory cooldown + console error still stand */ }
+    console.warn('[background] bot wall: the back-off could not be stored');
+  })();
 
   try {
     await chrome.action.setBadgeText({ text: 'CAP' });
