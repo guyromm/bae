@@ -278,6 +278,10 @@ while true; do
   else notify "$absent_msg"; DEFER_SIG="$stalled|$actions"; fi
   st_set last_actions "$actions"
   st_set last_ours "$ours"
+  # A PERSON IS LOGGING IN OR COLLECTING IN THIS CHROME (12-25: a restart took away a captcha page someone was solving).
+  # "Collect now" and the saved login leave their time in _meta (user-tab.js); within 45 min of it the restart waits.
+  person=$(cd "$DIR" && timeout 40 node tools/db.mjs -tA "SELECT COUNT(*) FROM _meta WHERE (key GLOB '*_collect_asked_ms' OR key GLOB '*_user_round_ms' OR key GLOB '*_user_login_ms') AND CAST(value AS INTEGER) > (strftime('%s','now') - 2700) * 1000" 2>/dev/null)
+  if [ "${person:-0}" -gt 0 ] 2>/dev/null; then say "Chrome restart waits: someone used Collect now within 45 min"; DEFER_NOTIFIED="${DEFER_NOTIFIED:-person}"; sleep "$EVENT_S"; continue; fi
   # A snapshot backup streams for hours over CDP; a Chrome restart kills it mid-dump and fails the whole day
   # (2026-10-09 05:27). Data safety outranks a P2P re-join — wait for the dump to finish.
   # Same for a RESTORE (2026-10-28): snap-restore.mjs / restore-config.mjs stream into the DB over CDP; a heal
