@@ -25,7 +25,7 @@ const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 // CDP debugging port(s) are discovered, never hardcoded. In priority order:
 //   1. CDP_PORT / CDP_PORTS env var      — explicit override (comma/space separated)
 //   2. CfT_PORT env var, then CfT_PORT from the nearest .env — the canonical port tmux.sh launches with
-//   3. --remote-debugging-port of running Chrome processes (/proc scan) — robust fallback
+//   3. only when neither names a port: --remote-debugging-port of running Chrome processes (/proc scan)
 // findDebugTarget probes these in order and stops at the first one exposing a usable
 // extension/yad2 page, so a stale browser on another port is skipped automatically.
 function candidatePorts() {
@@ -40,6 +40,10 @@ function candidatePorts() {
   // order: with a second Chrome running (the #35 consumer) every monitor probed THAT browser's DB.
   add(Number(process.env.CfT_PORT) || null);
   add(portFromEnvFile());
+  // NEVER ANOTHER BROWSER'S DATABASE (#1459, 2026-12-25). With a port configured, that is the only database meant. While the
+  // main Chrome was down for a rebuild, the /proc scan below found a throwaway test Chrome: a git push went into ITS store, was
+  // read back from there as stored, and was gone with it. Unreachable is an error the caller sees and retries.
+  if (ports.length) return ports;
   for (const p of portsFromProcesses()) add(p);
   return ports;
 }
