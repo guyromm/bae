@@ -581,17 +581,21 @@ console.log('[offscreen] ready, sqlite worker spawned');
 function queryWorker(sql, params = [], { lowPriority = false } = {}) {
   return new Promise((resolve, reject) => {
     let timer = null;
+    let queuedMs = 0;
     const enqueueAt = Date.now();
     const meta = {
       lowPriority,
       resolve: (data) => {
         clearTimeout(timer);
         const elapsed = Date.now() - enqueueAt;
+        // how long it sat in line before the worker got it: the P2P serving pause must not count it (serve-throttle.js)
+        if (lowPriority && data && typeof data === 'object') data.queuedMs = queuedMs;
         if (elapsed > 5000) console.log(`[offscreen] queryWorker took ${(elapsed/1000).toFixed(1)}s: ${sql.slice(0, 60)}`);
         resolve(data);
       },
       onDispatch: () => {
         const queueWait = Date.now() - enqueueAt;
+        queuedMs = queueWait;
         if (queueWait > 2000) console.log(`[offscreen] queryWorker waited ${(queueWait/1000).toFixed(1)}s in queue: ${sql.slice(0, 60)}`);
         timer = setTimeout(() => {
           meta.aborted = true;
