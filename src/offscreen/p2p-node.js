@@ -28,6 +28,7 @@ import { zstdReady, zDecompress } from '../shared/zstd-codec.js';
 zstdReady().catch((err) => console.error('[p2p] zstd codec init failed', err));
 import { StreamDecoder } from '../shared/zstd-frames.js';
 import { createVirtualTorrent, createPreloadedStore, createFileStore, createOnDemandStore, SNAPSHOT_TABLES, setSnapshotTables, WT_TRACKERS, regenerateFrame, sha1Hex } from '../shared/virtual-torrent.js';
+import { createServeThrottle } from '../shared/serve-throttle.js';
 import { selectRangeDownloads, rangeDiff, tableDiff, RANGE_DL_DEFAULTS, INGEST_RULE_VER, analysisStaleForRule2, verdictStaleForRule2, staleWholeTableKeys } from '../shared/range-download.js';
 import { mustWait, minDiffFor, noteAttempt, noteOutcome, parseAttempts } from '../shared/download-gate.js';
 import { planTableRanges, isDeltaSeed, isLegacyDelta, planLegacyDelta, deltaFoldRows, deltaCarriesNewRows } from '../shared/seed-ranges.js';
@@ -2866,7 +2867,7 @@ async function onDemandStoreFor(seedId, pieceLength, totalBytes, seedLabel) {
     logMsg(`${seedLabel}: serving ON DEMAND from the DB (${frames.length} frames, recipe verified per piece)`);
     return createOnDemandStore(pieceLength, {
       length: Number(totalBytes), frames,
-      regen: (f) => throttledRegen(() => regenerateFrame(_queryWorkerLow, rec.table_name, { ridLo: f.rowid_lo, ridHi: f.rowid_hi, cols, flavor: rec.flavor }), `${seedLabel} frame ${f.frame_no}`),
+      regen: (f) => throttledRegen(seedId, f.frame_no, seedLabel, (q) => regenerateFrame(q, rec.table_name, { ridLo: f.rowid_lo, ridHi: f.rowid_hi, cols, flavor: rec.flavor })),
       onMismatch: (f) => {
         persistP2p('warn', `seed #${seedId} (${rec.table_name}.${rec.flavor}) frame ${f.frame_no} no longer matches its hash: retiring the seed so it is re-cut`);
         try { if (activeTorrents.has(seedId)) deactivateSeed(seedId); } catch {}
@@ -2877,37 +2878,20 @@ async function onDemandStoreFor(seedId, pieceLength, totalBytes, seedLabel) {
   } catch (e) { persistP2p('warn', `seed #${seedId}: on-demand store unavailable (${e.message}); serving from the cache file`); return null; }
 }
 
-// SERVING THROTTLE (2026-11-04, the maintainer: "the ext is slowing down my system"). Measured on dev-a: the extension process
-// read 24 GB from disk in 34 min (~12 MB/s) while dev-b pulled ranges; every on-demand piece re-reads its frame's rows
-// from the DB and several seeds regenerated at once. Now: ONE frame regenerates at a time across all seeds, and after
-// each one we pause for SERVE_PAUSE_FACTOR x its duration, so serving uses at most ~1/(1+factor) of the DB connection
-// (default 2 -> about a third). Sync gets slower; the machine and capture stay responsive.
-// _meta p2p_serve_pause_factor tunes it (0 = no pause, never an off switch).
-let _regenChain = Promise.resolve();
+// SERVING THROTTLE (2026-11-04; the rules and their history: ../shared/serve-throttle.js). One frame regenerates at a time
+// across all seeds, with a pause of SERVE_PAUSE_FACTOR x its work before the next (default 2: serving uses at most about a
+// third of the DB connection). _meta p2p_serve_pause_factor tunes it (0 = no pause, never an off switch). A piece answered
+// after more than 10 s is logged with where the time went (#37/5): a peer drops the wire at 30 s.
 let _servePauseFactor = 2;
-// SLOW PIECES ARE LOGGED (#37/5, 2026-11-21). WebTorrent drops a wire whose piece request gets no answer within 30 s
-// (PIECE_TIMEOUT). 11-21 07:08Z an on-demand wire for fb_comments #239 dropped at 57% after ~45 s without progress,
-// while this host built another seed. One line per piece answered after more than 10 s says which part it was.
-// ANSWER FIRST, THEN PAUSE (#37/5, 2026-11-21). The pause used to sit inside the promise the asking peer waits on, so a
-// piece took queue + regen + 2 x regen: 11-21 12:12:45Z frame 47 of #239 regenerated in 13 s and was answered after
-// 38 s (26 s of it pause), past the 30 s timeout. The piece is now answered as soon as its regen finishes, and the pause
-// is a gap in the chain before the NEXT regen starts: the DB is paced exactly as before, the peer no longer waits for it.
-function throttledRegen(fn, label) {
-  const tq = Date.now();
-  let pause = 0;
-  const run = _regenChain.then(async () => {
-    const t0 = Date.now();
-    try { return await fn(); }
-    finally {
-      const ms = Date.now() - t0;
-      pause = _servePauseFactor > 0 ? ms * _servePauseFactor : 0;
-      const total = (t0 - tq) + ms;
-      if (total > 10_000) persistP2p('warn', `${label || 'on-demand piece'}: answered after ${Math.round(total / 1000)} s (queued ${Math.round((t0 - tq) / 1000)} s, regen ${Math.round(ms / 1000)} s; the next regen waits ${Math.round(pause / 1000)} s); a peer drops the wire at 30 s`);
-    }
-  });
-  const gap = () => (pause > 0 ? new Promise((r) => setTimeout(r, pause)) : undefined);
-  _regenChain = run.then(gap, gap);
-  return run;
+const _serve = createServeThrottle({ factor: () => _servePauseFactor });
+function throttledRegen(seedId, frameNo, seedLabel, regen) {
+  return _serve(async (waited) => regen(async (sql, params) => {
+    const r = await _queryWorkerLow(sql, params);
+    waited(r?.queuedMs || 0);
+    return r;
+  }), { wanted: () => (activeTorrents.get(seedId)?.torrent?.wires?.length || 0) > 0,
+    onSlow: (x) => { const s = (ms) => Math.round(ms / 1000);
+      persistP2p('warn', `${seedLabel} frame ${frameNo}: answered after ${s(x.total)} s (queued ${s(x.queued)} s, regen ${s(x.regen)} s of which ${s(x.waited)} s in line for the DB; the next regen waits ${s(x.pause)} s); a peer drops the wire at 30 s`); } });
 }
 async function refreshServeThrottle() {
   const v = await metaValue('p2p_serve_pause_factor');
