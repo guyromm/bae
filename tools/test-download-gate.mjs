@@ -28,7 +28,7 @@ const full = { rows: 294_283, ih: 'full2', size: 50e6 }, top = { rows: 8_716, ih
   t('a broken-off try goes after 90 s', mustWait({ attempts: a, seed: full, nowMs: T0 + 100_000, ...W, retry: true }), false);
 }
 { // small gaps
-  const a = noteAttempt([], { ms: T0, rows: 290_000, ih: 'd1' });
+  const a = noteOutcome(noteAttempt([], { ms: T0, rows: 290_000, ih: 'd1' }), 'd1');
   const m = (att, seed, h) => minDiffFor({ attempts: att, seed, nowMs: T0 + h * H, minDiffRows: 200 });
   t('49 rows wait on day one', m(a, full, 23), 200);
   t('any row after a day', m(a, full, 24), 1);
@@ -38,8 +38,20 @@ const full = { rows: 294_283, ih: 'full2', size: 50e6 }, top = { rows: 8_716, ih
   t('a pull that landed nothing waits a week', [m(none, full, 167), m(none, full, 168)], [200, 1]);
   t('one that landed rows: a day', m(noteOutcome(a, 'd1', { landed: 49 }), full, 24), 1);
   t('a small seed: any row, always', m(a, top, 0), 1);
-  t('few heavy rows: a quarter', m(noteAttempt([], { ms: T0, rows: 500, ih: 'x' }), { rows: 500, size: 230e6 }, 1), 125);
+  t('few heavy rows: a quarter', m(noteOutcome(noteAttempt([], { ms: T0, rows: 500, ih: 'x' }), 'x'), { rows: 500, size: 230e6 }, 1), 125);
   t('never pulled: any row', m([], full, 0), 1);
+}
+{ // the 12-25 case: the pull that was due broke off at 4.9 %
+  const big = { rows: 12_866, size: 440e6, ih: 'b1' };
+  const m = (att, min) => minDiffFor({ attempts: att, seed: big, nowMs: T0 + min * M, minDiffRows: 200 });
+  let a = noteAttempt([], { ms: T0, rows: big.rows, ih: big.ih });
+  t('broken off: any row takes it up again', m(a, 10), 1);
+  t('and after a restart', m(parseAttempts(JSON.stringify({ k: a })).get('k'), 10), 1);
+  t('its pace is still mustWait', [mustWait({ attempts: a, seed: big, nowMs: T0 + M, ...W, retry: true }), mustWait({ attempts: a, seed: big, nowMs: T0 + 2 * M, ...W, retry: true })], [true, false]);
+  t('finished: three days', m(noteOutcome(a, 'b1', { landed: 56 }), 10), 200);
+  for (let i = 1; i < 10; i++) a = noteAttempt(a, { ms: T0, rows: big.rows, ih: big.ih });
+  t('ten broken tries in a row: the normal wait', [a[0].tries, m(a, 10)], [10, 200]);
+  t('a finished one starts the count again', noteAttempt(noteOutcome(a, 'b1'), { ms: T0, rows: big.rows, ih: 'b2' })[0].tries, undefined);
 }
 { // the old record and a broken one
   const old = parseAttempts(null, JSON.stringify({ 'a:ids': T0 }));
