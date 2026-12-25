@@ -1086,6 +1086,7 @@ async function _p2pHandleMessage(msg) {
     // The lean view the dashboards poll every minute: same "not up yet" answer, not an error (every Chrome
     // restart logged a UI error from the FB dashboard's poll landing before P2P loaded, 2026-10-31).
     if (msg.type === 'p2p:peers') return { active: false, displayName: null, peers: {}, downloads: [] };
+    if (msg.type === 'p2p:setup') return { now: Date.now(), up: false };
     return { error: 'P2P not yet initialized' };
   }
   return _p2pModule.handleMessage(msg);

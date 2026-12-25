@@ -16,6 +16,7 @@
   import TableBrowser from './lib/TableBrowser.svelte';
   import { readViewKey, writeViewKey } from './lib/view-state.js';
   import ConfigTab from './views/ConfigTab.svelte';
+  import { readPackage, appName } from '../shared/setup-state.js';
   import SetupPanel from './views/SetupPanel.svelte';
   import SelfUpdateBar from './views/SelfUpdateBar.svelte';
   import HomeView from './views/HomeView.svelte';
@@ -497,35 +498,40 @@
   }
   const openScriptsSetting = () => chrome.tabs.create({ url: 'chrome://extensions/?id=' + chrome.runtime.id });
 
-  // SETTING UP (#37/16/1): the apps a package brings (bundled-apps.json) take about a minute to install, and until then
-  // screens are missing or empty. SetupPanel covers the page until they are in and "Allow User Scripts" is on. An app counts
-  // as in once the installer recorded it (_meta bundled_app:<slug>) or it is switched on.
+  // SETTING UP (#37/16/1, #37/17): a package names the apps it wants; their code comes over the network, a few minutes. Until
+  // they are in and "Allow User Scripts" is on, SetupPanel covers the page and says what is being waited for. An app counts
+  // as in when it is switched on, or was switched off by the user. Once every app was in, the engine closes the window
+  // (_meta p2p_bootstrap_pending goes), and this screen never comes back.
   let pkg = $state([]);                 // [{ slug, name, done }]
-  let pkgReady = $state(false);         // the engine has answered
-  let setup = $state(false), setupLate = $state(false), setupSkipped = $state(false);
+  let setup = $state(false), setupSkipped = $state(false), setupRaw = $state(null);
   const setupOn = $derived(setup && !setupSkipped);
+  async function sitesBlocked() {
+    try { return !(await chrome.permissions.contains({ origins: chrome.runtime.getManifest().host_permissions })); } catch { return false; }
+  }
   async function watchSetup() {
-    let list;
-    try { const r = await fetch(chrome.runtime.getURL('bundled-apps.json')); if (!r.ok) return; list = await r.json(); } catch { return; }
-    try { const b = await fetch(chrome.runtime.getURL('bootstrap.json')); if (b.ok) viewOnly = (await b.json())?.scope?.collect === false; } catch { /* no settings file: it collects */ }
-    const slugs = (Array.isArray(list) ? list : []).map((x) => x?.bundle?.slug).filter((s) => s && s !== 'engine');
-    if (!slugs.length) return;
-    pkg = slugs.map((slug) => ({ slug, name: slug.split('-').map((w, i) => (i ? w : w[0].toUpperCase() + w.slice(1))).join(' '), done: false }));
+    const want = await readPackage();
+    if (!want) return;
+    viewOnly = want.viewOnly;
+    const slugs = want.apps, ph = slugs.map(() => '?').join(',');
+    pkg = slugs.map((slug) => ({ slug, name: appName(slug), done: false }));
     // A page opened long after the install must not flash this screen: it shows after the first answer, or after a second without one.
-    const slow = setTimeout(() => { setup = true; }, 1000), t0 = Date.now();
+    const slow = setTimeout(() => { setup = true; }, 1000), openedAt = Date.now();
+    let ready = false, was = -1, closed = false;
     for (;;) {
       try {
-        const ph = slugs.map(() => '?').join(',');
-        const r = await query(`SELECT substr(key, 13) AS s FROM _meta WHERE key IN (${ph}) UNION SELECT id FROM scraper WHERE enabled = 1 AND id IN (${ph})`, [...slugs.map((s) => 'bundled_app:' + s), ...slugs]);
+        const r = await query(`SELECT id AS s FROM scraper WHERE (enabled = 1 OR user_disabled = 1) AND id IN (${ph})
+          UNION ALL SELECT '!closed' WHERE EXISTS (SELECT 1 FROM _meta WHERE key = 'bootstrap_applied') AND NOT EXISTS (SELECT 1 FROM _meta WHERE key = 'p2p_bootstrap_pending')`, slugs);
         const inn = new Set((r.rows || r).map((x) => x.s));
-        const before = pkg.filter((a) => a.done).length;
-        pkg = pkg.map((a) => ({ ...a, done: inn.has(a.slug) })); pkgReady = true;
-        const all = pkg.every((a) => a.done);
-        if (pkg.filter((a) => a.done).length !== before) syncApps();
-        if (!all) setup = true;
-        else { clearTimeout(slow); await checkUserScripts(); if (scriptsOff) setup = true; loadPrefixes(); return; }
+        closed = inn.has('!closed'); ready = true;
+        pkg = pkg.map((a) => ({ ...a, done: inn.has(a.slug) }));
       } catch { /* the engine is starting */ }
-      setupLate = Date.now() - t0 > 4 * 60000;
+      const n = pkg.filter((a) => a.done).length, all = n === pkg.length;
+      if (n !== was) { was = n; syncApps(); }
+      if (ready && (all || closed) && !setup) { clearTimeout(slow); await checkUserScripts(); if (!scriptsOff) { loadPrefixes(); return; } }
+      setup = true; clearTimeout(slow);
+      let p2p = null; try { p2p = await chrome.runtime.sendMessage({ type: 'p2p:setup' }); if (p2p?.error || !p2p?.up) p2p = null; } catch { /* starting */ }
+      setupRaw = { apps: pkg, ready, needScripts: !viewOnly || scriptsOff, scriptsKnown, scriptsOff, sitesOff: !viewOnly && await sitesBlocked(), openedAt, now: Date.now(), noData: want.noData, p2p };
+      if (setupSkipped) { loadPrefixes(); return; }
       await new Promise((r) => setTimeout(r, 2000));
     }
   }
@@ -713,7 +719,7 @@
   {#if !setupOn && !scriptsOff}<SelfUpdateBar newer={engineUpdate} />{/if}
 
   {#if setupOn}
-    <div class="setup-wrap"><SetupPanel apps={pkg} ready={pkgReady} needScripts={!viewOnly || scriptsOff} {scriptsOff} {scriptsKnown} late={setupLate} onOpenSetting={openScriptsSetting} onDone={() => { setupSkipped = true; }} /></div>
+    <div class="setup-wrap"><SetupPanel raw={setupRaw || { apps: pkg, ready: false, needScripts: !viewOnly, openedAt: Date.now() }} onOpenSetting={openScriptsSetting} onDone={() => { setupSkipped = true; }} /></div>
   {/if}
   <main class:behind={setupOn}>
     {#if active?.kind === 'tool'}

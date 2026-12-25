@@ -18,6 +18,8 @@
     getTrustGroups, setTrustSecret, removeTrustSecret,
   } from '../lib/p2p.js';
   import { installSteps } from '../../shared/person-zip.js';
+  import SetupPanel from './SetupPanel.svelte';
+  import { readPackage, setupView, appName } from '../../shared/setup-state.js';
   import { downloadExtensionZip, downloadDevEnv, downloadAppRepo, buildSelfUpdateZip } from '../lib/self-package.js';
   import { getHashParam, setHashParam } from '../lib/hashstate.js';
 
@@ -27,6 +29,30 @@
   let atab = $state(ATABS.some(([k]) => k === getHashParam('atab')) ? getHashParam('atab') : 'gallery');
   const afor = getHashParam('afor');   // the app that linked here (open-engine): its rows are highlighted
   function setTab(k) { atab = k; setHashParam('atab', k === 'gallery' ? '' : k); }
+  // STILL SETTING UP (#37/17/2): on an install made from a package, the setup screen's facts stay here while something is arriving
+  // or broken; read only while this page is open and visible.
+  let setupRaw = $state(null);
+  const setupShown = $derived(setupRaw && (() => { const v = setupView(setupRaw); return v.state !== 'ready' || v.problems.length || v.data?.busy; })());
+  onMount(() => {
+    let on = true;
+    (async () => {
+      const want = await readPackage(); if (!want) return;
+      const openedAt = Date.now(), ph = want.apps.map(() => '?').join(',');
+      for (; on; await new Promise((r) => setTimeout(r, 4000))) {
+        if (document.hidden) continue;
+        try {
+          const rows = (await query(`SELECT id, enabled, user_disabled FROM scraper WHERE id IN (${ph})`, want.apps)).rows;
+          const by = new Map(rows.map((x) => [x.id, x]));
+          const mine = want.apps.filter((s) => !by.get(s)?.user_disabled);   // one switched off by hand is not missing
+          const p2p = await chrome.runtime.sendMessage({ type: 'p2p:setup' });
+          const us = want.viewOnly ? null : await chrome.runtime.sendMessage({ type: 'userscripts:state' });
+          setupRaw = { apps: mine.map((slug) => ({ slug, name: appName(slug), done: !!by.get(slug)?.enabled })), ready: true, openedAt, now: Date.now(),
+            needScripts: !want.viewOnly, scriptsKnown: typeof us?.on === 'boolean', scriptsOff: us?.on === false, noData: want.noData, p2p: p2p?.up ? p2p : null };
+        } catch { /* the engine is starting: the next round asks again */ }
+      }
+    })();
+    return () => { on = false; };
+  });
   let engineRepo = $state(null);   // the 'engine' repo row (the RUNTIME, not an app)
   // The git sha the RUNNING extension was built from (_meta.running_build_sha, baked in at build
   // time by vite). Compared against the engine repo HEAD to detect a stale install.
@@ -214,7 +240,6 @@
   let zbTrust = $state(false);    // include trust-group secrets (credential)
   let zbLogs = $state(true);      // log readers' PUBLIC keys only; no secret
   let zbPerson = $state('');      // who the zip is for: file name + the name of its share on this page
-  let zbInside = $state(true);    // the apps' code goes into the zip, so they come on without a download
   let zbDevs = $state([]);        // [{ id, label, on }]: developers trusted here for every app
   let zbPrivate = $state([]);     // private apps: their data never travels over P2P
   let zbMade = $state(null);      // { name, person, steps } of the last zip
@@ -250,7 +275,7 @@
   const zbChosenTables = () => zbChosenApps().flatMap((slug) => zbAppTables(slug).filter((t) => zbTables[t]));
   async function doDownloadScoped() {
     const scope = { apps: zbChosenApps(), tables: zbChosenTables(), trustGroups: zbTrust === true, logShare: zbLogs, collect: zbCollect === true,
-      person: zbPerson.trim() || undefined, bundleApps: zbInside === true, trustedDevelopers: zbDevs.filter((d) => d.on).map((d) => d.id) };
+      person: zbPerson.trim() || undefined, trustedDevelopers: zbDevs.filter((d) => d.on).map((d) => d.id) };
     zbMade = null;
     if (!zbPerson.trim()) { error = 'Write who the zip is for: each person gets their own.'; return; }
     if (!scope.apps.length) { error = 'Choose at least one app for the zip.'; return; }
@@ -647,6 +672,7 @@
 {/snippet}
 
 <div class="apps">
+  {#if setupShown}<SetupPanel raw={setupRaw} compact onOpenSetting={() => chrome.tabs.create({ url: 'chrome://extensions/?id=' + chrome.runtime.id })} />{/if}
   <div class="header">
     <h2>Apps <span class="sub">scraper git-seeds — local & peer repos</span></h2>
     <div class="engine-rev" title="The engine (this extension) this install runs, and the newest engine it has received from peers">
@@ -669,8 +695,8 @@
   {#if zbOpen}
     <div class="zipb">
       <h3>Build a consumer zip</h3>
-      <p class="zb-sub">One zip for one person: the chosen apps come on by themselves, and only the chosen tables are downloaded
-        over P2P. None of this install's own settings or data are in it. The file holds that person's own share secret, so
+      <p class="zb-sub">One zip for one person: it names the chosen apps, which Bae fetches from this computer after installing, and only the
+        chosen tables are downloaded. This computer has to be on, with Chrome open, until they are in. None of this install's own settings or data are in it. The file holds that person's own share secret, so
         send it only to them.</p>
       <label class="zb-person">For <input type="text" bind:value={zbPerson} placeholder="name of the person" maxlength="40" /></label>
       <div class="zb-bulk">
@@ -693,7 +719,6 @@
         </div>
       {/each}
       <div class="zb-opts">
-        <label title="Off: the recipient fetches the apps from this install at the first start, which must be online then."><input type="checkbox" bind:checked={zbInside} /> put the apps inside the zip</label>
         {#each zbDevs as d (d.id)}
           <label title="Signed updates by this developer, for Bae and its apps, install there without asking"><input type="checkbox" bind:checked={d.on} /> updates by <strong>{d.label}</strong> install by themselves</label>
         {/each}
