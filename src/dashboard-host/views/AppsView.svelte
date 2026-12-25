@@ -261,7 +261,7 @@
         + (scope.trustGroups ? ', WITH trust-group secrets (treat the file as a credential)' : `; only for ${scope.person}: it holds their share secret`);
       if (r.skipped?.length) error = `WARNING: ${r.skipped.length} file(s) could not be read and were skipped (zip may be incomplete): ${r.skipped.slice(0, 5).join(', ')}${r.skipped.length > 5 ? '…' : ''}. A rebuild (./build.sh) refreshes files.json.`;
       if (r.bootstrapWarning) error = `NOTE: ${r.bootstrapWarning}`;
-      zbMade = { name: r.name, person: scope.person, steps: installSteps(r.name) };
+      zbMade = { name: r.name, person: scope.person, steps: installSteps(r.name, { collect: scope.collect }) };
     } catch (e) { error = e.message; zipping = ''; }
   }
   let zbCopied = $state(false);

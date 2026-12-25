@@ -2,7 +2,7 @@
   // FIRST STEPS OF A PACKAGE INSTALL (#37/16/1): a zip that brings its own apps needs about a minute to install them, and
   // Chrome's "Allow User Scripts" switch has to be turned on by hand. Until both are done this covers the page and says what
   // is happening, because a half-installed dashboard looks broken. Nothing is stored: every state is read from the engine.
-  let { apps = [], ready = false, scriptsOff = false, scriptsKnown = false, late = false, onOpenSetting = () => {}, onDone = () => {} } = $props();
+  let { apps = [], ready = false, needScripts = true, scriptsOff = false, scriptsKnown = false, late = false, onOpenSetting = () => {}, onDone = () => {} } = $props();
   const count = $derived(apps.filter((a) => a.done).length);
   const installing = $derived(!ready || count < apps.length);
 </script>
@@ -23,6 +23,7 @@
         {#if late && installing}<p class="late">This is taking longer than usual. Close Chrome completely, open it again and come back to this page. <button class="link" onclick={onDone}>Continue without the missing apps</button></p>{/if}
       </div>
     </li>
+    {#if needScripts}
     <li class:done={scriptsKnown && !scriptsOff} class:now={!installing && scriptsOff} class:red={scriptsOff}>
       <span class="mark">{scriptsKnown && !scriptsOff ? '✓' : '2'}</span>
       <div>
@@ -33,6 +34,7 @@
         {/if}
       </div>
     </li>
+    {/if}
   </ol>
   {#if !installing && !scriptsOff}<button class="big go" onclick={onDone}>Start</button>{/if}
 </div>

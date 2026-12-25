@@ -9,4 +9,5 @@ assert.equal(zipFileName(undefined, 'v1'), 'bae-v1.zip');
 assert.deepEqual(cleanDevelopers(['gh:some-dev', 'gh:some-dev', 'email:a@b.c', 'key:SHA256:x', 'gh:bad name', null]), ['gh:some-dev']);
 assert.deepEqual(cleanDevelopers('gh:x'), []);
 assert.ok(installSteps('bae-x.zip')[0].includes('bae-x.zip') && installSteps('x').some((s) => s.includes('Allow User Scripts')));
+assert.ok(!installSteps('x', { collect: false }).some((s) => /User Scripts|sign in/.test(s)) && installSteps('x', { collect: false }).length === 4);
 console.log('ok');
