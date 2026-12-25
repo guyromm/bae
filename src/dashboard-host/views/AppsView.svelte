@@ -325,7 +325,7 @@
   }
 
   onMount(() => {
-    mermaid.initialize({ startOnLoad: false, theme: 'default', securityLevel: 'loose', gitGraph: { showCommitLabel: true } });
+    mermaid.initialize({ startOnLoad: false, theme: 'default', securityLevel: 'strict', gitGraph: { showCommitLabel: true } });
     refresh().then(() => { if (zbOpen) zbLoad(); loadAccess(); });   // panel restored from the URL (zipb=1) needs the app list first
   });
 
