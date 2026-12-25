@@ -38,7 +38,7 @@ const EN = {
     offline: ['This computer is offline', 'Connect to the internet. Bae goes on by itself.'],
     relays: ['Can\'t reach the servers that connect Bae to the sender', 'Check the internet connection. A company network, a VPN or a firewall can block it: try another network, for example your phone\'s hotspot. Bae keeps trying.'],
     network: ['The sender answers, but the connection can\'t be opened', 'This network probably blocks direct connections. Turn off a VPN, or try another network, for example your phone\'s hotspot. Bae keeps trying.'],
-    sender: (n, t) => [`${n} is not online`, `Your apps come from ${n}'s computer, so it has to be on, with Chrome open. ${t ? `Last seen ${t}.` : 'Not seen yet from here.'} Bae goes on by itself when it is back.`],
+    sender: (n, t) => ['The sender\'s computer is not online', `Your apps come from the computer of whoever gave you Bae (its name there: ${n}). It has to be on, with Chrome open. ${t ? `Last seen ${t}.` : 'Not seen yet from here.'} Bae goes on by itself when it is back.`],
     disk: (f) => ['Not enough free disk space', `Data downloads are paused${f != null ? ` (${mb(f)} free for Chrome)` : ''}. Free some space on this computer. Bae goes on by itself.`],
     limit: (l) => ['The storage limit is reached', `Bae stopped downloading data at its limit of ${mb(l)}. You can raise it under P2P, Auto-download.`],
     sites: ['Chrome doesn\'t let Bae read the sites it collects from', 'Press the button and set “Site access” to “On all sites”.'],
@@ -64,7 +64,7 @@ const HE = {
     offline: ['המחשב לא מחובר לאינטרנט', 'יש להתחבר לאינטרנט. Bae תמשיך לבד.'],
     relays: ['אין גישה לשרתים שמחברים את Bae למחשב השולח', 'כדאי לבדוק את החיבור לאינטרנט. רשת של מקום עבודה, VPN או חומת אש יכולים לחסום: אפשר לנסות רשת אחרת, למשל נקודה חמה מהטלפון. Bae ממשיכה לנסות.'],
     network: ['המחשב השולח עונה, אבל אי אפשר לפתוח חיבור', 'כנראה הרשת הזאת חוסמת חיבורים ישירים. אפשר לכבות VPN או לנסות רשת אחרת, למשל נקודה חמה מהטלפון. Bae ממשיכה לנסות.'],
-    sender: (n, t) => [`המחשב ${n} לא מחובר`, `האפליקציות מגיעות מהמחשב ${n}, ולכן הוא צריך לפעול עם כרום פתוח. ${t ? `נראה לאחרונה ${t}.` : 'עוד לא נראה מכאן.'} Bae תמשיך לבד כשהוא יחזור.`],
+    sender: (n, t) => ['המחשב השולח לא מחובר', `האפליקציות מגיעות מהמחשב של מי שנתן לך את Bae (השם שלו שם: ${n}). הוא צריך לפעול, עם כרום פתוח. ${t ? `נראה לאחרונה ${t}.` : 'עוד לא נראה מכאן.'} Bae תמשיך לבד כשהוא יחזור.`],
     disk: (f) => ['אין מספיק מקום פנוי בדיסק', `הורדת הנתונים מושהית${f != null ? ` (‎${mb(f)}‎ פנויים לכרום)` : ''}. יש לפנות מקום במחשב. Bae תמשיך לבד.`],
     limit: (l) => ['הגענו למגבלת האחסון', `Bae הפסיקה להוריד נתונים במגבלה של ‎${mb(l)}‎. אפשר להגדיל אותה תחת P2P, Auto-download.`],
     sites: ['כרום לא מרשה ל-Bae לקרוא את האתרים שמהם היא אוספת', 'לוחצים על הכפתור ובוחרים תחת “Site access” את “On all sites”.'],
@@ -123,6 +123,6 @@ export function setupView(s, lang) {
     apps: s.apps.map((a) => ({ ...a, text: text(a) })),
     data: s.noData ? null : { busy: busyData, pct: d.totalBytes ? Math.min(100, Math.floor(100 * d.doneBytes / d.totalBytes)) : null,
       text: d.total ? L.dataNow(d) : !done ? L.dataLater : p?.sender?.online ? L.dataNone : L.dataWait, note: busyData ? L.dataMore : '' },
-    problems, moved: waiting && moved && !stalled ? L.moved(L.ago(now - moved)) : '',
+    problems, moved: waiting && moved && !stalled && p?.sender?.online ? L.moved(L.ago(now - moved)) : '',
   };
 }

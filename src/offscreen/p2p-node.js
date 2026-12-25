@@ -1034,6 +1034,12 @@ function broadcastState() {
 // HOW FAR EACH APP'S CODE IS (#37/17/2), for the setup screen: slug -> { phase: asked|part|installing|failed, part, parts, at, error }.
 const codeProgress = new Map();
 const codeMoved = (slug, phase, more = {}) => { if (slug && slug !== 'engine') codeProgress.set(slug, { ...(codeProgress.get(slug) || {}), error: null, ...more, phase, at: Date.now() }); };
+// The worker answers a failure as { error }, it does not throw: unread, an app that could not be switched on looked installed.
+async function bootstrapEnable(slug) {
+  const r = await _execWorker('scraper:enable', { slug });
+  if (r?.error) throw new Error(r.error);
+  codeProgress.delete(slug);
+}
 let _requestScraperRepo = null;  // (peerId, slug) → request a peer's scraper repo
 let _requestPeerGraph = null;    // (peerId, slug) → Promise<graph>  (genealogy analyze)
 const _graphWaiters = new Map(); // reqId → resolver
@@ -1934,7 +1940,7 @@ function wireCodeRoom(room, kind) {
     codeMoved(bundle?.slug, 'installing');
     try {
       let r;
-      try { r = await _execWorker('scraper:import-bundle', { bundle, peerId }); }
+      try { r = await _execWorker('scraper:import-bundle', { bundle, peerId }); if (r?.error) throw new Error(r.error); }
       catch (e) { if (/without a valid signature/.test(e.message)) await distrustPeerCode(peerId, bundle?.slug, e.message); throw e; }
       if (badCommitsWhy(r?.heldForTrust)) await distrustPeerCode(peerId, r.slug, badCommitsWhy(r.heldForTrust));
       logMsg(`received scraper '${r.slug}'@${String(r.head).slice(0,8)} from ${peerLabel(peerId)}: ${r.objImported} new objects${r.newlyRegistered ? ' (registered, disabled — awaiting consent)' : ''}`);
@@ -1969,7 +1975,7 @@ function wireCodeRoom(room, kind) {
       } else if (!ud && isPeerWideWhitelisted(peerId) && shouldAutoPull(peerId, r.slug) && (await bootstrapPending())) {
         try {
           logMsg(`bootstrap auto-enable: '${r.slug}' from ${peerLabel(peerId)} (fresh-instance provisioning) — instantiate + collect`);
-          await _execWorker('scraper:enable', { slug: r.slug });
+          await bootstrapEnable(r.slug);
         } catch (e) { codeMoved(r.slug, 'failed', { error: e.message }); logMsg(`bootstrap auto-enable '${r.slug}' failed: ${e.message}`); }
       } else {
         logMsg(`received '${r.slug}' from ${peerLabel(peerId)} — stored (NOT enabled; enabling is a local user action)`);
@@ -5769,7 +5775,7 @@ async function maybeAutoPullMerge(peerId, catalog) {
     if (!localEnabled && !localUserDisabled && isPeerWideWhitelisted(peerId) && (await bootstrapPending())) {
       try {
         logMsg(`bootstrap auto-enable: installed-but-disabled '${localSlug}' (fresh-instance provisioning) — instantiate + collect`);
-        await _execWorker('scraper:enable', { slug: localSlug });
+        await bootstrapEnable(localSlug);
         await refreshInstalledSlugs(); await syncDataRooms(); await refreshAndBroadcast(); broadcastState();
       } catch (e) { codeMoved(localSlug, 'failed', { error: e.message }); logMsg(`bootstrap auto-enable '${localSlug}' failed: ${e.message}`); }
     }
@@ -6420,15 +6426,21 @@ const AUTO_PULL_SWEEP_MS = 5 * 60 * 1000;
 // AN APP THAT STOPPED ARRIVING IS ASKED FOR AGAIN (#37/17/2). A new app's request was sent once per head: when the connection
 // died before its last part, nothing asked again until Chrome restarted. After 3 min without a part the head is forgotten,
 // and the next catalog or sweep asks again, naming the parts that did arrive; so it goes on where it stopped.
-function retryStalledCode() {
-  for (const [slug, c] of codeProgress) {
-    if (_installedSlugs.has(slug) && c.phase !== 'failed') { codeProgress.delete(slug); continue; }
-    if (Date.now() - c.at < CODE_STALL_MS) continue;
+// The same for an app that arrived but could not be switched on. Only while a new install is still setting up: an established
+// one keeps an app it was sent switched off, and must not fetch it again and again.
+async function retryStalledCode() {
+  const old = [...codeProgress].filter(([, c]) => Date.now() - c.at >= CODE_STALL_MS);
+  if (!old.length) return;
+  if (!(await bootstrapPending())) { for (const [slug] of old) codeProgress.delete(slug); return; }
+  let on = new Set();
+  try { on = new Set((await _queryWorker('SELECT id FROM scraper WHERE enabled = 1 OR user_disabled = 1', [])).rows.map((x) => x.id)); } catch { return; }
+  for (const [slug, c] of old) {
+    if (on.has(slug)) { codeProgress.delete(slug); continue; }
     let n = 0;
     for (const k of [..._pulledHeads.keys()]) if (k.endsWith(':' + slug)) { _pulledHeads.delete(k); n++; }
     if (!n) continue;
     c.at = Date.now();
-    persistP2p('info', `app '${slug}': nothing arrived for ${Math.round(CODE_STALL_MS / 60000)} min (${c.phase}${c.parts ? ` ${c.part}/${c.parts}` : ''}); asking again`);
+    persistP2p('info', `app '${slug}': not on after ${Math.round(CODE_STALL_MS / 60000)} min (${c.phase}${c.parts ? ` ${c.part}/${c.parts}` : ''}${c.error ? ': ' + c.error : ''}); trying again`);
   }
 }
 async function autoPullSweep() {
@@ -6440,7 +6452,7 @@ async function autoPullSweep() {
     }
   } catch (e) { logMsg(`auto-pull sweep failed: ${e.message}`); }
 }
-setInterval(retryStalledCode, 60_000);
+setInterval(() => { retryStalledCode().catch((e) => logMsg(`app retry: ${e.message}`)); }, 60_000);
 function startAutoPullSweep() { stopAutoPullSweep(); autoPullSweepTimer = setInterval(autoPullSweep, AUTO_PULL_SWEEP_MS); }
 function stopAutoPullSweep() { if (autoPullSweepTimer) { clearInterval(autoPullSweepTimer); autoPullSweepTimer = null; } }
 
