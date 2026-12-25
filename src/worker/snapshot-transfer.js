@@ -1980,7 +1980,7 @@ export async function ingestBatchEnd(db, sessionId) {
  *
  * @returns {{ id: number, rowCount: number }}
  */
-export async function seedCreate(db, { table, flavor = 'data', timeFrom, timeTo, rangeLo, rangeHi, closed = false }) {
+export async function seedCreate(db, { table, flavor = 'data', timeFrom, timeTo, rangeLo, rangeHi, closed = false, pairOf = null }) {
   if (!SNAPSHOT_TABLES[table]) throw new Error(`unknown snapshot table: ${table}`);
   if (flavor !== 'data' && flavor !== 'ids') throw new Error(`invalid flavor: ${flavor}`);
 
@@ -2002,6 +2002,15 @@ export async function seedCreate(db, { table, flavor = 'data', timeFrom, timeTo,
       [table, flavor, cutoff, hi - lo + 1, hi, lo, closed ? 1 : 0]
     );
     return { id: ins.rows[0].id, rowCount: hi - lo + 1 };
+  }
+  // THE OTHER HALF OF A PAIR (#393/9): the same cutoffs and row count as the seed it belongs to, so both list the same rows.
+  if (pairOf != null) {
+    const ins = await db.query(
+      `INSERT INTO p2p_seeds (table_name, flavor, time_from, time_to, imported_at_cutoff, row_count, max_rowid)
+       SELECT table_name, ?, time_from, time_to, imported_at_cutoff, row_count, max_rowid FROM p2p_seeds
+       WHERE id = ? AND table_name = ? AND range_lo IS NULL RETURNING id, row_count`, [flavor, pairOf, table]);
+    if (!ins.rows[0]) throw new Error(`seed #${pairOf} is not a whole-table seed of ${table}`);
+    return { id: ins.rows[0].id, rowCount: ins.rows[0].row_count };
   }
   const { observedAt } = tableKeyMeta(table);
 
