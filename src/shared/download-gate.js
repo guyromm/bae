@@ -9,9 +9,12 @@
 // 3. A SMALL GAP CLOSES BY ITSELF. Under minDiffRows (200) missing rows a big seed was never pulled: 49 images stayed
 //    missing for 3 days until the limit was lowered by hand. Any missing row now pulls it once the last pull of that
 //    size is GAP_CLOSE_MS old (a day; three for a file over 256 MB). A pull that landed nothing waits a week.
+// 4. A PULL THAT BROKE OFF IS NOT A PULL. The 72 h pull of 12-25 stalled at 4.9 %, its pieces were kept, and rule 3 then
+//    counted it as the last pull: three more days for 56 rows. An unfinished one is taken up again (mustWait paces it),
+//    at most BROKEN_TRIES times in a row, so a seed that never completes can't be fetched forever.
 const HOUR = 3600_000;
 export const GATE = Object.freeze({
-  SCALE: 4, KEEP: 6,
+  SCALE: 4, KEEP: 6, BROKEN_TRIES: 10,
   SMALL_ROWS: 200_000, SMALL_BYTES: 32e6, BIG_BYTES: 256 * 1024 * 1024,
   GAP_CLOSE_MS: 24 * HOUR, GAP_CLOSE_BIG_MS: 72 * HOUR, GAP_FRUITLESS_MS: 7 * 24 * HOUR,
 });
@@ -30,6 +33,8 @@ export function lastComparable(attempts, rows) {
 export function noteAttempt(attempts, { ms, rows, ih }) {
   const cls = (r) => (r > 0 ? Math.floor(Math.log(r) / Math.log(GATE.SCALE)) : -1);
   const a = { ms, rows: Number(rows) || 0, ih: ih || null };
+  const prev = (attempts || []).find((x) => cls(x.rows) === cls(a.rows));
+  if (prev?.ih && !prev.done) a.tries = (prev.tries || 1) + 1;   // tries in a row that did not finish, this one included
   return [a, ...(attempts || []).filter((x) => cls(x.rows) !== cls(a.rows))].sort((x, y) => y.ms - x.ms).slice(0, GATE.KEEP);
 }
 
@@ -53,6 +58,7 @@ export function minDiffFor({ attempts, seed, nowMs, minDiffRows }) {
   const last = lastComparable(attempts, rows);
   const wait = last?.landed === 0 ? GATE.GAP_FRUITLESS_MS : size > GATE.BIG_BYTES ? GATE.GAP_CLOSE_BIG_MS : GATE.GAP_CLOSE_MS;
   if (!last || nowMs - last.ms >= wait) return 1;
+  if (last.ih && !last.done && (last.tries || 1) < GATE.BROKEN_TRIES) return 1;   // broke off (rule 4)
   return rows > 0 ? Math.min(minDiffRows, Math.ceil(rows / 4)) : minDiffRows;
 }
 
