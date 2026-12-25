@@ -475,8 +475,10 @@ async function pushRemote(remote, drainHard = false) {
     let lateHi = 0;
     let rows;
     if (late) {
-      lateHi = Math.min(lateCursor + LATE_WINDOW, lateMax);
       const bf = backfillUntil != null && lateCursor < backfillUntil;
+      // A history window ends AT backfillUntil: rows inserted after the first tick's mark (a table still being filled when
+      // its remote is new) are not history. One window over both dropped them unsent (12-25: 33 of a new site's 61 rows).
+      lateHi = Math.min(lateCursor + LATE_WINDOW, bf ? backfillUntil : lateMax);
       const bfPred = !bf ? ''
         : (tcols.has('import_source') && tcols.has('imported_at')
           ? ` AND t.import_source IS NOT NULL AND (julianday(t.imported_at) - julianday(t."${observedAt}")) * 24.0 > 0.5`
