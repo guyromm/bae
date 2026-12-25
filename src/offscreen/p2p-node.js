@@ -490,7 +490,10 @@ let _discCatalogAction = null;              // engine-catalog action on discRoom
 // Apps we hold but do not announce to everyone (private ones, and ones switched off here): announced and served only inside a
 // zip that names them (#37/16).
 let _zipOnlyApps = [];
-const zipServesHeld = (e, slug) => zipNamesApp(e, slug) && _zipOnlyApps.some((s) => s.slug === slug);
+// What a verified member of the zip `e` may get of an app the zip names: true = held only for zips, served as it is; 'new' =
+// announced to everyone, served by the public rule, except that an app without any published root on record (one made here
+// lately) may go too (scraper-git.js publicExportSet).
+const zipServesHeld = (e, slug) => (!zipNamesApp(e, slug) ? false : _zipOnlyApps.some((s) => s.slug === slug) ? true : 'new');
 const codeCatalogFor = (e) => withPrivateApps(e, engineCatalogForGate(e, localEngineCatalog), _zipOnlyApps);
 let localEngineCatalog = null;              // { displayName, scrapers[] } we advertise on discovery
 const discPeers = new Map();                // peerId → { displayName, scrapers[], firstSeenAt, lastSeenAt }
