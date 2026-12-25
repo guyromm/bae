@@ -2,6 +2,8 @@
 // the work must not start on an app's own defaults (its config/*.sql: another install's pages). The zip's
 // bootstrap.collectSetup = {<slug>: {rows: {<table without prefix>: [{col: value}]}, meta: {<key>: value}}} replaces them:
 // stored once as _meta 'collect_setup:<slug>', applied once when the app is instantiated, never over what is there already.
+// A setup with settings only (no rows) replaces nothing: it switches e.g. collecting on, and the app keeps its own starting
+// list (#37/17/1: a package is configuration only, the app itself comes over the network).
 // Only the app's own tables and keys (its table prefix) can be written: a zip is data, not a way into other apps or the engine.
 
 const NAME = /^[a-z][a-z0-9_]{0,60}$/;
@@ -20,14 +22,15 @@ export function cleanCollectSetup(raw) {
   return Object.keys(rows).length || Object.keys(meta).length ? { rows, meta } : null;
 }
 
-/** Applies the stored setup of `slug` once. Returns true when this install has one (its app's own seed config is then skipped). */
+/** Applies the stored setup of `slug` once. Returns true when it brings its own rows, or can't be read: the app's own seed config is then skipped. */
 export async function applyCollectSetup(db, slug, prefix, log) {
   if (!slug || !prefix) return false;
   const read = async (k) => (await db.query(`SELECT value FROM _meta WHERE key = ?`, [k])).rows?.[0]?.value ?? null;
   const text = await read('collect_setup:' + slug);
   if (text == null) return false;
-  if ((await read('collect_setup_applied:' + slug)) != null) return true;
-  let setup = null; try { setup = cleanCollectSetup(JSON.parse(text)); } catch {}
+  let raw = null, setup = null; try { raw = JSON.parse(text); setup = cleanCollectSetup(raw); } catch {}
+  const ownRows = !setup || Object.keys(raw.rows || {}).length > 0;
+  if ((await read('collect_setup_applied:' + slug)) != null) return ownRows;
   let nRows = 0, nMeta = 0; const skipped = [];
   for (const [t, list] of Object.entries(setup?.rows || {})) {
     const have = new Set(((await db.query(`SELECT name FROM pragma_table_info(?)`, [prefix + t])).rows || []).map((r) => r.name));
@@ -46,5 +49,5 @@ export async function applyCollectSetup(db, slug, prefix, log) {
   }
   await db.query(`INSERT INTO _meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING`, ['collect_setup_applied:' + slug, new Date().toISOString()]);
   if (log) log('scraper', `${slug}: the package's own collection setup applied (${nRows} rows, ${nMeta} settings)${skipped.length ? `; not applied: ${[...new Set(skipped)].join(', ')}` : ''}`);
-  return true;
+  return ownRows;
 }

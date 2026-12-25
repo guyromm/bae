@@ -27,4 +27,8 @@ assert.deepEqual(x.targets().map((t) => t.url), ['https://d/']); assert.equal(x.
 assert.match(x.logs[0], /not applied: .*nope/);
 assert.equal(cleanCollectSetup({ rows: { 'x"; DROP': [{ a: 1 }], t: [{ 'a"b': 1 }, { a: {} }] }, meta: { k: {} } }), null);
 assert.equal(cleanCollectSetup(null), null);
+x = mk({ meta: { fb_autocollect: '1' } });                                                  // settings only: the app keeps its own list
+assert.equal(await x.run(), false); assert.equal(x.meta('fb_autocollect'), '1'); assert.equal(await x.run(), false);
+x = mk({ rows: { 'bad name': [{}] }, meta: { fb_autocollect: '1' } }); assert.equal(await x.run(), true);   // rows meant but unusable: never the app's defaults
+x = mk(null); x.d.exec(`INSERT INTO _meta VALUES ('collect_setup:facebook', '{broken')`); assert.equal(await x.run(), true);
 console.log('ok');
