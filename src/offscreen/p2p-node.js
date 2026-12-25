@@ -1123,6 +1123,13 @@ installSigner((n) => {
   if (Date.now() - _signDropNoted < 60_000) return; _signDropNoted = Date.now();
   persistP2p('warn', `signing backlog full: ${n} connection messages dropped so far; peers are reconnecting faster than they can be answered`);
 });
+// The connection library dropped a peer on its own account (vite.config.js, trystero-many-rooms): say why, once a minute a
+// reason. It used to say so only in the console, and all that showed here was "could not connect ... after exchanging SDP".
+const _dropNoted = new Map();
+globalThis.__p2pPeerDropped = (reason, peerId) => {
+  if (Date.now() - (_dropNoted.get(reason) || 0) < 60_000) return; _dropNoted.set(reason, Date.now());
+  persistP2p('warn', `connection to ${peerDisplayName(peerId) || peerId.slice(0, 8)} dropped by the P2P library: ${reason}`);
+};
 // peerId -> when a message of its was last refused. Such a peer IS here: the room watchdog must not take it for a lost one.
 const _refusedAt = new Map();
 const _refusedLately = (pid) => Date.now() - (_refusedAt.get(pid) || 0) < 120_000;
@@ -2303,6 +2310,7 @@ function leaveDataRoom(slug) {
 }
 
 // Reconcile joined data rooms with the currently-enabled apps: join newly-enabled, leave newly-disabled.
+let _manyRoomsSaid = false;
 async function syncDataRooms() {
   if (!discRoom) return;
   const enabled = await refreshEnabledApps();
@@ -2313,6 +2321,8 @@ async function syncDataRooms() {
   const want = new Set(enabled.map(a => a.app).filter((slug) => appInConsumerScope(slug)));
   for (const slug of want) joinDataRoom(slug);
   for (const slug of [...dataRooms.keys()]) if (!want.has(slug)) leaveDataRoom(slug);
+  // Peers accept up to 1024 rooms from us (tools/trystero-many-rooms.mjs); say so long before that.
+  if (want.size >= 800 && !_manyRoomsSaid) { _manyRoomsSaid = true; persistP2p('warn', `${want.size} apps each have a P2P room; other installs drop the connection at 1024 rooms`); }
   await syncZipRooms(enabled);
 }
 

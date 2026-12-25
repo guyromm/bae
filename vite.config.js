@@ -4,6 +4,7 @@ import webExtension from 'vite-plugin-web-extension';
 import { writeFileSync, renameSync, rmSync, mkdirSync, existsSync, readFileSync, readdirSync, statSync, copyFileSync } from 'fs';
 import { join, resolve, dirname } from 'path';
 import { execSync } from 'child_process';
+import { trysteroManyRoomsPlugin } from './tools/trystero-many-rooms.mjs';
 
 const ROOT = resolve(import.meta.dirname || '.');
 const DIST = join(ROOT, 'dist');
@@ -383,6 +384,7 @@ export default defineConfig({
     trysteroAnnounceThrottlePlugin(),
     trysteroOfferRacePlugin(),
     trysteroSignPlugin(),
+    trysteroManyRoomsPlugin(),
     browserFalseShimPlugin(),
     stripUnderscorePlugin(),
     svelte(),
