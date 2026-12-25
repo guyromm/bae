@@ -15,6 +15,10 @@ await assert.rejects(gate(db({ open: R[0] }, ['bank']), 'bank', R), /private app
 assert.equal(await gate(db({ bank: R[0] }, ['bank']), 'bank', R), 'published');    // listed on purpose
 await assert.rejects(gate(db({ open: R[0] }, []), 'other', R), /not publishable/); // unchanged
 assert.equal(await gate(db({ open: R[0] }, ['bank']), 'bank', R, true), 'published');   // a member of a zip that names the app
+// 'new': a zip's member asks for an app that is announced to everyone (#37/17/1)
+assert.equal(await gate(db({ open: R[0] }, []), 'fresh', R, 'new'), 'published');                       // made here lately: no published root on record
+await assert.rejects(gate(db({ old: 'b'.repeat(40) }, []), 'old', R, 'new'), /not publishable/);         // has a published root, runs on another history
+await assert.rejects(gate(db({ open: R[0] }, ['bank']), 'bank', R, 'new'), /private app/);
 const p = readFileSync(new URL('../src/offscreen/p2p-node.js', import.meta.url), 'utf8');
 assert.match(p, /scrapers = \(sres\?\.scrapers \|\| \[\]\)\.filter\(s => !s\.private &&/);
 console.log('ok: private apps are neither announced nor published');

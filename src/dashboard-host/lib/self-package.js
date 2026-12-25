@@ -66,7 +66,7 @@ export async function downloadExtensionZip(onProgress = null, { scope = null, tr
   // bootstrap at all.)
   const { bootstrap, warning: bootstrapWarning } = await synthBootstrap(scope);
   if (bootstrap) zip.file('bootstrap.json', JSON.stringify(bootstrap, null, 2));
-  await addBundledApps(zip, scope, bootstrap);
+  needSettings(scope, bootstrap);
 
   // STORE-level (no recompress) — the JS/WASM payload is already minified; DEFLATE
   // would burn CPU for little gain on a 6-7MB bundle.
@@ -81,23 +81,10 @@ export async function downloadExtensionZip(onProgress = null, { scope = null, tr
   return { blob, fileCount: done, bytes: blob.size, name, skipped, bootstrapWarning };
 }
 
-/**
- * APPS INSIDE THE ZIP (#37/17). With scope.bundleApps the chosen apps' code travels in bundled-apps.json, so they come on by
- * themselves at the first start without waiting for this install to be online (installBundledApps in offscreen/index.js).
- * Only the line of code this install serves to the zip's own members goes in (export set: the current head and its history),
- * and NONE of this install's settings (meta stays empty). An app that cannot be packed stops the zip: a person must never
- * get a package that silently lacks an app. Without a bootstrap the apps would never get an update, so that stops it too.
- */
-async function addBundledApps(zip, scope, bootstrap) {
-  if (scope?.bundleApps !== true) return;
-  if (!bootstrap) throw new Error('this zip would get no updates (no P2P name here yet: connect P2P once, then try again)');
-  const list = [];
-  for (const slug of scope.apps || []) {
-    const bundle = await chrome.runtime.sendMessage({ type: 'scraper:export-bundle', slug, publicOnly: true, zipNamed: true });
-    if (bundle?.error || !bundle?.head || !bundle.objects?.length) throw new Error(`${slug} could not be put in the zip: ${bundle?.error || 'no code here'}`);
-    list.push({ bundle, meta: {} });
-  }
-  zip.file('bundled-apps.json', JSON.stringify(list), { compression: 'DEFLATE' });   // hex text: half the size
+// A package for a person is configuration only (#37/17, the maintainer 12-25): whom to trust and which apps; the code comes over the
+// network. Without its settings it would get no apps at all, so that stops the zip.
+function needSettings(scope, bootstrap) {
+  if (scope?.person && !bootstrap) throw new Error('this zip would get no apps (no P2P name here yet: connect P2P once, then try again)');
 }
 
 function triggerDownload(blob, name) {
@@ -210,7 +197,7 @@ async function synthBootstrap(scope = null) {
       ...(autoPullDeny.length ? { autoPullDeny } : {}),
       // scope.trustedDevelopers ['gh:<account>']: whose signed updates (engine and apps) install by themselves there.
       ...(cleanDevelopers(scope?.trustedDevelopers).length ? { trustedDevelopers: cleanDevelopers(scope.trustedDevelopers) } : {}),
-      ...(scope ? { scope: { ...scope, collectSetup: undefined, trustedDevelopers: undefined, bundleApps: undefined, person: undefined } } : {}),
+      ...(scope ? { scope: { ...scope, collectSetup: undefined, trustedDevelopers: undefined, person: undefined } } : {}),
       // scope.collectSetup (with collect: true): what this install collects, instead of the apps' defaults (shared/collect-setup.js).
       ...(scope?.collect === true && scope.collectSetup ? { collectSetup: scope.collectSetup } : {}),
       // scope.view (board #44): per-app DEFAULT VIEW, e.g. {facebook: {label: '7 targets', pages: [urls]}}. Data from the zip
@@ -258,7 +245,7 @@ export async function buildConsumerZipFromStore({ trigger = true, scope = null }
   }
   const { bootstrap, warning } = await synthBootstrap(scope);
   if (bootstrap) zip.file('bootstrap.json', JSON.stringify(bootstrap, null, 2));
-  await addBundledApps(zip, scope, bootstrap);
+  needSettings(scope, bootstrap);
 
   const blob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
   const name = zipFileName(scope?.person, String(res.sha).slice(0, 8));

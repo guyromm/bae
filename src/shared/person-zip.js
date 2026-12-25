@@ -18,6 +18,6 @@ export function installSteps(fileName, { collect = true } = {}) {
     'In Chrome open chrome://extensions and switch on "Developer mode" (top right).',
     'Press "Load unpacked" and choose the extracted folder (the one with manifest.json in it).',
     ...(collect ? ['On the Bae card press "Details" and switch on "Allow User Scripts".'] : []),
-    'Bae opens by itself and shows its apps being set up, about a minute.' + (collect ? ' When it is done, sign in to the sites it collects from.' : ''),
+    'Bae opens by itself, fetches its apps and shows how far it is: usually 2 to 5 minutes. The computer that made this file has to be on, with Chrome open.' + (collect ? ' When it is done, sign in to the sites it collects from.' : ''),
   ];
 }

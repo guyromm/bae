@@ -21,6 +21,7 @@ import {
 import { ensureHeavyHost, sendToHeavyHost } from '../shared/heavy-host.js';
 import { isWorkersOwnTab } from './worker-tab-match.js';
 import { createSelfUpdate } from './self-update.js';
+import { readPackage } from '../shared/setup-state.js';
 import { createTrace } from '../shared/request-trace.js';
 const uiTrace = createTrace();   // web-dashboard requests by their _rq (#955)
 
@@ -737,10 +738,10 @@ async function onBoot() {
 chrome.runtime.onInstalled.addListener(onBoot);
 // FIRST STEPS OF A PACKAGE INSTALL (#37/16/1). Its user installs once and expects it to work: open the dashboard, whose setup
 // screen shows the apps going in and the one switch to turn on. Once per profile (an unpacked extension given on the
-// command line reports 'install' at every start), and only for a zip that brings its own apps.
+// command line reports 'install' at every start), and only for a package made for someone (it names its apps).
 chrome.runtime.onInstalled.addListener(async (d) => {
   try {
-    if (d.reason !== 'install' || !(await fetch(chrome.runtime.getURL('bundled-apps.json')).then((r) => r.ok, () => false))) return;
+    if (d.reason !== 'install' || !(await readPackage())) return;
     if ((await chrome.storage.local.get('setup_opened')).setup_opened) return;
     await chrome.storage.local.set({ setup_opened: Date.now() });
     await chrome.tabs.create({ url: chrome.runtime.getURL('src/dashboard-host/host.html') });
@@ -1399,11 +1400,11 @@ chrome.alarms.create('register-collectors', { periodInMinutes: 1 });
 // connection idle in between. Snapshot lag is cheap (it catches up in one pass); lost capture is
 // permanent. If a pass ever exceeds 30min, raise this again rather than letting runs overlap.
 chrome.alarms.create('snapshot', { periodInMinutes: 30, delayInMinutes: 6 });
-// A package that brings its own apps (bundled-apps.json, #37/16) is a small personal install: its owner logs in and wants to
+// A package made for one person who collects (it names its apps, #37/16, #37/17) is a small personal install: its owner logs in and wants to
 // see the data now, not in 30 minutes, and a pass there takes milliseconds. Kept if it exists: this file runs again on
 // every worker wake, and re-creating an alarm restarts its wait. Runs never stack (the worker skips one already running).
-fetch(chrome.runtime.getURL('bundled-apps.json')).then((r) => r.ok, () => false).then(async (own) => {
-  if (!own) return chrome.alarms.clear('snapshot-soon');
+readPackage().then(async (own) => {
+  if (!own || own.viewOnly) return chrome.alarms.clear('snapshot-soon');
   if (!(await chrome.alarms.get('snapshot-soon'))) chrome.alarms.create('snapshot-soon', { periodInMinutes: 1, delayInMinutes: 1 });
 }).catch((e) => console.warn('[background] snapshot-soon alarm:', e?.message));
 // EXTERNAL PRIORITY LISTS (2026-10-16): refresh every configured _meta 'priority_list_url:<app>' (offscreen fetch,

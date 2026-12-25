@@ -525,8 +525,11 @@ export async function publicExportSet(db, slug, { zipNamed = false } = {}) {
   // consumer install) every enabled app used to be publishable, private ones included.
   const priv = ((await db.query(`SELECT COUNT(*) AS n FROM app_private WHERE app = $1`, [slug]))?.rows?.[0]?.n || 0) > 0;
   // zipNamed: the asker is a verified member of a zip of ours that names this app, so it already holds the app (#37/16).
-  if (priv && !zipNamed && !slugRoots.has(roots[0])) throw new Error(`'${slug}' is a private app: not published`);
-  if (anyGraft && !zipNamed && !slugRoots.has(roots[0])) {
+  if (priv && zipNamed !== true && !slugRoots.has(roots[0])) throw new Error(`'${slug}' is a private app: not published`);
+  // 'new' (#37/17/1, 12-25): the zip names an app that is announced to everyone. One with no published root on record was made
+  // after the list and has only its own history. One that has a published root but still runs on another history stays refused.
+  const newApp = zipNamed === 'new' && !slugRoots.size;
+  if (anyGraft && zipNamed !== true && !newApp && !slugRoots.has(roots[0])) {
     throw new Error(`'${slug}' is not publishable: its history starts at ${roots[0].slice(0, 10)}, which is not a published root (private history)`);
   }
   const refs = [{ ref: 'refs/heads/master', sha: summary.head }, { ref: 'HEAD', sha: 'ref: refs/heads/master' }];

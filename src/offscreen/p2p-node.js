@@ -326,9 +326,11 @@ function persistP2p(level, msg) {
   try { if (_queryWorker) _queryWorker(`INSERT INTO log (source, level, msg) VALUES ('p2p',$1,$2)`, [level, String(msg).slice(0, 500)]).catch?.(() => {}); } catch {}
 }
 const _joinErrSeen = new Map();
+let _lastJoinFail = 0;   // for the setup screen: a peer answered but the connection could not be opened
 function recordJoinError(where, details) {
   try {
     const err = String(details && details.error || details || '');
+    _lastJoinFail = Date.now();
     const peerId = (err.match(/peer (\S+) after/) || err.match(/peer (\S+)/) || [])[1] || '';
     const k = where + ':' + peerId, now = Date.now();
     if (now - (_joinErrSeen.get(k) || 0) < 60_000) return;
@@ -488,7 +490,10 @@ let _discCatalogAction = null;              // engine-catalog action on discRoom
 // Apps we hold but do not announce to everyone (private ones, and ones switched off here): announced and served only inside a
 // zip that names them (#37/16).
 let _zipOnlyApps = [];
-const zipServesHeld = (e, slug) => zipNamesApp(e, slug) && _zipOnlyApps.some((s) => s.slug === slug);
+// What a verified member of the zip `e` may get of an app the zip names: true = held only for zips, served as it is; 'new' =
+// announced to everyone, served by the public rule, except that an app without any published root on record (one made here
+// lately) may go too (scraper-git.js publicExportSet).
+const zipServesHeld = (e, slug) => (!zipNamesApp(e, slug) ? false : _zipOnlyApps.some((s) => s.slug === slug) ? true : 'new');
 const codeCatalogFor = (e) => withPrivateApps(e, engineCatalogForGate(e, localEngineCatalog), _zipOnlyApps);
 let localEngineCatalog = null;              // { displayName, scrapers[] } we advertise on discovery
 const discPeers = new Map();                // peerId → { displayName, scrapers[], firstSeenAt, lastSeenAt }
@@ -1026,6 +1031,15 @@ function broadcastState() {
 
 // ---- Catalog ----
 
+// HOW FAR EACH APP'S CODE IS (#37/17/2), for the setup screen: slug -> { phase: asked|part|installing|failed, part, parts, at, error }.
+const codeProgress = new Map();
+const codeMoved = (slug, phase, more = {}) => { if (slug && slug !== 'engine') codeProgress.set(slug, { ...(codeProgress.get(slug) || {}), error: null, ...more, phase, at: Date.now() }); };
+// The worker answers a failure as { error }, it does not throw: unread, an app that could not be switched on looked installed.
+async function bootstrapEnable(slug) {
+  const r = await _execWorker('scraper:enable', { slug });
+  if (r?.error) throw new Error(r.error);
+  codeProgress.delete(slug);
+}
 let _requestScraperRepo = null;  // (peerId, slug) → request a peer's scraper repo
 let _requestPeerGraph = null;    // (peerId, slug) → Promise<graph>  (genealogy analyze)
 const _graphWaiters = new Map(); // reqId → resolver
@@ -1899,6 +1913,7 @@ function wireCodeRoom(room, kind) {
     if (kind === 'pub' && !bundleWasAsked(peerId, bundle?.slug)) { logMsg(`public code room: unsolicited bundle '${String(bundle?.slug).slice(0, 40)}' from ${peerLabel(peerId)} ignored`); return; }
     if (bundle?.error) {   // the peer refused (e.g. store too big for one message): say so, never import
       persistP2p('warn', `peer ${peerLabel(peerId)} could not send '${bundle.slug}': ${String(bundle.error).slice(0, 220)}`);
+      codeMoved(bundle.slug, 'failed', { error: String(bundle.error).slice(0, 220) });
       return;
     }
     if (await codeDistrustOf(peerId)) { persistP2p('warn', `bundle '${String(bundle?.slug).slice(0, 40)}' from ${peerLabel(peerId)} ignored: the peer lost code trust (Trust screen)`); return; }
@@ -1910,6 +1925,7 @@ function wireCodeRoom(room, kind) {
         if (r?.error) throw new Error(r.error);
         logMsg(`bundle '${bundle.slug}' from ${peerLabel(peerId)}: part ${Number(bundle.part) + 1}/${bundle.parts} stored (${r.objImported} new objects)`);
         _bundleWaiters.get(`${peerId}:${bundle.slug}`)?.touch?.();   // a part arrived: the request is progressing
+        codeMoved(bundle.slug, 'part', { part: Number(bundle.part) + 1, parts: Number(bundle.parts) });
       } catch (e) {
         persistP2p('warn', `bundle '${bundle?.slug}' part ${bundle?.part} from ${peerLabel(peerId)} failed: ${String(e.message).slice(0, 200)}`);
       }
@@ -1921,9 +1937,10 @@ function wireCodeRoom(room, kind) {
     const w = _bundleWaiters.get(waitKey);
     if (w) { _bundleWaiters.delete(waitKey); w(bundle); return; }
     // Otherwise this is an auto-install / direct receive → import under origin id, disabled.
+    codeMoved(bundle?.slug, 'installing');
     try {
       let r;
-      try { r = await _execWorker('scraper:import-bundle', { bundle, peerId }); }
+      try { r = await _execWorker('scraper:import-bundle', { bundle, peerId }); if (r?.error) throw new Error(r.error); }
       catch (e) { if (/without a valid signature/.test(e.message)) await distrustPeerCode(peerId, bundle?.slug, e.message); throw e; }
       if (badCommitsWhy(r?.heldForTrust)) await distrustPeerCode(peerId, r.slug, badCommitsWhy(r.heldForTrust));
       logMsg(`received scraper '${r.slug}'@${String(r.head).slice(0,8)} from ${peerLabel(peerId)}: ${r.objImported} new objects${r.newlyRegistered ? ' (registered, disabled — awaiting consent)' : ''}`);
@@ -1958,8 +1975,8 @@ function wireCodeRoom(room, kind) {
       } else if (!ud && isPeerWideWhitelisted(peerId) && shouldAutoPull(peerId, r.slug) && (await bootstrapPending())) {
         try {
           logMsg(`bootstrap auto-enable: '${r.slug}' from ${peerLabel(peerId)} (fresh-instance provisioning) — instantiate + collect`);
-          await _execWorker('scraper:enable', { slug: r.slug });
-        } catch (e) { logMsg(`bootstrap auto-enable '${r.slug}' failed: ${e.message}`); }
+          await bootstrapEnable(r.slug);
+        } catch (e) { codeMoved(r.slug, 'failed', { error: e.message }); logMsg(`bootstrap auto-enable '${r.slug}' failed: ${e.message}`); }
       } else {
         logMsg(`received '${r.slug}' from ${peerLabel(peerId)} — stored (NOT enabled; enabling is a local user action)`);
       }
@@ -1973,6 +1990,7 @@ function wireCodeRoom(room, kind) {
       broadcastAllCatalogs();
       broadcastState();
     } catch (e) {
+      codeMoved(bundle?.slug, 'failed', { error: e.message });
       logMsg(`bundle import from ${peerLabel(peerId)} failed: ${e.message}`);
     }
   };
@@ -1985,6 +2003,7 @@ function wireCodeRoom(room, kind) {
     try { have = (await _execWorker('scraper:object-index', { slug }))?.shas || []; } catch {}
     logMsg(`requesting scraper '${slug}' from ${peerLabel(peerId)} (v2, have ${have.length} objects)`);
     markBundleAsked(peerId, slug);
+    codeMoved(slug, 'asked', { part: 0, parts: 0 });
     codeActsFor(peerId)?.reqBundle.send({ slug, v: 2, have }, { target: peerId });
   };
 
@@ -3987,6 +4006,43 @@ function schedulePostIngestReseed(dlTag) {
   })().finally(() => { _postIngestReseed = null; });
 }
 
+const _filesDone = { n: 0, bytes: 0 };   // since this page started, for the setup screen
+function seedOfDlKey(dlKey) {
+  const i = dlKey.indexOf(':'), pid = dlKey.slice(0, i), id = dlKey.slice(i + 1);
+  for (const m of dataPeers.values()) { const s = (m.get(pid)?.seeds || []).find((x) => String(x.id) === id); if (s) return s; }
+  return null;
+}
+
+// THE SETUP SCREEN'S QUESTION (#37/17/2): is the sender there, how far is each app and the data, when did anything last move.
+// In memory, except one look at when the sender was last met. Read every few seconds while that screen is open.
+let _setupMove = { sig: '', at: 0 };
+const _upSince = Date.now();
+async function setupState() {
+  await refreshDlFloor(); await refreshDlHeadroom();
+  const row = _autoPull.rows.find((x) => x.slug === '*' && x.enabled && x.peer_label);
+  let online = false, lastSeen = null;
+  for (const [id, e] of discPeers) if (isBootstrapProducer(id)) { online = true; lastSeen = Math.max(lastSeen || 0, Date.parse(e.lastSeenAt || 0) || 0); }
+  if (!online) try {
+    const t = (await _queryWorker(`SELECT MAX(last_seen) AS t FROM zip_member WHERE role = 'child' AND depth = 0`, []))?.rows?.[0]?.t;
+    if (t) lastSeen = Date.parse(String(t).replace(' ', 'T') + 'Z') || null;
+  } catch { /* no such table yet: a first start */ }
+  let relays = null;
+  try { const socks = Object.values(getRelaySockets()); relays = { total: socks.length, open: socks.filter((w) => w?.readyState === 1).length }; } catch {}
+  const act = [];
+  for (const [dlKey, info] of activeDownloads) { const t = info.torrent || info; act.push({ dlKey, got: t.downloaded || 0, size: t.length || seedOfDlKey(dlKey)?.size || 0 }); }
+  for (const u of stagedInUse.values()) if (!activeDownloads.has(u.dlKey)) { const z = seedOfDlKey(u.dlKey)?.size || 0; act.push({ dlKey: u.dlKey, got: z, size: z }); }
+  const queue = computeDownloadQueue();
+  const doneBytes = _filesDone.bytes + act.reduce((a, x) => a + Math.min(x.got, x.size || x.got), 0);
+  const totalBytes = _filesDone.bytes + act.reduce((a, x) => a + (x.size || x.got), 0) + queue.reduce((a, c) => a + (c.seed.size || 0), 0);
+  const code = Object.fromEntries([...codeProgress].map(([slug, c]) => [slug, { phase: c.phase, part: c.part || 0, parts: c.parts || 0, at: c.at, error: c.error || null }]));
+  const sig = JSON.stringify([online, _filesDone.n, doneBytes, [...codeProgress].filter(([, c]) => c.phase !== 'asked').map(([k, c]) => [k, c.phase, c.part]), _installedSlugs.size]);
+  if (sig !== _setupMove.sig) _setupMove = { sig, at: Date.now() };
+  return { now: Date.now(), up: discRoom !== null || pubRoom !== null, upSince: _upSince, net: navigator.onLine !== false, relays,
+    joinFailedAt: _lastJoinFail || null, sender: row ? { name: row.peer_label, online, lastSeen } : null, code,
+    data: { active: act.length, queued: queue.length, done: _filesDone.n, doneBytes, totalBytes },
+    store: { overLimit: storeOverLimit(), held: _dlHeadroom != null && _dlHeadroom < _dlFloor, freeBytes: _dlHeadroom, limitBytes: _storeLimit }, movedAt: _setupMove.at };
+}
+
 async function runAnalyze(dlKey, fileName) {
   if (stagedInUse.has(fileName)) { logMsg(`staged ${fileName}: already being ${stagedInUse.get(fileName).phase} — not started twice`); return; }
   const fm = parseTransferName(fileName);
@@ -3994,7 +4050,7 @@ async function runAnalyze(dlKey, fileName) {
   stagedInUse.set(fileName, { dlKey, table: fm?.table || '', flavor: fm?.flavor || (isData ? 'data' : 'ids'), phase: isData ? 'ingesting' : 'analyzing', since: Date.now() });
   broadcastState();
   try { await runAnalyzeOnce(dlKey, fileName); }
-  finally { stagedInUse.delete(fileName); broadcastState(); }
+  finally { stagedInUse.delete(fileName); _filesDone.n++; _filesDone.bytes += seedOfDlKey(dlKey)?.size || 0; broadcastState(); }
 }
 
 async function runAnalyzeOnce(dlKey, fileName) {
@@ -5719,9 +5775,9 @@ async function maybeAutoPullMerge(peerId, catalog) {
     if (!localEnabled && !localUserDisabled && isPeerWideWhitelisted(peerId) && (await bootstrapPending())) {
       try {
         logMsg(`bootstrap auto-enable: installed-but-disabled '${localSlug}' (fresh-instance provisioning) — instantiate + collect`);
-        await _execWorker('scraper:enable', { slug: localSlug });
+        await bootstrapEnable(localSlug);
         await refreshInstalledSlugs(); await syncDataRooms(); await refreshAndBroadcast(); broadcastState();
-      } catch (e) { logMsg(`bootstrap auto-enable '${localSlug}' failed: ${e.message}`); }
+      } catch (e) { codeMoved(localSlug, 'failed', { error: e.message }); logMsg(`bootstrap auto-enable '${localSlug}' failed: ${e.message}`); }
     }
     if (localHead === s.head) {
       _pulledHeads.set(key, s.head);
@@ -5915,6 +5971,26 @@ function reseedDue(seed, newRows, dataBytes = Infinity, tableSeeds = [], maxRowi
   const cap = Number(dataBytes) < RESEED_CHEAP_BYTES ? RESEED_MAX_STALE_MS : RESEED_MAX_STALE_BIG_MS;
   return ageMs >= cap && newRows >= minRows;
 }
+
+// A WHOLE-TABLE SEED IS CUT AS A PAIR (#393/9, 2026-12-25). The ids list and the data were re-cut one by one: after a restart
+// only the ids half was (one re-cut per pass), and the periodic check did one half per tick, behind other builds. On 12-25 a
+// peer read an ids list cut at 15:17Z, saw 76 rows it lacked, pulled the data half still cut before them, landed 0 rows, and had
+// to wait for another round. Both halves come due together anyway, so both are cut now, at the SAME last rowid, and
+// the data goes first: a list never names a row its data file does not hold. Returns [data id, ids id].
+async function recutSeedPair(table, oldSeeds) {
+  for (const s of oldSeeds) {
+    if (activeTorrents.has(s.id)) deactivateSeed(s.id);   // stop serving it too (2026-10-29): the catalog must not offer a superseded cut
+    await _execWorker('snap:seed-retire', { seedId: s.id });
+    seedCacheDropSeed(s.id).catch(() => {});
+  }
+  const data = await _execWorker('snap:seed-create', { table, flavor: 'data' });
+  if (data?.error) throw new Error(data.error);
+  const ids = await _execWorker('snap:seed-create', { table, flavor: 'ids', pairOf: data.id });
+  if (ids?.error) { logMsg(`  ↑ ${shortTable(table)}.ids: failed to create — ${ids.error}`); return [data.id]; }
+  logMsg(`  ↑ ${shortTable(table)}: re-cut as a pair, data #${data.id} + ids #${ids.id} (${data.rowCount} rows)`);
+  return [data.id, ids.id];
+}
+const isWholeSeed = (s) => !s.time_from && !s.time_to && s.range_lo == null;
 
 // ---- CHUNKED ROWID-RANGE SEEDS (docs/P2P-RANGE-SEEDS.md, board task #12) ----
 // A big table is split into rowid ranges: closed ranges are built once and never rebuilt; only the open tail re-cuts,
@@ -6313,32 +6389,18 @@ async function autoReseedCheckInner() {
       // Recreate: RETIRE old seed (keep its row + counters), create new one
       logMsg(`auto-reseed: ${shortTable(seed.table_name)}.${seed.flavor} — ${newRows} new rows since ${String(seed.created_at).slice(0, 16)} UTC`);
 
-      const wasActive = activeTorrents.has(seed.id);
-      if (wasActive) deactivateSeed(seed.id);
-
-      await _execWorker('snap:seed-retire', { seedId: seed.id });
-      seedCacheDropSeed(seed.id).catch(() => {});
-
-      const createResult = await _execWorker('snap:seed-create', {
-        table: seed.table_name,
-        flavor: seed.flavor,
-      });
-      if (createResult?.error) {
-        logMsg(`auto-reseed: create failed for ${tfKey} — ${createResult.error}`);
-        continue;
-      }
-
-      logMsg(`auto-reseed: created seed #${createResult.id} (${createResult.rowCount} rows)`);
-      kickAnnounce(`re-seeded #${createResult.id} ${tfKey}`);
-
+      const olds = allSeeds.filter((x) => x.table_name === seed.table_name && !x.retired_at && isWholeSeed(x));
+      const wasActive = olds.some((x) => activeTorrents.has(x.id));
+      let created;
+      try { created = await recutSeedPair(seed.table_name, olds); }
+      catch (err) { logMsg(`auto-reseed: create failed for ${tfKey} — ${err.message}`); continue; }
+      kickAnnounce(`re-seeded ${created.map((id) => '#' + id).join(' + ')} ${shortTable(seed.table_name)}`);
       if (wasActive || discRoom) {
-        try {
-          await activateSeed(createResult.id);
-        } catch (err) {
-          logMsg(`auto-reseed: activate failed — ${err.message}`);
+        for (const id of created) {
+          try { await activateSeed(id); } catch (err) { logMsg(`auto-reseed: activate #${id} failed — ${err.message}`); }
         }
       }
-      break;   // ONE re-seed per tick: each re-streams its whole table; never stack several on the DB
+      break;   // ONE table per tick: each re-streams its whole table; never stack several on the DB
     }
 
     // Refresh catalogs after any recreations
@@ -6358,8 +6420,29 @@ function startAutoReseed() {
 // Periodic auto-pull sweep — re-check whitelisted peers' last-known catalogs (catches
 // catalog broadcasts we missed, and offline→online drift). Catalog-event-driven pulls
 // (maybeAutoPullMerge in onMessage) handle the live case; this is the safety net.
+const CODE_STALL_MS = 3 * 60_000;
 let autoPullSweepTimer = null;
 const AUTO_PULL_SWEEP_MS = 5 * 60 * 1000;
+// AN APP THAT STOPPED ARRIVING IS ASKED FOR AGAIN (#37/17/2). A new app's request was sent once per head: when the connection
+// died before its last part, nothing asked again until Chrome restarted. After 3 min without a part the head is forgotten,
+// and the next catalog or sweep asks again, naming the parts that did arrive; so it goes on where it stopped.
+// The same for an app that arrived but could not be switched on. Only while a new install is still setting up: an established
+// one keeps an app it was sent switched off, and must not fetch it again and again.
+async function retryStalledCode() {
+  const old = [...codeProgress].filter(([, c]) => Date.now() - c.at >= CODE_STALL_MS);
+  if (!old.length) return;
+  if (!(await bootstrapPending())) { for (const [slug] of old) codeProgress.delete(slug); return; }
+  let on = new Set();
+  try { on = new Set((await _queryWorker('SELECT id FROM scraper WHERE enabled = 1 OR user_disabled = 1', [])).rows.map((x) => x.id)); } catch { return; }
+  for (const [slug, c] of old) {
+    if (on.has(slug)) { codeProgress.delete(slug); continue; }
+    let n = 0;
+    for (const k of [..._pulledHeads.keys()]) if (k.endsWith(':' + slug)) { _pulledHeads.delete(k); n++; }
+    if (!n) continue;
+    c.at = Date.now();
+    persistP2p('info', `app '${slug}': not on after ${Math.round(CODE_STALL_MS / 60000)} min (${c.phase}${c.parts ? ` ${c.part}/${c.parts}` : ''}${c.error ? ': ' + c.error : ''}); trying again`);
+  }
+}
 async function autoPullSweep() {
   try {
     await loadAutoPullConfig();   // pick up whitelist changes
@@ -6369,6 +6452,7 @@ async function autoPullSweep() {
     }
   } catch (e) { logMsg(`auto-pull sweep failed: ${e.message}`); }
 }
+setInterval(() => { retryStalledCode().catch((e) => logMsg(`app retry: ${e.message}`)); }, 60_000);
 function startAutoPullSweep() { stopAutoPullSweep(); autoPullSweepTimer = setInterval(autoPullSweep, AUTO_PULL_SWEEP_MS); }
 function stopAutoPullSweep() { if (autoPullSweepTimer) { clearInterval(autoPullSweepTimer); autoPullSweepTimer = null; } }
 
@@ -6516,15 +6600,12 @@ async function autoCreateSeedsInner() {
             newSeedIds.push(ex.id);
             continue;
           }
-          // STOP SERVING IT TOO (2026-10-29), as autoReseedCheck does. This also runs after every ingest that lands
-          // rows; it retired dev-a's timeline seeds #99/#100 at 11:20Z but left them active, so the catalog kept
-          // advertising the 06:05Z cut for 3+ h while the replacement waited in the build queue, and dev-b queued
-          // the superseded seed.
-          if (activeTorrents.has(ex.id)) deactivateSeed(ex.id);
-          await _execWorker('snap:seed-retire', { seedId: ex.id });
-          seedCacheDropSeed(ex.id).catch(() => {});
-          logMsg(`  ↑ ${shortTable(table)}.${flavor}: seed #${ex.id} (${String(ex.created_at).slice(0, 16)}) is stale — retired, re-seeding`);
+          logMsg(`  ↑ ${shortTable(table)}.${flavor}: seed #${ex.id} (${String(ex.created_at).slice(0, 16)}) is stale — re-cutting the pair`);
+          const olds = (existingByTable.get(table) || []).filter(isWholeSeed);
+          for (const o of olds) { const i = newSeedIds.indexOf(o.id); if (i >= 0) newSeedIds.splice(i, 1); }   // the other half was fine a moment ago
+          newSeedIds.push(...await recutSeedPair(table, olds));
           recutThisPass = true;
+          break;   // both halves are done
         }
 
         const result = await _execWorker('snap:seed-create', {
@@ -6557,6 +6638,9 @@ async function handleMessage(msg) {
     case 'p2p:get-state':
       await refreshDlFloor(); await refreshDlHeadroom();   // the store size and the guard's state as of the last 30 s
       return slimState(getState());   // slim too (#351): the full state carried 17.6 MB of histograms
+
+    case 'p2p:setup':
+      return setupState();
 
     // ONE analysis result in full, histograms included (#351): the Snapshots view asks when a row is expanded.
     case 'p2p:get-analysis': {

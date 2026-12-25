@@ -1,10 +1,16 @@
 # Consumer extensions: the zip, its bootstrap.json, and what it pre-approves
 
 A **consumer extension** is a copy of this extension that another person installs from a zip built on an existing
-install (the *producer*). The zip carries the built extension, **no data**, and, when built for a named person, the
-code of the chosen apps, so they come on by themselves at the first start. A plain zip carries no app code: the fresh
-install pulls the apps from the producer on its first P2P connect. Chosen tables are downloaded over P2P. All of this is
-driven by `bootstrap.json` (and `bundled-apps.json` for the apps inside).
+install (the *producer*). The zip is **configuration only**: the built extension and `bootstrap.json` (whom to trust, which
+apps, whether the person collects). **No data and no app code.** The fresh install pulls the apps from the producer over
+P2P at its first start, then the chosen tables, so the producer has to be online. Private apps come from the producer
+alone. Older packages with `bundled-apps.json` (apps inside) keep working.
+
+The setup screen (`views/SetupPanel.svelte`; words and rules in `src/shared/setup-state.js`; facts from the `p2p:setup`
+message) covers the dashboard until the apps are in. It says what is waited for, how far each app and the data are, when
+something last moved, and what is wrong when something is: offline, sender not online (since when), network blocks the
+connection, disk full, storage limit, Allow User Scripts off, no access to the sites, an app that could not be installed.
+An app that stops arriving for 3 minutes is asked for again and goes on where it stopped.
 
 ## Building one
 
@@ -14,7 +20,6 @@ On the Apps page:
   The recipient collects with the apps' own config, like the producer.
 - **⚙ Build a consumer zip…** (URL key `zipb=1`) chooses what the zip hands over:
   - **For:** the person's name (required). It names the file and the zip's share group on the Apps page; it is not in the zip's settings.
-  - **Put the apps inside the zip:** on by default (`scope.bundleApps`). Code only, never this install's settings. An app that cannot be packed stops the zip.
   - **Updates by <developer> install by themselves:** the developers trusted here for every app (`scope.trustedDevelopers`).
   - The install steps to send along appear after the download, with a copy button.
   - **Apps:** default is the apps enabled here. Unticked apps are never pulled or installed.
