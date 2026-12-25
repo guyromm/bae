@@ -5966,6 +5966,26 @@ function reseedDue(seed, newRows, dataBytes = Infinity, tableSeeds = [], maxRowi
   return ageMs >= cap && newRows >= minRows;
 }
 
+// A WHOLE-TABLE SEED IS CUT AS A PAIR (#393/9, 2026-12-25). The ids list and the data were re-cut one by one: after a restart
+// only the ids half was (one re-cut per pass), and the periodic check did one half per tick, behind other builds. On 12-25 a
+// peer read an ids list cut at 15:17Z, saw 76 rows it lacked, pulled the data half still cut before them, landed 0 rows, and had
+// to wait for another round. Both halves come due together anyway, so both are cut now, at the SAME last rowid, and
+// the data goes first: a list never names a row its data file does not hold. Returns [data id, ids id].
+async function recutSeedPair(table, oldSeeds) {
+  for (const s of oldSeeds) {
+    if (activeTorrents.has(s.id)) deactivateSeed(s.id);   // stop serving it too (2026-10-29): the catalog must not offer a superseded cut
+    await _execWorker('snap:seed-retire', { seedId: s.id });
+    seedCacheDropSeed(s.id).catch(() => {});
+  }
+  const data = await _execWorker('snap:seed-create', { table, flavor: 'data' });
+  if (data?.error) throw new Error(data.error);
+  const ids = await _execWorker('snap:seed-create', { table, flavor: 'ids', pairOf: data.id });
+  if (ids?.error) { logMsg(`  ↑ ${shortTable(table)}.ids: failed to create — ${ids.error}`); return [data.id]; }
+  logMsg(`  ↑ ${shortTable(table)}: re-cut as a pair, data #${data.id} + ids #${ids.id} (${data.rowCount} rows)`);
+  return [data.id, ids.id];
+}
+const isWholeSeed = (s) => !s.time_from && !s.time_to && s.range_lo == null;
+
 // ---- CHUNKED ROWID-RANGE SEEDS (docs/P2P-RANGE-SEEDS.md, board task #12) ----
 // A big table is split into rowid ranges: closed ranges are built once and never rebuilt; only the open tail re-cuts,
 // on its own growth. The pure planner (src/shared/seed-ranges.js) decides; this executes it through the worker.
@@ -6363,32 +6383,18 @@ async function autoReseedCheckInner() {
       // Recreate: RETIRE old seed (keep its row + counters), create new one
       logMsg(`auto-reseed: ${shortTable(seed.table_name)}.${seed.flavor} — ${newRows} new rows since ${String(seed.created_at).slice(0, 16)} UTC`);
 
-      const wasActive = activeTorrents.has(seed.id);
-      if (wasActive) deactivateSeed(seed.id);
-
-      await _execWorker('snap:seed-retire', { seedId: seed.id });
-      seedCacheDropSeed(seed.id).catch(() => {});
-
-      const createResult = await _execWorker('snap:seed-create', {
-        table: seed.table_name,
-        flavor: seed.flavor,
-      });
-      if (createResult?.error) {
-        logMsg(`auto-reseed: create failed for ${tfKey} — ${createResult.error}`);
-        continue;
-      }
-
-      logMsg(`auto-reseed: created seed #${createResult.id} (${createResult.rowCount} rows)`);
-      kickAnnounce(`re-seeded #${createResult.id} ${tfKey}`);
-
+      const olds = allSeeds.filter((x) => x.table_name === seed.table_name && !x.retired_at && isWholeSeed(x));
+      const wasActive = olds.some((x) => activeTorrents.has(x.id));
+      let created;
+      try { created = await recutSeedPair(seed.table_name, olds); }
+      catch (err) { logMsg(`auto-reseed: create failed for ${tfKey} — ${err.message}`); continue; }
+      kickAnnounce(`re-seeded ${created.map((id) => '#' + id).join(' + ')} ${shortTable(seed.table_name)}`);
       if (wasActive || discRoom) {
-        try {
-          await activateSeed(createResult.id);
-        } catch (err) {
-          logMsg(`auto-reseed: activate failed — ${err.message}`);
+        for (const id of created) {
+          try { await activateSeed(id); } catch (err) { logMsg(`auto-reseed: activate #${id} failed — ${err.message}`); }
         }
       }
-      break;   // ONE re-seed per tick: each re-streams its whole table; never stack several on the DB
+      break;   // ONE table per tick: each re-streams its whole table; never stack several on the DB
     }
 
     // Refresh catalogs after any recreations
@@ -6582,15 +6588,12 @@ async function autoCreateSeedsInner() {
             newSeedIds.push(ex.id);
             continue;
           }
-          // STOP SERVING IT TOO (2026-10-29), as autoReseedCheck does. This also runs after every ingest that lands
-          // rows; it retired dev-a's timeline seeds #99/#100 at 11:20Z but left them active, so the catalog kept
-          // advertising the 06:05Z cut for 3+ h while the replacement waited in the build queue, and dev-b queued
-          // the superseded seed.
-          if (activeTorrents.has(ex.id)) deactivateSeed(ex.id);
-          await _execWorker('snap:seed-retire', { seedId: ex.id });
-          seedCacheDropSeed(ex.id).catch(() => {});
-          logMsg(`  ↑ ${shortTable(table)}.${flavor}: seed #${ex.id} (${String(ex.created_at).slice(0, 16)}) is stale — retired, re-seeding`);
+          logMsg(`  ↑ ${shortTable(table)}.${flavor}: seed #${ex.id} (${String(ex.created_at).slice(0, 16)}) is stale — re-cutting the pair`);
+          const olds = (existingByTable.get(table) || []).filter(isWholeSeed);
+          for (const o of olds) { const i = newSeedIds.indexOf(o.id); if (i >= 0) newSeedIds.splice(i, 1); }   // the other half was fine a moment ago
+          newSeedIds.push(...await recutSeedPair(table, olds));
           recutThisPass = true;
+          break;   // both halves are done
         }
 
         const result = await _execWorker('snap:seed-create', {
