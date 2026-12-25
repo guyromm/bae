@@ -78,6 +78,19 @@ if [ "${BACKUP_SKIP_PRIVATE:-}" = 1 ]; then
   [ -n "${T2// }" ] && TABLES="$T2"   # the manifest lists only what this readable set covers
 fi
 
+# 1c. CONFIG BACKUP — the target/config tables + config _meta keys that snap:dump does NOT cover.
+# Their loss (ig_collection_target, the IG approval history, autocollect settings) turned the
+# 2026-09-01 DB reset into a config catastrophe with no fallback. These are tiny; back them up WHOLE
+# every day. See docs/DISASTER-RECOVERY.md. Writes $DEST/config-backup.json.
+# BEFORE the dump: a weekly full dump runs 6-9 h, and the config behind it was over 30 h old by then (12-18, 12-25).
+say "-- config backup (target tables + config _meta)"
+if CDP_PORT="$CDP_PORT" node "$DIR/tools/backup-config.mjs" "$DEST" >>"$LOG" 2>&1; then
+  say "   config ok"
+else
+  say "   CONFIG BACKUP FAILED (see $LOG)"
+  FAILED="${FAILED:+$FAILED,}config"
+fi
+
 say "-- streaming dump of all snapshot tables"
 # Exit 0 ALONE IS NOT PROOF (2026-10-08): Chrome died mid-dump, node exited 0 with a call still pending,
 # and this certified 3 of 15 tables as "BACKUP OK". Also require the script's own final "OK:" summary line.
@@ -126,18 +139,6 @@ if [ $DUMP_RC -eq 0 ] && printf '%s\n' "$DUMP_OUT" | grep -q '^OK: '; then
 else
   say "   DUMP FAILED (see $LOG)"
   FAILED="${FAILED:+$FAILED,}dump"
-fi
-
-# 2b. CONFIG BACKUP — the target/config tables + config _meta keys that snap:dump does NOT cover.
-# Their loss (ig_collection_target, the IG approval history, autocollect settings) turned the
-# 2026-09-01 DB reset into a config catastrophe with no fallback. These are tiny; back them up WHOLE
-# every day. See docs/DISASTER-RECOVERY.md. Writes $DEST/config-backup.json.
-say "-- config backup (target tables + config _meta)"
-if CDP_PORT="$CDP_PORT" node "$DIR/tools/backup-config.mjs" "$DEST" >>"$LOG" 2>&1; then
-  say "   config ok"
-else
-  say "   CONFIG BACKUP FAILED (see $LOG)"
-  FAILED="${FAILED:+$FAILED,}config"
 fi
 
 # 3. Manifest + row counts so a restore can be sanity-checked without opening the files.
