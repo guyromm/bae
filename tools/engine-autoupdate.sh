@@ -135,6 +135,11 @@ rebuild_if_running_behind() {
   [ $(( now - last_build )) -lt "$MIN_INTERVAL" ] && return 0
   last_build=$now
   alert "rebuild:$dkh" "REBUILD: running build @${rs:0:8} is behind disk HEAD @${dkh:0:8} (a local merge) — ./build.sh"
+  # A local merge can bring a new lockfile: without the install the build silently used the old libraries (12-25, #65/51).
+  if ! git diff --quiet "$rs" "$dkh" -- package-lock.json 2>/dev/null; then
+    log "npm ci (package-lock.json changed)…"
+    npm ci --no-audit --no-fund >>"$LOGFILE" 2>&1 || log "WARN: npm ci reported issues (continuing)"
+  fi
   # setsid: the build runs in its own session, so stopping THIS worker (tmux kills the pane's process group) can no longer
   # kill build.sh between its 'stop chrome' and 'start chrome' (12-17 08:04Z, 14:3xZ: Chrome came back outside its pane
   # via ext-health and capture was down ~9 min). The worker still waits for it.
