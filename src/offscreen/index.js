@@ -625,7 +625,9 @@ function queryWorkerLow(sql, params = []) {
 // timeout instead of the default 30s. The watchdog (no-progress-for-45s) is the
 // real liveness guard for these; this timeout is just a backstop ceiling.
 const LONG_OP_TIMEOUT_MS = 10 * 60 * 1000;  // 10 min ceiling
-const LONG_OPS = new Set(['snap:ingest', 'snap:analyze', 'snap:dump']);
+// A BATCH OF A BIG INGEST TOO (#393/10, 12-25): the clock includes the wait for the DB, and one batch waiting over 30 s threw away
+// the whole ingest of a 2.3M-row file, which then started from its first row again, hours later.
+const LONG_OPS = new Set(['snap:ingest', 'snap:ingest-batch', 'snap:ingest-batch-end', 'snap:analyze', 'snap:dump']);
 
 function execWorker(type, payload = {}) {
   return new Promise((resolve, reject) => {
