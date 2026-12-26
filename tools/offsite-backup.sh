@@ -48,7 +48,7 @@ INTERVAL="${INTERVAL:-21600}"
 # cutoff: a file in flight finishes), then the cycle ends and the next starts after SLICE_PAUSE instead of INTERVAL.
 # A weekly FULL at the bandwidth cap takes ~3 days; in one cycle it held the git bundles and the encrypted secrets
 # bundle (steps 2-3, which run first each cycle) for those 3 days (12-11..12-14: the new identity key never left).
-COPY_SLICE="${COPY_SLICE:-2h}"; SLICE_PAUSE="${SLICE_PAUSE:-120}"; SMALL_EVERY="${SMALL_EVERY:-3600}"
+COPY_SLICE="${COPY_SLICE:-2h}"; SLICE_PAUSE="${SLICE_PAUSE:-120}"; SMALL_EVERY="${SMALL_EVERY:-3600}"; SMALL_FILE="${SMALL_FILE:-64M}"
 RECIPIENT="${OFFSITE_SECRETS_RECIPIENT:-$(cfg offsiteSecretsRecipient)}"; RECIPIENT="${RECIPIENT:-$HOME/.config/scraper-engine-offsite/secrets-age.pub}"
 # An optional recovery key (the maintainer 11-16, #276/1: one offline key that can open every instance's backups), an EXTRA
 # recipient. Configured per instance, never built in: a public engine must not encrypt a stranger's secrets to our key (#37/12).
@@ -121,7 +121,7 @@ md5_check() {   # $1 local dir/file-root, $2 remote path; prints "ok" or a reaso
   [ "$bad" -eq 0 ] && echo ok || echo "$bad file(s) missing or differing on $2"
 }
 
-# STEPS 2-3b (git bundles, secrets, pg dumps) as one function: run at the start of every cycle AND every SMALL_EVERY
+# STEPS 2-3c (git bundles, secrets, pg dumps, small backup files) as one function: run at the start of every cycle AND every SMALL_EVERY
 # seconds in a side loop while step 1 uploads (#276/5, 2026-12-14). A 14 GB FULL file at the bandwidth cap takes ~26 h,
 # and no time slice can cut a file in flight, so the small steps must not wait for step 1 at all. Each step keeps its
 # own state file (refs / sig), so the side loop only uploads what changed.
@@ -178,6 +178,14 @@ small_steps() {
       else fail="$fail pg $db not verified;"; fi
     fi
     rm -rf "$ptmp"
+  done
+  # 3c. the small files of .backups/ (each night's increment, the settings, the encrypted private apps), whatever step 1 is
+  #     busy with: after a weekly FULL two 7-14 GB files held both upload slots for ~2 days and every newer night waited
+  #     behind them (12-26). min-age leaves alone what a running backup is still writing; step 1 verifies the whole folder.
+  for bdir in .backups .backups-tiktok; do
+    [ -d "$DIR/$bdir" ] || continue
+    out=$(hb_run rclone copy "$DIR/$bdir" "$DEST/${bdir#.}" --max-size "$SMALL_FILE" --min-age 5m --bwlimit "$BWLIMIT" --transfers 2 --retries 3 2>&1) \
+      || fail="$fail ${bdir#.} small files: $(echo "$out" | tail -1 | cut -c1-160);"
   done
   touch "$HB"
 }
