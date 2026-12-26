@@ -147,6 +147,16 @@ while true; do
   # ACCOUNT WALL (2026-11-11, #212): while the FB/IG worker tab sits on an account wall (FB /checkpoint/, IG challenge /
   # lock recovery), that site's zero is explained and already paged every ~30 min by collection-alarm (FB SESSION WALL)
   # and worker-tab-monitor (IG ACCOUNT CHECKPOINT). Log those entries here instead of paging them again every cycle.
+  # PAGE 2 AND ONWARD ANSWERED WITH AN ERROR (2026-12-26, #242/31): a refused paging request comes back as HTTP 200 with a 5 KB
+  # error text, while page 1 keeps bringing new posts, so every check above stayed green for 32 hours. A real page is 100+ KB.
+  # Of the newest 20 answers within the hour, at least half that small = paging is broken. Indexed by op, no body read.
+  for pg in "ig profile posts:PolarisProfilePostsTabContentQuery_connection" "ig keyword search:PolarisKeywordSearchExplorePageRelayPaginationQuery" \
+            "fb group feeds:GroupsCometFeedRegularStoriesPaginationQuery" "fb timelines:ProfileCometTimelineFeedRefetchQuery"; do
+    r=$(q "SELECT COUNT(*) || '/' || COALESCE(SUM(b < 9000), 0) FROM (SELECT nbytes AS b FROM r WHERE op = '${pg#*:}' AND id > (SELECT MAX(id) - 20000 FROM r) AND ts >= datetime('now', '-60 minutes') ORDER BY id DESC LIMIT 20)")
+    n=${r%/*}; bad=${r#*/}
+    [ "${n:-0}" -ge 10 ] 2>/dev/null && [ $(( bad * 2 )) -ge "$n" ] && P+=("${pg%%:*}: page 2 and onward is refused ($bad of the last $n answers are error-sized), only the first page of each visit arrives")
+  done
+
   walled=""
   if [ "${#P[@]}" -gt 0 ]; then
     tabs=$(curl -s --max-time 8 "http://127.0.0.1:${CfT_PORT:-9223}/json" 2>/dev/null)
