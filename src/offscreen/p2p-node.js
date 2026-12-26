@@ -4471,7 +4471,7 @@ function computeDownloadQueue() {
         // a few times a day instead of every re-seed.
         // 12-24 (#393/9): and a gap under the limit closes by itself: any missing row pulls the seed once the last pull of
         // that size is a day old (three days over 256 MB). See download-gate.js, which holds all of these rules.
-        const minDiff = minDiffFor({ attempts, seed: s, nowMs: now, minDiffRows: tableCfg.minDiffRows });
+        const minDiff = minDiffFor({ attempts, seed: { rows: s.rows, size: s.size, ih: magnetInfoHash(s.magnet) }, nowMs: now, minDiffRows: tableCfg.minDiffRows });
         if (tableDiff(t, { missing: rule2SpaceOk() }) < minDiff) continue;   // new + ingestable newer (keepsOneRowPerKey) + missing sightings (rule 2)
       }
 

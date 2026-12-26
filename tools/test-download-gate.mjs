@@ -43,7 +43,7 @@ const full = { rows: 294_283, ih: 'full2', size: 50e6 }, top = { rows: 8_716, ih
 }
 { // the 12-25 case: the pull that was due broke off at 4.9 %
   const big = { rows: 12_866, size: 440e6, ih: 'b1' };
-  const m = (att, min) => minDiffFor({ attempts: att, seed: big, nowMs: T0 + min * M, minDiffRows: 200 });
+  const m = (att, min, ih = big.ih) => minDiffFor({ attempts: att, seed: { ...big, ih }, nowMs: T0 + min * M, minDiffRows: 200 });
   let a = noteAttempt([], { ms: T0, rows: big.rows, ih: big.ih });
   t('broken off: any row takes it up again', m(a, 10), 1);
   t('and after a restart', m(parseAttempts(JSON.stringify({ k: a })).get('k'), 10), 1);
@@ -51,6 +51,7 @@ const full = { rows: 294_283, ih: 'full2', size: 50e6 }, top = { rows: 8_716, ih
   t('finished: three days', m(noteOutcome(a, 'b1', { landed: 56 }), 10), 200);
   for (let i = 1; i < 10; i++) a = noteAttempt(a, { ms: T0, rows: big.rows, ih: big.ih });
   t('ten broken tries in a row: the normal wait', [a[0].tries, m(a, 10)], [10, 200]);
+  t('past ten tries a newer file goes after a day', [m(a, 23 * 60, 'b9'), m(a, 25 * 60, 'b9'), m(a, 25 * 60)], [200, 1, 200]);
   t('a finished one starts the count again', noteAttempt(noteOutcome(a, 'b1'), { ms: T0, rows: big.rows, ih: 'b2' })[0].tries, undefined);
 }
 { // the old record and a broken one

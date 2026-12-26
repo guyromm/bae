@@ -12,6 +12,8 @@
 // 4. A PULL THAT BROKE OFF IS NOT A PULL. The 72 h pull of 12-25 stalled at 4.9 %, its pieces were kept, and rule 3 then
 //    counted it as the last pull: three more days for 56 rows. An unfinished one is taken up again (mustWait paces it),
 //    at most BROKEN_TRIES times in a row, so a seed that never completes can't be fetched forever.
+//    Past that, a newer file of the same table gets one try a day: the fault may have been in the old one or its sender
+//    (12-26: ten tries used up on a sender since fixed, and its new file would have waited three days).
 const HOUR = 3600_000;
 export const GATE = Object.freeze({
   SCALE: 4, KEEP: 6, BROKEN_TRIES: 10,
@@ -59,6 +61,7 @@ export function minDiffFor({ attempts, seed, nowMs, minDiffRows }) {
   const wait = last?.landed === 0 ? GATE.GAP_FRUITLESS_MS : size > GATE.BIG_BYTES ? GATE.GAP_CLOSE_BIG_MS : GATE.GAP_CLOSE_MS;
   if (!last || nowMs - last.ms >= wait) return 1;
   if (last.ih && !last.done && (last.tries || 1) < GATE.BROKEN_TRIES) return 1;   // broke off (rule 4)
+  if (last.ih && !last.done && seed.ih && seed.ih !== last.ih && nowMs - last.ms >= GATE.GAP_CLOSE_MS) return 1;   // another file (rule 4)
   return rows > 0 ? Math.min(minDiffRows, Math.ceil(rows / 4)) : minDiffRows;
 }
 
