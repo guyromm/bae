@@ -23,6 +23,7 @@ import { isWorkersOwnTab } from './worker-tab-match.js';
 import { createSelfUpdate } from './self-update.js';
 import { readPackage } from '../shared/setup-state.js';
 import { createTrace } from '../shared/request-trace.js';
+import { hostMatchLength, mostSpecificApp } from '../shared/host-match.js';
 const uiTrace = createTrace();   // web-dashboard requests by their _rq (#955)
 
 // ---- OFFSCREEN PORT STATE — MUST BE DECLARED BEFORE ANY chrome.* LISTENER REGISTRATION ----
@@ -1769,12 +1770,18 @@ async function recoverDeadWorkerTabs() {
   // (collection.hosts): the websites app walks levontin7, lessin, gagarin and tmu-na in one worker tab, and with the
   // baseUrl host alone its tab on any other site counted as "off its own host" and was re-homed to the baseUrl
   // mid-visit (the collector then read the wrong site's listing as the current one).
-  const onAppHost = (a, h) => !!h && [appHost(a), ...((a.hosts || []))].some(x => x && (h === x || h.endsWith('.' + x)));
+  // The most specific host wins: an app for a whole platform (*.smarticket.co.il) does not own the tab of an app for one
+  // box office on it (#1516).
+  const hostsOf = (a) => [appHost(a), ...(a.hosts || [])];
+  const onAppHost = (a, h) => {
+    const n = hostMatchLength(hostsOf(a), h);
+    return n > 0 && !allSelfDrive.some((b) => hostMatchLength(hostsOf(b), h) > n);
+  };
   // Which app does a tracked worker tab belong to? Prefer its CURRENT on-host match; a fully
   // navigated-away/error tab loses that signal, so fall back to the marker in its URL hash.
   const appForTab = (url) => {
     const h = hostOf(url);
-    let byHost = allSelfDrive.find(a => onAppHost(a, h));
+    const byHost = mostSpecificApp(allSelfDrive, h, hostsOf);
     if (byHost) return byHost;
     try {
       const params = new URLSearchParams((new URL(url).hash || '').replace(/^#/, ''));
