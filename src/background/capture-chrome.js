@@ -6,6 +6,7 @@
 import { dbExec, dbExecBatch, getCaptureConfigs, workerAppForTab, mayCaptureTab } from './index.js';
 import { extractOpName } from '../shared/op-name.js';
 import { contentKey } from '../shared/content-key.js';
+import { pictureType } from '../shared/picture-type.js';
 import { appForUrlWith } from '../shared/app-attribution.js';
 import { extractJsonScriptBlocks, normalizeMarkers } from '../shared/html-json-blocks.js';
 import { createNetWatch } from './net-watch.js';
@@ -192,10 +193,12 @@ async function cachedImages(tabId, urls, opts = {}) {
         }
       } catch {}
     }
+    if (out) out.mime = pictureType(out.mime, out.b64);
     if (out && !/^image\//.test(out.mime)) out = null;
     if (out && (out.b64.length < 136 || out.b64.length > 20e6)) out = null;   // < ~100 bytes: not a picture; > ~15 MB: refuse
     if (!out && opts.download && /^https?:/.test(url)) {
       out = await downloadImage(url);
+      if (out) out.mime = pictureType(out.mime, out.b64);
       if (out && (!/^image\//.test(out.mime) || out.b64.length < 136 || out.b64.length > 20e6)) out = null;
     }
     results.push(out || { url, miss: true });
