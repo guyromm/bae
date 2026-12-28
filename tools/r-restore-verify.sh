@@ -5,7 +5,9 @@
 # tools/restore-r-offline.mjs, and require:
 #   1. every segment restores (no zstd error, no unparsable line);
 #   2. each covering r_retirement backup record's rows_verified equals the rows of its id range in the restore;
-#   3. the restore holds exactly as many rows in [lo, hi) as live r does, and 20 random ids have the same ts/op/length(v).
+#   3. the restore holds exactly the rows live r has in [lo, hi), and 20 random ids have the same ts/op/length(v). A row the
+#      restore has and live r lacks passes only when an app's own <prefix>r holds it under the same id with the same
+#      ts/op/length(v): the install of a private app moves its rows there (src/db/app-guard.js, adoptPrivateRawRows).
 # PASS (exit 0) appends a line to <remote>/README.md (the restore-test log) and to .monitor-heartbeats/r-restore-verify.log.
 # Anything else exits non-zero and r-retire deletes nothing. Read-only on the live DB (PK-range reads only).
 set -u
@@ -56,14 +58,39 @@ done < "$W/recs"
 live=$(q "SELECT COUNT(*) FROM r WHERE id >= $LO AND id < $HI")
 rest=$(sqlite3 "$W/r.sqlite" "SELECT COUNT(*) FROM r WHERE id >= $LO AND id < $HI")
 case "$live" in *[!0-9]*|'') say "FAIL: live count unreadable ($live)"; exit 11;; esac
-[ "$live" = "$rest" ] || { say "FAIL: live has $live rows in range, restore has $rest"; exit 12; }
+moved=0; : > "$W/moved"
+if [ "$live" -lt "$rest" ]; then
+  # ROWS MOVED TO A PRIVATE APP'S TABLE (12-28, #188/2): 28 rows of 12-20 had left r at such an install, and the count alone
+  # failed the day. Each missing row is looked up by id AND content: an app table numbers its own later rows, so an id
+  # alone can belong to another row.
+  q "SELECT id FROM r WHERE id >= $LO AND id < $HI" > "$W/live.ids"
+  [ "$(grep -cxE '[0-9]+' "$W/live.ids")" = "$live" ] || { say "FAIL: live id list unreadable"; exit 11; }
+  sqlite3 "$W/r.sqlite" "SELECT id FROM r WHERE id >= $LO AND id < $HI" | sort > "$W/rest.ids"
+  sort "$W/live.ids" | comm -13 - "$W/rest.ids" > "$W/gone.ids"
+  [ "$(wc -l < "$W/gone.ids")" -le 5000 ] || { say "FAIL: live has $live rows in range, restore has $rest"; exit 12; }
+  q "SELECT m.name FROM sqlite_master m WHERE m.type = 'table' AND m.name LIKE '%\_r' ESCAPE '\' AND 4 = (SELECT COUNT(*) FROM pragma_table_info(m.name) WHERE name IN ('id','ts','op','v'))" | grep -xE '[a-z0-9_]+_r' > "$W/own"
+  : > "$W/own.rows"
+  while read -r t; do
+    split -l 500 "$W/gone.ids" "$W/chunk."
+    for c in "$W"/chunk.*; do q "SELECT id||'|'||ts||'|'||IFNULL(op,'')||'|'||length(v) FROM $t WHERE id IN ($(paste -sd, "$c"))" >> "$W/own.rows"; done
+    rm -f "$W"/chunk.*
+  done < "$W/own"
+  while read -r id; do
+    a=$(sqlite3 "$W/r.sqlite" "SELECT id||'|'||ts||'|'||IFNULL(op,'')||'|'||length(v) FROM r WHERE id=$id")
+    [ -n "$a" ] && grep -qxF -- "$a" "$W/own.rows" && echo "$id" >> "$W/moved"
+  done < "$W/gone.ids"
+  moved=$(wc -l < "$W/moved")
+  [ "$moved" -eq 0 ] || say "$moved row(s) are in a private app's own table, not in r"
+fi
+[ $((live + moved)) -eq "$rest" ] || { say "FAIL: live has $live rows in range (+ $moved moved to an app's own table), restore has $rest"; exit 12; }
 sbad=0; for id in $(sqlite3 "$W/r.sqlite" "SELECT id FROM r WHERE id >= $LO AND id < $HI ORDER BY random() LIMIT 20"); do
+  grep -qx "$id" "$W/moved" && continue   # checked above
   a=$(sqlite3 "$W/r.sqlite" "SELECT ts||'|'||IFNULL(op,'')||'|'||length(v) FROM r WHERE id=$id")
   b=$(q "SELECT ts||'|'||IFNULL(op,'')||'|'||length(v) FROM r WHERE id=$id")
   [ "$a" = "$b" ] || { sbad=$((sbad + 1)); say "spot $id: restore '$a' live '$b'"; }
 done
 [ "$sbad" -eq 0 ] || { say "FAIL: $sbad of 20 spot checks differ"; exit 13; }
-line="| $(date -u +%F) | $LO – $((HI - 1)) | $nf | **PASS** (r-retire gate): $(wc -l < "$W/recs") records match; $rest rows = live; 20/20 spot checks equal |"
+line="| $(date -u +%F) | $LO – $((HI - 1)) | $nf | **PASS** (r-retire gate): $(wc -l < "$W/recs") records match; $rest rows = live$([ "$moved" -eq 0 ] || echo " + $moved moved to private tables"); 20/20 spot checks equal |"
 timeout 120 rclone copyto "$REMOTE/README.md" "$W/README.md" 2>/dev/null && echo "$line" >> "$W/README.md" && timeout 120 rclone copyto "$W/README.md" "$REMOTE/README.md" 2>/dev/null \
   || say "warning: README on the box not updated"
 say "PASS: $nf segments, $(wc -l < "$W/recs") records, $rest rows"
