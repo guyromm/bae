@@ -29,6 +29,7 @@ let _db = null;
 let _log = null;
 let _acquireDbLock = null;  // injected by initScheduler — serializes DB access
 let _snapshotRunning = false;
+let _fastRunning = false;
 let _cleanupRunning = false;
 
 // Cleanup deletes old raw `r` rows in BOUNDED batches. (Under the old PGlite engine a single giant
@@ -389,10 +390,23 @@ export async function rollupRVolumeChunk({ chunk = 20000, budgetMs = 10000 } = {
 // opts: { trigger, onProgress } — forwarded to runSnapshot for UI status/history.
 export async function runSnapshotNow(opts = {}) {
   if (SNAPSHOT_DISABLED) { _log?.('scheduler', 'snapshot skipped (SNAPSHOT_DISABLED)', 'warn'); return { skipped: 'disabled' }; }
-  if (_snapshotRunning) { _log?.('scheduler', 'snapshot already running — skipping this tick'); return { skipped: 'already-running' }; }
+  if (_snapshotRunning) {
+    if (!opts.only) _log?.('scheduler', 'snapshot already running — skipping this tick');
+    return { skipped: 'already-running' };
+  }
+  // A FAST TURN (opts.only: a few tables, see shared/fast-lane.js) NEVER COSTS THE FULL PASS ITS TICK (12-29, #1252/9): dropped,
+  // every other table would wait another 30 min. So the full pass lets a fast turn finish (1-2 s), giving it the lock.
+  if (opts.only) {
+    if (_fastRunning) return { skipped: 'already-running' };
+    _fastRunning = true;
+    try { return await runSnapshot(_db, _log, opts); }
+    finally { _fastRunning = false; }
+  }
   _snapshotRunning = true;
-  try { return await runSnapshot(_db, _log, opts); }
-  finally { _snapshotRunning = false; }
+  try {
+    for (const until = Date.now() + 60_000; _fastRunning && Date.now() < until;) { await new Promise((r) => setTimeout(r, 20)); await opts.yieldLock?.(); }
+    return await runSnapshot(_db, _log, opts);
+  } finally { _snapshotRunning = false; }
 }
 
 export async function runCleanupNow() {

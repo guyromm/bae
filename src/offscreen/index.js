@@ -456,7 +456,7 @@ function connectPort() {
                                              // boot()'s, whose queryWorker/execWorker would be null →
                                              // "w is not a function" inside q(). (Same fix as compute.)
         let result;
-        if (msg.type === 'sync:push-run') result = await mod.runSyncPush(msg.remoteId ?? null);
+        if (msg.type === 'sync:push-run') result = await mod.runSyncPush(msg.remoteId ?? null, { light: msg.light === true });
         else if (msg.type === 'sync:test') result = await mod.testRemote(msg.remoteId);
         // Setup-wizard helpers operating on an ad-hoc (unsaved) remote spec:
         else if (msg.type === 'sync:test-login') result = await mod.testLoginSpec(msg.spec);

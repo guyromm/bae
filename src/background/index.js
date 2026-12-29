@@ -24,6 +24,7 @@ import { createSelfUpdate } from './self-update.js';
 import { readPackage } from '../shared/setup-state.js';
 import { createTrace } from '../shared/request-trace.js';
 import { hostMatchLength, mostSpecificApp } from '../shared/host-match.js';
+import { fastTurn } from '../shared/fast-lane.js';
 const uiTrace = createTrace();   // web-dashboard requests by their _rq (#955)
 
 // ---- OFFSCREEN PORT STATE — MUST BE DECLARED BEFORE ANY chrome.* LISTENER REGISTRATION ----
@@ -1493,6 +1494,10 @@ chrome.alarms.create('r-backup', { periodInMinutes: 20, delayInMinutes: 5 });
 // are served from outside the DB. Capture still outranks compute — verify with the offscreen log
 // that no `_compute_asset` read exceeds ~1s before running both.
 chrome.alarms.create('compute', { periodInMinutes: 3, delayInMinutes: 1 });
+// Exports that ask to be sent every few minutes (push_options.fast_minutes, shared/fast-lane.js). Kept if it exists: this file
+// runs again on every wake, and re-creating an alarm restarts its wait.
+let _fastTurnBusy = false;
+chrome.alarms.get('fast-lane').then((a) => a || chrome.alarms.create('fast-lane', { periodInMinutes: 1, delayInMinutes: 2 }));
 // SOFT-THROTTLE recovery probe: while collecting, FB may withhold the timeline feed (soft throttle)
 // — the tab sits loaded but no ProfileCometTimelineFeed responses arrive. Every 30s, if we're
 // throttled AND autocollect is on, RELOAD the open worker tab(s). This both retries to break
@@ -1547,6 +1552,16 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   } else if (alarm.name === 'cleanup-r') {
     try { await workerRequest({ type: 'cleanup:run' }, 600000); }
     catch (e) { console.warn('[background] cleanup alarm → worker failed:', e.message); }
+  } else if (alarm.name === 'fast-lane') {
+    // Every minute; costs one small query when no export asks for it. One turn at a time.
+    if (_fastTurnBusy) return;
+    _fastTurnBusy = true;
+    try {
+      await ensureOffscreen();
+      const { fast_last: last = {} } = await chrome.storage.session.get('fast_last');
+      await chrome.storage.session.set({ fast_last: await fastTurn(workerRequest, last) });
+    } catch (e) { console.warn('[background] fast-lane alarm failed:', e.message); }
+    finally { _fastTurnBusy = false; }
   } else if (alarm.name === 'sync-push') {
     // Push new snapshot rows to configured PostgREST remotes (handled in the offscreen doc).
     try { await ensureOffscreen(); await workerRequest({ type: 'sync:push-run' }, 300000); }

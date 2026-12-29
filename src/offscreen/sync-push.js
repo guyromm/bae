@@ -96,6 +96,7 @@ function pushOptionsFor(remote) {
 //               skips those whose key it already holds, and answers {received, inserted, skipped}. For a receiver that
 //               grants no SELECT (so ignore-duplicates is refused with 403) but may hold many of the rows already, where
 //               a plain INSERT costs ~2 requests per duplicate (12-22, #1194).
+//   fast_minutes — N (1-29): this remote's table is written and pushed every N minutes, not every 30 (shared/fast-lane.js).
 //   every_sighting — true: send every sighting of an item, not only the first (see the walk's dedup predicate).
 // COMPUTED + WHITELISTED COLUMNS, PHOTO ROWS (2026-11-10, board #194/2: dev-a -> client-b pet group posts). Three more
 // push_options keys, for a receiver whose table is not the snapshot's shape:
@@ -805,7 +806,8 @@ async function pushRemote(remote, drainHard = false) {
 let _pushInFlight = false;
 let _pushStartedAt = 0;
 const _PUSH_STALE_MS = 6 * 60 * 1000;   // > the SW alarm's 300s budget; a push older than this is dead
-export async function runSyncPush(remoteId = null) {
+// light: a targeted push on the ordinary per-remote budget (the fast lane's, shared/fast-lane.js), not a manual backfill's.
+export async function runSyncPush(remoteId = null, { light = false } = {}) {
   if (!queryWorker) return { ok: false, error: 'sync-push not initialized' };
   if (_pushInFlight) {
     const age = Date.now() - _pushStartedAt;
@@ -822,10 +824,10 @@ export async function runSyncPush(remoteId = null) {
   } catch { /* if we cannot tell, fall through to the normal path */ }
   _pushInFlight = true; _pushStartedAt = Date.now();
   try {
-    return await _runSyncPushInner(remoteId);
+    return await _runSyncPushInner(remoteId, light);
   } finally { _pushInFlight = false; _pushStartedAt = 0; }
 }
-async function _runSyncPushInner(remoteId = null) {
+async function _runSyncPushInner(remoteId = null, light = false) {
   let remotes = [];
   try {
     remotes = remoteId != null
@@ -864,7 +866,7 @@ async function _runSyncPushInner(remoteId = null) {
   const results = [];
   for (const remote of remotes) {
     try {
-      const r = await pushRemote(remote, remoteId != null);   // targeted push drains harder
+      const r = await pushRemote(remote, remoteId != null && !light);   // targeted push drains harder
       results.push({ id: remote.id, name: remote.name, ...r });
     } catch (e) {
       try { await setState(remote.id, { last_error: String(e.message).slice(0, 200) }); } catch {}

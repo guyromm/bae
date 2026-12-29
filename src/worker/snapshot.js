@@ -136,7 +136,11 @@ export async function runSnapshot(db, log, opts = {}) {
 
   try {
     clearViewColsCache();   // pick up any changed view definitions (app enable/update)
-    const snapshotMap = await resolveSnapshotMap(db);
+    let snapshotMap = await resolveSnapshotMap(db);
+    // A FAST TURN (opts.only, shared/fast-lane.js): only these tables, and none of the steps after them (re-derive,
+    // materializations, rollups, aggregates) nor a history row: 720 a day would bury the full passes.
+    const only = Array.isArray(opts.only) ? new Set(opts.only) : null;
+    if (only) snapshotMap = snapshotMap.filter((e) => only.has(e.table));
     // Engine producing-version stamp (20-bit int from the engine's installed_sha first 5 hex) — global
     // for this run, written onto every locally-produced snapshot row alongside the per-app rev.
     let engineRev = null, engineSha = null;
@@ -162,7 +166,7 @@ export async function runSnapshot(db, log, opts = {}) {
       const isExport = (e) => exportTables.has(e.table);
       snapshotMap.sort((a, b) => (isExport(b) ? 1 : 0) - (isExport(a) ? 1 : 0));
     }
-    const materialized = await resolveMaterialized(db);
+    const materialized = only ? [] : await resolveMaterialized(db);
     if (snapshotMap.length === 0) {
       // No enabled app declares a snapshotMap — nothing to snapshot. (A fresh engine with
       // no app installed, or an app that doesn't snapshot.) Not an error.
@@ -171,7 +175,7 @@ export async function runSnapshot(db, log, opts = {}) {
     }
 
     // Open a history row (status 'running') so the UI can show an in-flight run.
-    try {
+    if (!only) try {
       const hr = await db.query(
         `INSERT INTO snapshot_run_history (trigger, status) VALUES ($1, 'running') RETURNING id`,
         [trigger]
@@ -571,6 +575,10 @@ export async function runSnapshot(db, log, opts = {}) {
       await new Promise(r => setTimeout(r, 0));  // yield between tables
     }
 
+    if (only) {
+      onProgress({ phase: 'done', totalInserted, tables: tableResults, materialized: matResults, durationMs: Date.now() - started });
+      return { runId, totalInserted, tables: tableResults, materialized: matResults, durationMs: Date.now() - started };
+    }
     if (totalInserted > 0) log('snapshot', `inserted ${totalInserted} rows`);
 
     // RE-DERIVE PASS (board #20/4/2, #491) — AFTER normal ingest, so new captures are never delayed by it. For views
