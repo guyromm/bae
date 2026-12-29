@@ -502,7 +502,11 @@ while true; do
       escalate "MONITOR: IG PROFILE ROTATION STUCK — only ${IGPROF} of ${IGTGT} enabled profiles visited in the last ${IG_PROFILE_WINDOW_H}h (expected >= ${IG_PROFILE_MIN}). Collection LOOKS healthy (capture + marks fine) but the target list is not being walked, so newly-added profiles are never collected and yield decays. Check claimProfile()/goto-yield-profile marks: if claim-reached fires but claim:score does not, the post-level loop never exhausts and profile rotation never runs."
       fi
     fi
-    if [ -n "$STALL" ]; then
+    # Nothing captured from ANY site: every yield number below is zero for that one reason (collection-monitor pages it).
+    CAPDEAD=""; [[ "${AGE:-}" =~ ^[0-9]+(\.[0-9]+)?$ ]] && [ "${AGE%.*}" -gt 20 ] && CAPDEAD=1
+    if [ -n "$STALL" ] && [ -n "$CAPDEAD" ]; then
+      say "[${STALL}] stalled, as is every site: nothing captured for ${AGE}min (paged by collection-monitor as CAPTURE DEAD)"
+    elif [ -n "$STALL" ]; then
     # Report the window that ACTUALLY applied. FB uses STALL_MIN, IG the longer IG_STALL_MIN;
     # printing one fixed number would misstate the evidence for the other platform.
     STALL_WIN="$STALL_MIN"
@@ -597,8 +601,12 @@ while true; do
       WALL=$(account_wall)
       if [ -n "$WALL" ]; then
         say "NEW REACTIONS DEAD [${DEAD}] (fb=${FB} ig=${IG}): worker tab(s) on an ACCOUNT WALL — ${WALL}— a human must clear it; not a platform block. Paged by worker-tab-monitor / collection-alarm."
-      elif [ -n "$IGBLOCKED" ] && awk -v a="${AGE:-0}" 'BEGIN{exit !(a+0 > 20)}'; then
-        escalate "MONITOR: NEW REACTIONS DEAD [${DEAD}] in last ${WINDOW_MIN}min (fb=${FB} ig=${IG}): NOTHING has been captured from ANY site for ${AGE}min, so this is not an IG block. Check capture itself (egress proxy, Chrome, the DB) — see collection-monitor's CAPTURE DEAD diagnosis."
+      elif [ -n "$CAPDEAD" ]; then
+        # ALSO WHEN IG SERVED OPS EARLIER THIS HOUR (2026-12-29, #1606). This asked for IGBLOCKED too, so 55 min into a proxy
+        # outage the 106 ops of the first minutes made it page "IG is NOT blocked ... this is REACH".
+        CAUSE="$(bash "$DIR/tools/proxy-cause.sh")"
+        if bash "$DIR/tools/proxy-down-told.sh" "$AGE" "$CAUSE"; then say "NEW REACTIONS DEAD [${DEAD}]: nothing captured for ${AGE}min, proxy still down (reported <1h ago) | $CAUSE"
+        else escalate "MONITOR: NEW REACTIONS DEAD [${DEAD}] in last ${WINDOW_MIN}min (fb=${FB} ig=${IG}): NOTHING has been captured from ANY site for ${AGE}min, so this is not an IG block. Check capture itself (egress proxy, Chrome, the DB) — see collection-monitor's CAPTURE DEAD diagnosis. | $CAUSE"; fi
       elif [ -n "$IGBLOCKED" ]; then
         escalate "MONITOR: NEW REACTIONS DEAD [${DEAD}] in last ${WINDOW_MIN}min (fb=${FB} ig=${IG}, cap_age=${AGE}min). IG looks PLATFORM-BLOCKED: only ${IGPAG} grid-pagination AND ${IGOPS} Instagram ops served this hour — the platform has gone SILENT. Do NOT hammer it; back off. FB is unaffected."
       elif echo "$DEAD" | grep -q 'IG=0' && [ "${IGOPS:-0}" -ge 20 ] 2>/dev/null; then
