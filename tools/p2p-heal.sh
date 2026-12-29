@@ -224,14 +224,16 @@ while true; do
   # hold. No restart on this side can reach a machine that is down. Each trusted peer's .dev-instance.json "label" is
   # its tailnet host name: when EVERY stalled peer's host shows offline in `tailscale status`, say that (alert on
   # change) and do not restart Chrome. A peer whose label is not a tailnet host keeps the normal path.
+  # A machine that hangs or loses its network stays "active" in `tailscale status` for a while (2026-12-29, #1606: still listed
+  # as online 17 min after its last packet, and our Chrome was restarted for it). So a host that answers no ping counts too.
   host_off=""; host_unk=""
   for p in $stalled; do
     lbl=$(node -e 'try{const j=require(process.argv[1]);const t=(j.trustedPeers||[]).find(x=>x.displayName===process.argv[2]);console.log(t&&t.label||"")}catch{}' "$DIR/.dev-instance.json" "$p" 2>/dev/null)
     line=$([ -n "$lbl" ] && tailscale status 2>/dev/null | awk -v h="$lbl" '$2==h {print; exit}')
-    if [ -n "$line" ] && echo "$line" | grep -qw offline; then host_off+="$p($lbl) "; else host_unk+="$p "; fi
+    if [ -n "$line" ] && { echo "$line" | grep -qw offline || ! ping -c 3 -W 2 -q "${line%% *}" >/dev/null 2>&1; }; then host_off+="$p($lbl) "; else host_unk+="$p "; fi
   done
   if [ -n "$host_off" ] && [ -z "$host_unk" ]; then
-    off_msg="peer host OFFLINE on the tailnet: ${host_off% } — the machine itself is down, so no Chrome restart here can bring it back; none was done (P2P resumes when it is back)"
+    off_msg="peer host OFFLINE or not answering on the tailnet: ${host_off% } — the machine itself is down or cut off, so no Chrome restart here can bring it back; none was done (P2P resumes when it is back)"
     if [ "$(st_get hostoff_sig)" = "$host_off" ]; then say "unchanged (alert already sent): $off_msg"
     else notify "$absent_msg"; notify "$off_msg"; st_set hostoff_sig "$host_off"; fi
     sleep "$EVENT_S"; continue
