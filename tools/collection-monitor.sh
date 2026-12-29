@@ -126,7 +126,9 @@ while true; do
     # not escalated); capture/snapshot alarms above it are unaffected.
     RX=$(rx_targets)
     if [ "${AGEI:-9999}" -gt "$CAP_MAX_MIN" ] 2>/dev/null; then
-      escalate "*** CAPTURE DEAD *** nothing captured for ${AGE}min — COLLECTION IS DOWN. NEW reactors/hr=$NEW ig_NEW_likers/hr=$IG | $(proxy_cause)"
+      CAUSE="$(proxy_cause)"
+      if bash "$DIR/tools/proxy-down-told.sh" "$AGE" "$CAUSE"; then say "capture dead ${AGE}min, proxy still down (reported <1h ago) | $CAUSE"
+      else escalate "*** CAPTURE DEAD *** nothing captured for ${AGE}min — COLLECTION IS DOWN. NEW reactors/hr=$NEW ig_NEW_likers/hr=$IG | $CAUSE"; fi
     elif [ "${C15:-0}" -eq 0 ] 2>/dev/null; then
       # stall-diag: snapshot debugger/offscreen state now; a restart destroys it (2026-10-19 21:07 stall)
       escalate "*** CAPTURE STALLED *** 0 captures in 15m (cap_age=${AGE}min) | $(proxy_cause) | $(cd "$DIR" && timeout 20 node tools/stall-diag.mjs "${CfT_PORT:-9223}" --line 2>&1 | tail -1)"
