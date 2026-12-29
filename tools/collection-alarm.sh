@@ -180,7 +180,9 @@ while true; do
     AGEI=${AGE%.*}
     RX=""; [ "${NEW:-0}" -lt "$NEW_MIN" ] 2>/dev/null && RX="$(rx_targets)"   # reactions-on count, only when it can matter
     if [ "${AGEI:-9999}" -gt "$CAP_MAX_MIN" ] 2>/dev/null; then
-      shout "*** CAPTURE DEAD *** nothing captured for ${AGE}min — COLLECTION IS DOWN. | $(bash "$DIR/tools/proxy-cause.sh")"
+      CAUSE="$(bash "$DIR/tools/proxy-cause.sh")"
+      if bash "$DIR/tools/proxy-down-told.sh" "$AGE" "$CAUSE"; then say "capture dead ${AGE}min, proxy still down (reported <1h ago) | $CAUSE"
+      else shout "*** CAPTURE DEAD *** nothing captured for ${AGE}min — COLLECTION IS DOWN. | $CAUSE"; fi
     elif [ "${C15:-0}" -eq 0 ] 2>/dev/null; then
       # stall-diag: snapshot debugger/offscreen state now; a restart destroys it (2026-10-19 21:07 stall)
       shout "*** CAPTURE STALLED *** 0 captures in 15m (cap_age=${AGE}min). | $(bash "$DIR/tools/proxy-cause.sh") | $(cd "$DIR" && timeout 20 node tools/stall-diag.mjs "${CfT_PORT:-9223}" --line 2>&1 | tail -1)"
