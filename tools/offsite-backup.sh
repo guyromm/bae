@@ -125,9 +125,14 @@ md5_check() {   # $1 local dir/file-root, $2 remote path; prints "ok" or a reaso
 # seconds in a side loop while step 1 uploads (#276/5, 2026-12-14). A 14 GB FULL file at the bandwidth cap takes ~26 h,
 # and no time slice can cut a file in flight, so the small steps must not wait for step 1 at all. Each step keeps its
 # own state file (refs / sig), so the side loop only uploads what changed.
+# TEMP FILES IN ONE FOLDER, EMPTIED WHEN NO STEP RUNS (12-29, #65). The side loop is killed when step 1 ends, and a step cut
+# off there never reached its own rm: a plain, unencrypted pg dump stayed in /tmp from 12-26 on, next to two old bundles.
+WORK="$STATE/work"; mkdir -p "$WORK"; chmod 700 "$WORK"
+clear_work() { find "${WORK:?}" -mindepth 1 -delete 2>/dev/null; }
+clear_work
 small_steps() {
   # 2. git bundles, one per repo whose refs changed
-  tmp=$(mktemp -d)
+  tmp=$(mktemp -d -p "$WORK")
   for repo in "$DIR" "$DIR"/apps/*/ "$DIR/.overlay.git" "$DIR/overlay"; do
     repo="${repo%/}"; gd="$repo/.git"; [ "$repo" = "$DIR/.overlay.git" ] && gd="$repo"; [ -d "$gd" ] || continue
     name=$( [ "$repo" = "$DIR" ] && echo engine || { [ "$gd" = "$repo" ] && echo overlay; } || basename "$repo" )
@@ -151,7 +156,7 @@ small_steps() {
     extra=(); IFS=',' read -r -a _ex <<< "$EXTRA_SECRETS"; for f in "${_ex[@]}"; do f="${f# }"; [ -e "$f" ] && [[ " ${extra[*]} " != *" ${f#/} "* ]] && extra+=("${f#/}"); done
     sig=$( { recipients; (cd "$DIR" && find "${present[@]}" -type f -printf '%p %s %T@\n' 2>/dev/null); [ "${#extra[@]}" -gt 0 ] && (cd / && find "${extra[@]}" -type f -printf '/%p %s %T@\n' 2>/dev/null); } | sort | sha1sum | cut -c1-40)
     if [ "${#present[@]}" -gt 0 ] && [ "$sig" != "$(cat "$STATE/secrets.sig" 2>/dev/null)" ]; then
-      stmp=$(mktemp -d); chmod 700 "$stmp"; out="$stmp/secrets/secrets-$(date -u +%Y%m%dT%H%M%SZ).tar.age"; mkdir -p "$stmp/secrets"
+      stmp=$(mktemp -d -p "$WORK"); chmod 700 "$stmp"; out="$stmp/secrets/secrets-$(date -u +%Y%m%dT%H%M%SZ).tar.age"; mkdir -p "$stmp/secrets"
       if { if [ "${#extra[@]}" -gt 0 ]; then tar -cf - -C "$DIR" "${present[@]}" -C / "${extra[@]}"; else tar -cf - -C "$DIR" "${present[@]}"; fi; } 2>/dev/null | age -R <(recipients) -o "$out" \
          && hb_run rclone copy "$stmp/secrets" "$DEST/secrets" --retries 3 >/dev/null 2>&1 \
          && [ "$(md5_check "$stmp/secrets" "$DEST/secrets")" = ok ]; then
@@ -165,7 +170,7 @@ small_steps() {
   for db in "${_dbs[@]}"; do
     db="${db// /}"; [ -n "$db" ] || continue
     if [ ! -s "$RECIPIENT" ] || ! command -v age >/dev/null; then fail="$fail pg $db NOT backed up (no age recipient);"; continue; fi
-    ptmp=$(mktemp -d); chmod 700 "$ptmp"; plain="$ptmp/$db.sql"
+    ptmp=$(mktemp -d -p "$WORK"); chmod 700 "$ptmp"; plain="$ptmp/$db.sql"
     if ! pg_dump -d "$db" --no-owner -f "$plain" 2>"$ptmp/err"; then fail="$fail pg_dump $db failed: $(tail -1 "$ptmp/err" | cut -c1-120);"; rm -rf "$ptmp"; continue; fi
     # pg_dump 17.6+ writes a random \restrict / \unrestrict key into every dump: leave those lines out of the signature.
     psig=$( { recipients; grep -vE '^\\(un)?restrict ' "$plain"; } | sha1sum | cut -c1-40)
@@ -229,7 +234,7 @@ while true; do
     [ "$r" = ok ] && prune_chains "$DIR/$bdir" "$DEST/$rdir"
     touch "$HB"
   done
-  kill "$side" 2>/dev/null; wait "$side" 2>/dev/null
+  kill "$side" 2>/dev/null; wait "$side" 2>/dev/null; clear_work
   # A cycle that only used its upload slice: no status line, no alarm; the next cycle starts soon.
   if [ -n "$partial" ] && [ -z "$fail" ]; then say "partial: upload slice ($COPY_SLICE) used for$partial; git bundles + secrets were refreshed this cycle; continuing in ${SLICE_PAUSE}s"; hb_run sleep "$SLICE_PAUSE"; continue; fi
   # 3. status line
