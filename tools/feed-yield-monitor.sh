@@ -96,11 +96,11 @@ while true; do
   if [ "$(q "SELECT COALESCE((SELECT value FROM _meta WHERE key='fb_autocollect'),'1')")" = "0" ]; then
     say "fb posts: fb_autocollect=0 (autocollection paused) — yield not expected"; fp=paused
   else
-  fp=$(q "SELECT COUNT(*) FROM (SELECT post_id, MIN(seen_at) f FROM fb_profile_timeline_posts_snapshot GROUP BY post_id) WHERE f >= datetime('now','-$WIN_H hours')")
+  fp=$(q "SELECT COUNT(*) FROM (SELECT post_id, MIN(seen_at) f FROM fb_profile_timeline_posts_snapshot WHERE COALESCE(import_source,'local')='local' GROUP BY post_id) WHERE f >= datetime('now','-$WIN_H hours')")
   # A FAILED query (DB down/busy, e.g. during a Chrome restart) returns EMPTY — that is UNMEASURED, not 0
   # (2026-10-09: "0 NEW posts (last: )" fired mid-restart while 26 FB / 205 IG posts were new in 24h).
   if [ -z "$fp" ]; then P+=("fb posts: yield UNMEASURED (query failed — DB busy/down?), not zero")
-  elif [ "$fp" = "0" ]; then P+=("fb posts: 0 NEW posts discovered in ${WIN_H}h (last: $(q "SELECT MAX(seen_at) FROM fb_profile_timeline_posts_snapshot"))"); fi
+  elif [ "$fp" = "0" ]; then P+=("fb posts: 0 NEW posts discovered in ${WIN_H}h (last: $(q "SELECT MAX(seen_at) FROM fb_profile_timeline_posts_snapshot WHERE COALESCE(import_source,'local')='local'"))"); fi
   fi
 
   # FB GROUP posts (2026-11-08). Group feeds had NO yield check: from 11-08 00:00Z FB refused every group page
@@ -108,6 +108,8 @@ while true; do
   # while every monitor was green (fb posts above counts PAGE timelines, 24 h window). Two checks, both cheap:
   #  (a) REFUSED: in the last 2 h, >= 10 group-feed responses and >= 80% of them tiny error bodies (r op index + id bound);
   #  (b) YIELD: zero NEW group posts (first seen) in GROUP_WIN_H hours (table is ~15k rows; uidx (post_id, seen_at)).
+  # OWN ROWS ONLY (2026-12-29, #491): posts copied from a peer land here every hour, so (b) stayed green for 7 h while this
+  # account's group feeds were refused. The same goes for the page timelines above.
   # Skipped when no enabled group target exists.
   if [ "$(q "SELECT COUNT(*) FROM fb_collection_target WHERE enabled=1 AND url LIKE '%/groups/%'")" != "0" ]; then
     GROUP_WIN_H="${GROUP_WIN_H:-6}"
@@ -116,9 +118,9 @@ while true; do
     if [ -n "$gref" ] && [ "${gn:-0}" -ge 10 ] && [ $(( gbad * 100 )) -ge $(( gn * 80 )) ]; then
       P+=("fb groups: FB REFUSED ${gbad}/${gn} group-feed pages in 2h (tiny error bodies, e.g. 1357004) — check the replay template/envelope")
     fi
-    gp=$(q "SELECT COUNT(*) FROM (SELECT post_id, MIN(seen_at) f FROM fb_group_posts_snapshot GROUP BY post_id) WHERE f >= datetime('now','-$GROUP_WIN_H hours')")
+    gp=$(q "SELECT COUNT(*) FROM (SELECT post_id, MIN(seen_at) f FROM fb_group_posts_snapshot WHERE COALESCE(import_source,'local')='local' GROUP BY post_id) WHERE f >= datetime('now','-$GROUP_WIN_H hours')")
     if [ -z "$gp" ]; then P+=("fb groups: yield UNMEASURED (query failed), not zero")
-    elif [ "$gp" = "0" ]; then P+=("fb groups: 0 NEW group posts in ${GROUP_WIN_H}h (last: $(q "SELECT MAX(seen_at) FROM fb_group_posts_snapshot"))"); fi
+    elif [ "$gp" = "0" ]; then P+=("fb groups: 0 NEW group posts in ${GROUP_WIN_H}h (last: $(q "SELECT MAX(seen_at) FROM fb_group_posts_snapshot WHERE COALESCE(import_source,'local')='local'"))"); fi
   fi
 
   # IG posts: NEW shortcodes in window (distinct recent shortcodes with no earlier sighting; code index).
