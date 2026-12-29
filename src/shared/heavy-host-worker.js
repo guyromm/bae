@@ -152,7 +152,7 @@ export async function handleMessage(msg) {
   if (msg.type.startsWith('sync:')) {
     const mod = await import('../offscreen/sync-push.js');
     try { mod.init?.(queryWorker, execWorker); } catch {}
-    if (msg.type === 'sync:push-run') return mod.runSyncPush(msg.remoteId ?? null);
+    if (msg.type === 'sync:push-run') return mod.runSyncPush(msg.remoteId ?? null, { light: msg.light === true });
     if (msg.type === 'sync:test') return mod.testRemote(msg.remoteId);
     if (msg.type === 'sync:test-login') return mod.testLoginSpec(msg.spec);
     if (msg.type === 'sync:gen-ddl') return mod.generateDDL(msg.spec);

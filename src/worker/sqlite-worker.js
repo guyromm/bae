@@ -827,7 +827,7 @@ self.onmessage = async (e) => {
         release = await acquireDbLock();            // re-acquire at the BACK of the queue
       };
       try {
-        const res = await runSnapshotNow({ trigger: payload?.trigger || 'scheduled', onProgress, yieldLock });
+        const res = await runSnapshotNow({ trigger: payload?.trigger || 'scheduled', only: payload?.only || null, onProgress: payload?.only ? null : onProgress, yieldLock });
         self.postMessage({ __mid: id, ...(res && res.skipped ? { ok: false, skipped: res.skipped } : { ok: true, ...res }) });
       } finally { if (release) release(); }
     } catch (err) { self.postMessage({ __mid: id, error: err.message }); }
