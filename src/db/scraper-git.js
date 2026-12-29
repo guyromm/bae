@@ -282,18 +282,34 @@ async function repoIdFor(db, slug) {
 // logs show only "scraper:runtimes returned EMPTY", which looks like a DB problem rather than a
 // self-inflicted CPU burn. This is the root cause of repeated capture outages.
 //
-// Keyed on the RESOLVED sha so a push/enable that moves HEAD invalidates naturally: a new sha is a
-// new key. Bounded to a handful of entries; app repos are small and few.
-const _coCache = new Map();
-const _CO_CACHE_MAX = 8;   // files are held in memory; a miss is cheap (loadVersion)
+// Keyed on the RESOLVED sha so a push/enable that moves HEAD invalidates naturally: a new sha is a new key.
+//
+// Bounded by the BYTES of the files it holds, least recently used out first. It was 8 entries: with more enabled apps than
+// that, anything going over all apps in turn (the snapshot run, the catalog, the home page every minute) missed on every
+// one and read every app again, about 2 s each time on the thread that owns the database (#1586). 52 apps are 9 MB.
+const _coCache = new Map();   // slug@sha -> { res, bytes }, oldest use first
+let _coBytes = 0;
+export const CO_CACHE_MAX_BYTES = 48 * 1048576;
+function coCacheGet(key) {
+  const e = _coCache.get(key);
+  if (!e) return null;
+  _coCache.delete(key); _coCache.set(key, e);
+  return e.res;
+}
+function coCachePut(key, res) {
+  let bytes = 0; for (const f of res.files.values()) bytes += f.length;
+  if (_coCache.has(key)) { _coBytes -= _coCache.get(key).bytes; _coCache.delete(key); }
+  _coCache.set(key, { res, bytes }); _coBytes += bytes;
+  // An old version of the same app goes with the rest when room is needed; the newest entry always stays, however big.
+  for (const [k, e] of _coCache) { if (_coBytes <= CO_CACHE_MAX_BYTES || k === key) break; _coCache.delete(k); _coBytes -= e.bytes; }
+}
 
 export async function checkoutScraper(db, slug, oid = null) {
   const { scraperId, installedSha } = await repoIdFor(db, slug);
-  const _wantSha = oid || installedSha || null;
-  const _key = _wantSha ? `${slug}@${_wantSha}` : null;
-  if (_key && _coCache.has(_key)) return _coCache.get(_key);
   const head = oid || installedSha || resolveHead(await loadRefs(db, scraperId), null);
   if (!head) throw new Error(`scraper '${slug}': no HEAD/installed_sha to check out`);
+  const key = `${slug}@${head}`, hit = coCacheGet(key);
+  if (hit) return hit;
   const objects = await loadVersion(db, scraperId, head);
   const commit = await readObject(objects, head);
   if (commit.type !== 'commit') throw new Error(`${head} is a ${commit.type}, not a commit`);
@@ -306,10 +322,7 @@ export async function checkoutScraper(db, slug, oid = null) {
     catch (e) { throw new Error(`bad manifest.json in ${slug}@${head.slice(0, 8)}: ${e.message}`); }
   }
   const _res = { sha: head, files, manifest };
-  const _ck = `${slug}@${head}`;
-  _coCache.set(_ck, _res);
-  if (_key && _key !== _ck) _coCache.set(_key, _res);   // also cache under the requested sha
-  while (_coCache.size > _CO_CACHE_MAX) _coCache.delete(_coCache.keys().next().value);
+  coCachePut(key, _res);
   return _res;
 }
 
