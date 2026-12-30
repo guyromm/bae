@@ -40,6 +40,8 @@ REQUIRED="${REQUIRED:-capture:collection-monitor revs:rev-watch backup-monitor:b
 # survived, every check reported it "running", and the IG export sat 19 HOURS behind with 53,612 rows
 # unpushed. So panes are checked for LIVENESS (a child process under the pane's shell), not presence.
 REQUIRED_PANES="${REQUIRED_PANES:-ext-health chrome backup export-monitor collection-alarm reactions-monitor backup-monitor feed-yield-monitor app-sync-monitor p2p-heal ui-error-monitor offsite-backup disk-speed-watch}"
+# Workers of a private overlay (its tmux.sh exports the names), which this public list can't know.
+REQUIRED_PANES="$REQUIRED_PANES ${WATCH_PANES_EXTRA:-}"
 # The TikTok-only instance (tmux.sh chrome-tiktok, .env TIKTOK_INSTANCE=1, #242/4) and its monitor, where enabled.
 if [ "${TIKTOK_INSTANCE:-0}" = 1 ]; then REQUIRED="$REQUIRED tiktok-monitor:tiktok-monitor"; REQUIRED_PANES="$REQUIRED_PANES chrome-tiktok tiktok-monitor"; fi
 
