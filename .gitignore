@@ -89,3 +89,4 @@ dist-ff/
 /overlay/
 .build.lock
 /.proxy-down-alerted
+.disk-hold
