@@ -379,7 +379,22 @@ _wait_for_backup_dump() {
     done
 }
 
+# CLOSED FOR A FULL DISK (#1367): disk-speed-watch.sh closed Chrome and holds this file until there is space. Every start
+# path (ext-health, p2p-heal, builds) comes through start(), so it is refused here. An old file whose watcher died holds
+# only while space really is short.
+_disk_hold() {
+    case "$1" in chrome|chrome-re) ;; *) return 1 ;; esac
+    local f="${DISK_HOLD_FILE:-$DIR/.disk-hold}"; [ -e "$f" ] || return 1
+    local free="${DISK_HOLD_AVAIL_GB:-$(df -BG --output=avail "$DIR" 2>/dev/null | tail -1 | tr -dc '0-9')}"
+    if [ $(( $(date +%s) - $(stat -c %Y "$f" 2>/dev/null || echo 0) )) -lt 600 ] || [ "${free:-0}" -lt 30 ]; then
+        echo "[start $1] REFUSING: Chrome is closed because the disk is almost full (${free:-?}G free). disk-speed-watch starts it again." >&2
+        return 0
+    fi
+    return 1
+}
+
 start() {
+    _disk_hold "$1" && return 1
     _wait_for_backup_dump "$1"
     local name="$1"
     local cmd="${WORKERS[$name]}"
