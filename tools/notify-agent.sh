@@ -96,9 +96,18 @@ if [ -n "$SESS" ] && ! tmux list-panes -s -t "$SESS" -F '#{pane_id}' 2>/dev/null
   exit 1
 fi
 
+# ALARMS NOBODY GOT (#65, 12-30): after a restart two alarms went to undelivered.log while no agent ran, and nothing ever
+# read that file. The next alert that finds the agent carries them along, once: the lines move to undelivered-told.log
+# first (mv is atomic, so two alerts at the same moment can't both send them) and come back if the typing fails.
+TOLD="$DIR/.monitor-heartbeats/undelivered-told.log"; TAKEN="$UNDELIVERED.$$"
+if [ -s "$UNDELIVERED" ] && mv "$UNDELIVERED" "$TAKEN" 2>/dev/null; then
+  n=$(grep -c . "$TAKEN"); MSG="$MSG [MISSED while no agent ran: $n alert(s), newest last, all in $TOLD: $(tail -n 3 "$TAKEN" | cut -c1-160 | tr '\n' '|')]"
+fi
+
 # Type the alert, then Enter twice with sleeps (Claude Code needs the pause to register the submit).
-tmux send-keys -t "$PANE" "$MSG" 2>/dev/null && sleep 0.6 \
+if tmux send-keys -t "$PANE" "$MSG" 2>/dev/null && sleep 0.6 \
   && tmux send-keys -t "$PANE" Enter 2>/dev/null && sleep 0.6 \
-  && tmux send-keys -t "$PANE" Enter 2>/dev/null
+  && tmux send-keys -t "$PANE" Enter 2>/dev/null; then to="$TOLD"; else to="$UNDELIVERED"; fi
+[ -e "$TAKEN" ] && cat "$TAKEN" >> "$to" && rm -f "$TAKEN"
 echo "$PANE" > "$PIN" 2>/dev/null   # re-pin: the next lookup checks this pane first
 echo "[notify-agent $(date +%H:%M:%S)] -> $SESS:$PANE :: $MSG"
