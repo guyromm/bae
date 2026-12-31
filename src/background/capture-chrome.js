@@ -8,6 +8,7 @@ import { extractOpName } from '../shared/op-name.js';
 import { contentKey } from '../shared/content-key.js';
 import { pictureType } from '../shared/picture-type.js';
 import { appForUrlWith } from '../shared/app-attribution.js';
+import { isGzip, gunzipText } from '../shared/gunzip.js';
 import { extractJsonScriptBlocks, normalizeMarkers } from '../shared/html-json-blocks.js';
 import { createNetWatch } from './net-watch.js';
 import { compileCaptureScopes, captureScopeFor, rawTableFor } from '../shared/capture-scope.js';
@@ -451,12 +452,17 @@ function fetchBody(tabId, requestId, key) {
 
   chrome.debugger
     .sendCommand({ tabId }, 'Network.getResponseBody', { requestId })
-    .then((result) => {
+    .then(async (result) => {
       let body = null;
       if (result && result.body) {
         let raw = result.body;
         if (result.base64Encoded) {
           try { raw = atob(raw); } catch {}
+        }
+        // A sitemap served as a .gz file, for an app's rawHtml pattern only: stored unpacked (2026-12-31, #355/15/30).
+        let unpacked = false;
+        if (result.base64Encoded && isGzip(raw) && captureCfg().rawHtml.some((r2) => r2.re.test(req.url || ''))) {
+          try { raw = await gunzipText(raw, captureCfg().maxBodyBytes); unpacked = /^\uFEFF?\s*</.test(raw); } catch (e) { console.warn(`[capture-chrome] gzip file not unpacked (${e.message}): ${req.url}`); }
         }
         try {
           body = JSON.parse(raw);
@@ -465,7 +471,7 @@ function fetchBody(tabId, requestId, key) {
           // (yad2 is a Next.js app → __NEXT_DATA__). Each scraper's nextDataExtract
           // gives the URL pattern it applies to + the <script id> to pull out.
           // An XML document (a sitemap) too, for an app's rawHtml pattern only (12-23, #162/18/2); so too a calendar file (12-31, #355/15/23).
-          if (/html|\bxml\b|^text\/calendar\b/.test(resp?.response?.mimeType || '')) {
+          if (unpacked || /html|\bxml\b|^text\/calendar\b/.test(resp?.response?.mimeType || '')) {
             for (const nd of captureCfg().nextData) {
               if (!nd.urlRe.test(req.url)) continue;
               const re = new RegExp(`<script\\s+id="${nd.scriptId}"[^>]*>([\\s\\S]*?)</script>`);
