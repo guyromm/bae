@@ -9,9 +9,11 @@ import { contentKey } from '../shared/content-key.js';
 import { pictureType } from '../shared/picture-type.js';
 import { appForUrlWith } from '../shared/app-attribution.js';
 import { isGzip, gunzipText } from '../shared/gunzip.js';
+import { stripPrivateTokens, removedLogger } from '../shared/private-tokens.js';
 import { extractJsonScriptBlocks, normalizeMarkers } from '../shared/html-json-blocks.js';
 import { createNetWatch } from './net-watch.js';
 import { compileCaptureScopes, captureScopeFor, rawTableFor } from '../shared/capture-scope.js';
+const logRemoved = removedLogger((sql, params) => dbExec(sql, params));
 
 // Capture filter is driven by the installed scrapers' manifests (#29) via
 // getCaptureConfigs() — one normalized config per enabled scraper: { hostPattern,
@@ -470,8 +472,8 @@ function fetchBody(tabId, requestId, key) {
           // For matching HTML documents, extract the embedded JSON the manifest names
           // (yad2 is a Next.js app → __NEXT_DATA__). Each scraper's nextDataExtract
           // gives the URL pattern it applies to + the <script id> to pull out.
-          // An XML document (a sitemap) too, for an app's rawHtml pattern only (12-23, #162/18/2); so too a calendar file (12-31, #355/15/23).
-          if (unpacked || /html|\bxml\b|^text\/calendar\b/.test(resp?.response?.mimeType || '')) {
+          // An XML document (a sitemap) too, for an app's rawHtml pattern only (12-23, #162/18/2); so too a calendar file (12-31, #355/15/23) and a plain text one (01-01, #355/15/37: a site's llms-full.txt).
+          if (unpacked || /html|\bxml\b|^text\/(?:calendar|plain|markdown)\b/.test(resp?.response?.mimeType || '')) {
             for (const nd of captureCfg().nextData) {
               if (!nd.urlRe.test(req.url)) continue;
               const re = new RegExp(`<script\\s+id="${nd.scriptId}"[^>]*>([\\s\\S]*?)</script>`);
@@ -486,7 +488,7 @@ function fetchBody(tabId, requestId, key) {
             // blocks, parsed, as one JSON array; a page with no matching block stores nothing.
             const rh = body == null ? captureCfg().rawHtml.find((r2) => r2.re.test(req.url || '')) : null;
             if (rh) {
-              if (!rh.markers) insertCapture(req, raw, { isRaw: true });
+              if (!rh.markers) insertCapture(req, stripPrivateTokens(raw, logRemoved(req.url)), { isRaw: true });   // somebody's secret in a page is not stored (01-01, #355/15/38)
               else {
                 const ex = extractJsonScriptBlocks(raw, rh.markers);
                 if (ex.blocks.length) insertCapture(req, ex.blocks);
