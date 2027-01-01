@@ -90,7 +90,7 @@ Look at the real traffic first (`r` rows for the page, `op` grouped), then pick 
 | JSON / GraphQL API responses | host in `match.hosts` (capture is host-wide) | the JSON body | JSON functions |
 | Next.js page (`__NEXT_DATA__`) | `match.capture: [{urlRegex}]` | the extracted JSON | JSON functions |
 | HTML with the data in `<script type="application/json">` blocks | `match.rawHtml: [{urlRegex, jsonScriptMarkers: ["..."]}]` | a JSON array of the matching blocks only | `json_tree` / `json_each` (example: FB `event_pages`) |
-| HTML with no JSON carrying the data (server-rendered markup), an XML document, a calendar file (`text/calendar`) or a plain text one (`text/plain`, `text/markdown`), with an opRule for its address | `match.rawHtml: [{urlRegex}]` | the document, verbatim | a registered JS parser (section 1b, example: LinkedIn `connections`), or a view with `re_capture`/`re_replace` when the fields are simple |
+| HTML with no JSON carrying the data (server-rendered markup), an XML document, a calendar file (`text/calendar`) or a plain text one (`text/plain`, `text/markdown`), with an opRule for its address | `match.rawHtml: [{urlRegex}]` | the document, verbatim, except that private tokens in it read `REMOVED` (`src/shared/private-tokens.js`) | a registered JS parser (section 1b, example: LinkedIn `connections`), or a view with `re_capture`/`re_replace` when the fields are simple |
 
 - **Personal-account apps** (the user's own bank or card statements) narrow capture in the manifest:
   `match.only: ["<url regex>", ...]` stores only those URLs from the app's hosts (logins, profiles and documents are

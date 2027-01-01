@@ -9,8 +9,10 @@
 import { dbExec, getCaptureConfigs } from './index.js';
 import { extractOpName } from '../shared/op-name.js';
 import { appForUrlWith, compileAppMatchers } from '../shared/app-attribution.js';
+import { stripPrivateTokens, removedLogger } from '../shared/private-tokens.js';
 import { extractJsonScriptBlocks, normalizeMarkers } from '../shared/html-json-blocks.js';
 import { compileCaptureScopes, captureScopeFor, rawTableFor } from '../shared/capture-scope.js';
+const logRemoved = removedLogger((sql, params) => dbExec(sql, params));
 
 if (typeof browser !== 'undefined' && browser.webRequest?.filterResponseData) {
 
@@ -184,7 +186,7 @@ browser.webRequest.onBeforeRequest.addListener(
               for (const rr of (c.rawHtml || [])) {
                 if (!(rr?.urlPattern && new RegExp(rr.urlPattern).test(meta?.url || ''))) continue;
                 const mk = normalizeMarkers(rr.jsonScriptMarkers);
-                if (!mk) { body = raw; break; }
+                if (!mk) { body = stripPrivateTokens(raw, logRemoved(meta?.url)); break; }
                 // jsonScriptMarkers: keep only the matching JSON script blocks (parity with capture-chrome.js).
                 const ex = extractJsonScriptBlocks(raw, mk);
                 body = ex.blocks.length ? ex.blocks : false; // false = matched, nothing to store
