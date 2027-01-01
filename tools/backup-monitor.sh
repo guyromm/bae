@@ -204,7 +204,7 @@ while true; do
     else
       say "disk ${freep}% free (${freegb}G) — unchanged since alert at ${DISK_ALERT_GB}G; re-alert at <=$(( DISK_ALERT_GB - ${DISK_REALERT_GB:-10} ))G"
     fi
-  else
+  elif [ "$freep" -gt "$DISK_MIN_PCT" ]; then   # recovered by a clear margin: right at the floor a few GB up and down alarmed again each time (2027-01-01, 330-336G)
     DISK_ALERT_GB=; DISK_ALERT_AT=; rm -f "$dstate"
   fi
 
