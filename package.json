@@ -22,15 +22,23 @@
     "trystero": "^0.26.0",
     "vite-plugin-node-polyfills": "^0.28.0",
     "webtorrent": "^3.0.16",
-    "ws": "^8.21.0",
+    "ws": "^8.23.4",
     "zstdify": "^1.4.0"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^5.0.0",
     "svelte": "^5.0.0",
-    "tar": "^7.5.16",
     "vite": "^6.4.6",
     "vite-plugin-web-extension": "^4.0.0"
   },
-  "license": "Apache-2.0"
+  "license": "Apache-2.0",
+  "overrides": {
+    "web-ext-run": {
+      "shell-quote": "1.12.0",
+      "adm-zip": "^0.6.2",
+      "node-forge": "1.5.0",
+      "tmp": "^0.2.7",
+      "uuid": "^11.1.1"
+    }
+  }
 }
