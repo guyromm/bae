@@ -1595,6 +1595,7 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
     catch (e) { console.warn('[background] r-backup alarm trigger failed:', e.message); }
   } else if (alarm.name === 'throttle-refresh') {
     try { await recoverDeadWorkerTabs(); } catch (e) { console.warn('[background] tab recovery failed:', e.message); }
+    try { await reloadFailedEffortTabs(); } catch (e) { console.warn('[background] effort tab recovery failed:', e.message); }
     try { await throttleRefreshTick(); }
     catch (e) { console.warn('[background] throttle-refresh failed:', e.message); }
   }
@@ -2043,6 +2044,35 @@ async function recoverDeadWorkerTabs() {
     } catch {}
   }
   if (recovered) console.log(`[background] recovered ${recovered} dead worker tab(s) → their app's base`);
+}
+
+// EFFORT-TABLE WORKERS (#_w=N, e.g. yad2) ON A NETWORK-ERROR PAGE (2027-01-02). recoverDeadWorkerTabs covers self-drive
+// apps only, and ensureWorkerTabsPresent asks only whether each slot HAS a tab. After a 35-minute proxy outage all three
+// yad2 tabs stood on Chrome's error page, which keeps the failed URL and its #_w marker in chrome.tabs, so every check
+// called them present and nothing loaded them again. The collector can't run on that page, so reload it from here.
+// Only the network-error page: a wall or an HTTP error keeps its own back-off. One reload per tab per 2 min.
+async function reloadFailedEffortTabs() {
+  for (const r of _scraperRuntimes) {
+    const m = r.manifest;
+    if (!m?.collector || m?.collection?.selfDrive) continue;
+    const pats = m.collector.matches || m.match?.hosts || [];
+    if (!pats.length) continue;
+    let tabs = []; try { tabs = await chrome.tabs.query({ url: pats }); } catch { continue; }
+    for (const t of tabs) {
+      if (t.id == null || !/[#&]_w=\d+/.test(t.url || '')) continue;
+      if (Date.now() - (netErrorRehomeAt.get(t.id) || 0) < 2 * 60 * 1000) continue;
+      let failed = false;
+      try {
+        const ev = await chrome.debugger.sendCommand({ tabId: t.id }, 'Runtime.evaluate',
+          { expression: "location.protocol==='chrome-error:'", returnByValue: true });
+        failed = ev?.result?.value === true;
+      } catch { /* debugger not attached or mid-navigation: leave the tab alone */ }
+      if (!failed) continue;
+      netErrorRehomeAt.set(t.id, Date.now());
+      console.warn(`[background] ${r.slug}: worker tab ${t.id} is on a network-error page — reloading it`);
+      try { await chrome.tabs.reload(t.id); } catch {}
+    }
+  }
 }
 
 // SOFT-THROTTLE detection + recovery. Throttled = a worker tab is OPEN and LOADED (so the feed
