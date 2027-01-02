@@ -1797,7 +1797,9 @@ async function recoverDeadWorkerTabs() {
   // navigated-away/error tab loses that signal, so fall back to the marker in its URL hash.
   const appForTab = (url) => {
     const h = hostOf(url);
-    const byHost = mostSpecificApp(allSelfDrive, h, hostsOf);
+    // Two apps may name the same host (an old collective app, switched off, and the site's own app). On a tie the first
+    // in the list wins, so the running apps come first: a tab owned by a paused app is never re-homed (2027-01-02).
+    const byHost = mostSpecificApp([...apps, ...allSelfDrive], h, hostsOf);
     if (byHost) return byHost;
     try {
       const params = new URLSearchParams((new URL(url).hash || '').replace(/^#/, ''));

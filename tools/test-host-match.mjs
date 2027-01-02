@@ -9,4 +9,5 @@ assert.equal(of('www.other.test'), 'other');
 assert.equal(of('another.test'), undefined);     // not a parent domain
 assert.equal(of(''), undefined);
 assert.equal(hostMatchLength([null, 'a.test'], 'a.test'), 6);
+assert.equal(mostSpecificApp([{ slug: 'running', hosts: ['a.test'] }, { slug: 'paused', hosts: ['a.test'] }], 'a.test', (a) => a.hosts).slug, 'running');   // a tie: the first one
 console.log('ok');
