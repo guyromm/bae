@@ -2,6 +2,7 @@
 // Routes messages between extension contexts, manages the offscreen document,
 // and loads the appropriate network capture module for the current browser.
 
+import { onErrorPage } from '../shared/cert-error-page.js';
 import { ensureOffscreen, MSG } from '../shared/messaging.js';
 // ENGINE CAPABILITIES. Ask "can I do X?" (caps.debugger, captureBackend), not "am I on Firefox?".
 // `isFirefox` is still exported for the few places where the ENGINE genuinely is the question
@@ -1944,7 +1945,7 @@ async function recoverDeadWorkerTabs() {
         });
         netErrorPage = ev?.result?.value === 'net';
         httpErrorShell = ev?.result?.value === 'http';
-      } catch { /* debugger not attached / mid-nav → treat as alive, never yank a live worker */ }
+      } catch { netErrorPage = await onErrorPage(chrome, tabId); /* otherwise: not attached / mid-nav → alive, never yank a live worker */ }
     }
     // While the network stays down every re-home lands on the error page again; one attempt per tab per 2 min is enough.
     if (netErrorPage) {
@@ -2068,7 +2069,7 @@ async function reloadFailedEffortTabs() {
         const ev = await chrome.debugger.sendCommand({ tabId: t.id }, 'Runtime.evaluate',
           { expression: "location.protocol==='chrome-error:'", returnByValue: true });
         failed = ev?.result?.value === true;
-      } catch { /* debugger not attached or mid-navigation: leave the tab alone */ }
+      } catch { failed = await onErrorPage(chrome, t.id); /* otherwise: not attached or mid-navigation, leave the tab alone */ }
       if (!failed) continue;
       netErrorRehomeAt.set(t.id, Date.now());
       console.warn(`[background] ${r.slug}: worker tab ${t.id} is on a network-error page — reloading it`);
